@@ -48,7 +48,11 @@ function fileOf(tasks: Task[]): MoveFile {
 /** An exact retry of a committed move can recover its file. Only a fresh move has a commit to make. */
 export function prepareMove(before: TaskState, from: string, params: TaskMutationParams): { file: MoveFile; change?: ApplyResult } {
 	const { ids, to } = params;
-	if (!from || !to?.trim() || from === to) throw new Error("move requires a different destination session id (to)");
+	// SessionManager.newSession's exact-id syntax; a journal filename is never a move destination.
+	if (typeof to !== "string" || !/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(to) || /\.jsonl$/i.test(to)) {
+		throw new Error("invalid destination: to must be an exact pi session id, not a journal path");
+	}
+	if (!from || from === to) throw new Error("move requires a different destination session id (to)");
 	if (!Array.isArray(ids) || !ids.length || ids.some((id) => !Number.isSafeInteger(id) || id < 1))
 		throw new Error("move requires positive integer ids");
 	const selected = new Set(ids);

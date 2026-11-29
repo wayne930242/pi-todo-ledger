@@ -175,6 +175,15 @@ test("append failure leaves the source intact and publishes no file; a destinati
 	assert.match(text(await b.call(input)), /Appended 1/);
 });
 
+test("destination syntax accepts pi ids but never paths, padded names or journal file names", async () => {
+	const a = load(); await a.call({action:"create",subject:"retain me"});
+	for (const to of ["not/there.jsonl", "actual.jsonl", "name\\else", ".foo", "foo-", "tab name", "ok\n"]) {
+		assert.match(text(await a.call({action:"move",ids:[1],to})), /invalid destination/);
+	}
+	assert.equal(last(a).tasks[0]!.status,"pending");
+	assert.match(text(await a.call({action:"move",ids:[1],to:"X.2_valid-id"})), /Moved/);
+});
+
 test("bad identity or edges refuse the whole target append", async () => {
 	const b = load();
 	await b.call({ action: "create", subject: "existing" });
