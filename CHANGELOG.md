@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.12.0 (unreleased)
+
+- Move selected todos across sessions, including separate pi processes, with `move` on the source and `import` with `append: true` on the destination.
+  The destination keeps its existing tasks, renumbers the arrivals and their dependencies, and records their old ids without changing their uids or evidence.
+  Re-importing the file does not duplicate tasks, even after `clear`.
+- Source `list` shows where and when a todo moved; the panel and close guard treat it as closed.
+  A crossing dependency needs an explicit `dropBlockers` or a larger selection.
+  See the [move contract](CONTRACT.md#move-selected-tasks) for validator and guard registration.
+
 ## 0.11.0
 
 - New `flow` tool: expands a YAML flow template into chained todos, appended to the list in one write. Each todo carries its anchor, its `blockedBy` on the steps before it, and `metadata.flow` (`name`, `rev`, `step`, `key`, `auth`). Templates live in `~/.pi/agent/flows/<name>.yaml` and, in a project pi trusts, `<repo>/.pi/flows/<name>.yaml`; a host that cannot say whether it trusts the project gets no project templates. A name defined in two files is refused with both paths, and a broken file refuses only its own name. Without a name, `flow` lists the templates and their params; `dryRun` returns the todos without writing them. See [CONTRACT.md](CONTRACT.md#5-flow-templates).

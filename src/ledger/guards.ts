@@ -31,7 +31,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export class GuardRegistry {
-	private readonly guards = new Map<string, { check: GuardCheck; imports: boolean }>();
+	private readonly guards = new Map<string, { check: GuardCheck; imports: boolean; moves: boolean }>();
 	private readonly timeoutMs: number;
 
 	constructor(timeoutMs: number) {
@@ -52,7 +52,7 @@ export class GuardRegistry {
 		if (typeof payload.check !== "function") {
 			return `${GUARD_EVENT}: check must be a function (id "${payload.id}")`;
 		}
-		this.guards.set(payload.id, { check: payload.check as GuardCheck, imports: payload.imports === true });
+		this.guards.set(payload.id, { check: payload.check as GuardCheck, imports: payload.imports === true, moves: payload.moves === true });
 		return undefined;
 	}
 
@@ -61,10 +61,11 @@ export class GuardRegistry {
 	 * Returns the first refusal as the tool's error message, or `undefined`.
 	 */
 	async check(change: TodoChangeV1): Promise<string | undefined> {
-		const guards = change.params.action === "import" ? [...this.guards] : this.guards;
-		if (change.params.action === "import") {
+		const optIn = change.op === "move" ? "moves" : change.params.action === "import" ? "imports" : undefined;
+		const guards = optIn ? [...this.guards] : this.guards;
+		if (optIn) {
 			for (const [id, guard] of guards) {
-				if (!guard.imports) return `guard ${id} refused: guard does not accept imports`;
+				if (!guard[optIn]) return `guard ${id} refused: guard does not accept ${optIn}`;
 			}
 		}
 		for (const [id, { check }] of guards) {

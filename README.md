@@ -93,6 +93,24 @@ A snapshot file works too: save the `data` from a `todo/v1` entry as JSON and im
 A relative path starts in the new session's working directory.
 Import keeps the task ids, dependencies, evidence, tombstones, and next id; it never merges with or replaces an existing list.
 
+### Move selected todos to another session
+
+To hand off two tasks without copying the rest of the plan, call `todo` once in each session:
+
+```ts
+// Source: use the exact id of the destination, even if it has not started yet.
+const sent = await todo({ action: "move", ids: [2, 5], to: targetSessionId });
+// Destination: pass sent.details.movePath across the process boundary.
+await todo({ action: "import", path: movePath, append: true });
+```
+
+The source lists both tasks as `[moved]`, with the destination and time; they no longer appear in its panel or count as open.
+If a dependency crosses the selection, include both ends, or pass `dropBlockers: true` to remove that edge.
+The destination keeps its existing list and assigns new local ids, retaining the moved tasks' uids, statuses and evidence.
+Repeating the import does not add another copy.
+Keep the move file until the destination confirms receipt, then remove it if you no longer need it.
+See the [move contract](CONTRACT.md#move-selected-tasks) for retries and extension hooks.
+
 ### Flow templates
 
 A fixed procedure, such as a release followed by a pin and an install, can be written once as a YAML template and expanded into chained todos with one `flow` call.

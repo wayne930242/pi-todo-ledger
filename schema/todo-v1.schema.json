@@ -16,11 +16,24 @@
           "type": "array",
           "items": { "$ref": "#/$defs/task" }
         },
+        "receivedMoves": { "description": "Move files already appended on this branch, including before a clear.", "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/moveId" } },
         "nextId": {
           "description": "Id the next created task receives.",
           "type": "integer",
           "minimum": 1
         }
+      }
+    },
+    "moveId": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" },
+    "moveFile": {
+      "type": "object",
+      "required": ["kind", "moveId", "from", "to", "tasks"],
+      "properties": {
+        "kind": { "const": "todo/move-v1" },
+        "moveId": { "$ref": "#/$defs/moveId" },
+        "from": { "type": "string", "minLength": 1 },
+        "to": { "type": "string", "minLength": 1 },
+        "tasks": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/task" } }
       }
     },
     "taskStatus": {
@@ -29,10 +42,22 @@
     "task": {
       "type": "object",
       "required": ["id", "subject", "status"],
+      "if": { "required": ["moved"] },
+      "then": { "properties": { "status": { "const": "deleted" } } },
       "properties": {
         "id": { "type": "integer", "minimum": 1 },
         "uid": { "type": "string", "pattern": "^t_[a-z2-7]{10}$" },
-        "origin": { "type": "object", "required": ["session"], "properties": { "session": { "type": "string", "minLength": 1 } } },
+        "origin": { "type": "object", "required": ["session"], "properties": { "session": { "type": "string", "minLength": 1 }, "id": { "type": "integer", "minimum": 1 } } },
+        "moved": {
+          "type": "object", "required": ["moveId", "from", "to", "at", "status"],
+          "properties": {
+            "moveId": { "$ref": "#/$defs/moveId" },
+            "from": { "type": "string", "minLength": 1 },
+            "to": { "type": "string", "minLength": 1 },
+            "at": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$" },
+            "status": { "enum": ["pending", "in_progress", "completed"] }
+          }
+        },
         "subject": { "type": "string" },
         "status": { "$ref": "#/$defs/taskStatus" },
         "description": { "type": "string" },
@@ -127,6 +152,7 @@
       "properties": {
         "v": { "const": 1 },
         "id": { "type": "string", "minLength": 1 },
+        "moves": { "const": true, "description": "Opt in to checking source moves. Without opt-in the guard blocks moves." },
         "imports": { "const": true, "description": "Opt in to checking snapshot imports. Without opt-in the guard blocks imports." }
       }
     },
@@ -136,7 +162,7 @@
       "type": "object",
       "required": ["op", "params", "before", "after", "sessionId", "cwd"],
       "properties": {
-        "op": { "enum": ["create", "update", "delete", "clear"] },
+        "op": { "enum": ["create", "update", "delete", "clear", "move"] },
         "params": { "description": "The call's arguments as the tool received them.", "type": "object" },
         "before": { "type": "array", "items": { "$ref": "#/$defs/task" } },
         "after": { "type": "array", "items": { "$ref": "#/$defs/task" } },
@@ -155,7 +181,8 @@
       "required": ["v", "ns"],
       "properties": {
         "v": { "const": 1 },
-        "ns": { "type": "string", "minLength": 1 }
+        "ns": { "type": "string", "minLength": 1 },
+        "moves": { "const": true, "description": "Receive move rather than delete for tasks leaving the source." }
       }
     }
   }

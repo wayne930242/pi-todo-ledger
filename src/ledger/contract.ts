@@ -36,6 +36,7 @@ export interface TodoSnapshotV1 {
 	v: 1;
 	tasks: Task[];
 	nextId: number;
+	receivedMoves?: string[];
 }
 
 /** Payload of `todo:changed`. */
@@ -51,7 +52,7 @@ export interface TodoReadyEventV1 {
 }
 
 /** The kind of change a namespace validator is asked about. */
-export type NamespaceOp = "create" | "update" | "delete";
+export type NamespaceOp = "create" | "update" | "delete" | "move";
 
 /**
  * Returns a refusal reason, or `undefined` to accept. `value` is
@@ -64,11 +65,13 @@ export type NamespaceValidator = (value: unknown, task: Task, op: NamespaceOp) =
 export interface TodoNamespaceEventV1 {
 	v: 1;
 	ns: string;
+	/** Opt in to `op: "move"`; older validators see a deletion with `task.moved`. */
+	moves?: true;
 	validate: NamespaceValidator;
 }
 
 /** The `todo` actions that change the list, i.e. the calls a guard sees. */
-export type GuardOp = "create" | "update" | "delete" | "clear";
+export type GuardOp = "create" | "update" | "delete" | "clear" | "move";
 
 /** What a guard is asked to judge: one call that would change the list. */
 export interface TodoChangeV1 {
@@ -94,6 +97,8 @@ export interface TodoGuardEventV1 {
 	id: string;
 	/** Opt in to judging imported tasks from change.after. Absent: refuse imports. */
 	imports?: true;
+	/** Opt in to judging the batch removal and any dropped blocker edges. */
+	moves?: true;
 	check: GuardCheck;
 }
 
@@ -106,7 +111,8 @@ export function copyTasks(tasks: readonly Task[]): Task[] {
 }
 
 export function toSnapshot(state: TaskState, sessionId: string): TodoSnapshotV1 {
-	return { v: CONTRACT_VERSION, sessionId, tasks: copyTasks(state.tasks), nextId: state.nextId };
+	return { v: CONTRACT_VERSION, sessionId, tasks: copyTasks(state.tasks), nextId: state.nextId,
+		...(state.receivedMoves && { receivedMoves: [...state.receivedMoves] }) };
 }
 
 export function toChangedEvent(sessionId: string, state: TaskState): TodoChangedEventV1 {

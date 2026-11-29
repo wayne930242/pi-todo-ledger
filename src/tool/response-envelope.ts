@@ -10,6 +10,7 @@ import type { Task, TaskAction, TaskDetails, TaskMutationParams } from "./types.
  * Compact `list` row for the caller. The widget and /todos use the tree layout instead.
  */
 function formatListLine(t: Task): string {
+	if (t.moved) return `[moved] #${t.id} ${sanitizeTerminalText(t.subject)} → ${sanitizeTerminalText(t.moved.to)} (${sanitizeTerminalText(t.moved.at)})`;
 	const block = t.blockedBy?.length ? ` ⛓ ${t.blockedBy.map((id) => `#${id}`).join(",")}` : "";
 	const form = t.status === "in_progress" && t.activeForm ? ` (${sanitizeTerminalText(t.activeForm)})` : "";
 	return `[${t.status}] #${t.id} ${sanitizeTerminalText(t.subject)}${form}${block}${resultSuffix(t)}`;
@@ -49,6 +50,7 @@ function formatList(view: readonly Task[]): string {
 function formatGetLines(task: Task, state: TaskState): string {
 	const blocks = deriveBlocks(state.tasks).get(task.id) ?? [];
 	const lines = [`#${task.id} [${task.status}] ${sanitizeTerminalText(task.subject)}${resultSuffix(task)}`];
+	if (task.moved) lines.push(`  moved to ${sanitizeTerminalText(task.moved.to)} at ${sanitizeTerminalText(task.moved.at)}`);
 	if (task.description) lines.push(`  description: ${sanitizeTerminalText(task.description)}`);
 	if (task.activeForm) lines.push(`  activeForm: ${sanitizeTerminalText(task.activeForm)}`);
 	if (task.blockedBy?.length) {
@@ -101,13 +103,15 @@ export function formatContent(op: Op, state: TaskState): string {
 			return [`Appended ${op.taskIds.length} tasks`, ...op.taskIds.map((id) => {
 				const added = state.tasks.find((x) => x.id === id);
 				const block = added?.blockedBy?.length ? ` ⛓ ${added.blockedBy.map((dep) => `#${dep}`).join(",")}` : "";
-				return added ? `Created #${id}: ${sanitizeTerminalText(added.subject)} (pending)${block}${resultSuffix(added)}` : `Created #${id}`;
+				return added ? `Created #${id}: ${sanitizeTerminalText(added.subject)} (${added.status})${block}${resultSuffix(added)}` : `Created #${id}`;
 			})].join("\n");
+		case "move": return `Moved ${op.taskIds.map(id => `#${id}`).join(", ")}`;
+		case "received": return `Move ${op.moveId} already imported`;
 		case "clear":
 			return `Cleared ${op.count} tasks`;
 		case "list": {
 			let view = state.tasks;
-			if (!op.includeDeleted) view = view.filter((t) => t.status !== "deleted");
+			if (!op.includeDeleted) view = view.filter((t) => t.status !== "deleted" || t.moved);
 			if (op.statusFilter) view = view.filter((t) => t.status === op.statusFilter);
 			return view.length === 0 ? "No tasks" : formatList(view);
 		}

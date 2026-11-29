@@ -33,6 +33,8 @@ export type Op =
 	| { kind: "get"; task: Task }
 	/** `taskIds`: the tasks an append added after the existing ones; absent when an import replaced an empty list. */
 	| { kind: "import"; taskIds?: number[] }
+	| { kind: "move"; taskIds: number[]; unblocked: number[] }
+	| { kind: "received"; moveId: string }
 	| { kind: "clear"; count: number }
 	| { kind: "error"; message: string };
 
@@ -53,7 +55,10 @@ export function changesState(op: Op): boolean {
 		case "delete":
 		case "clear":
 		case "import":
+		case "move":
 			return true;
+		case "received":
+			return false;
 		case "update":
 			return op.changed;
 		case "list":
@@ -253,7 +258,7 @@ function taskChanged(before: Task, after: Task): boolean {
  */
 export function applyTaskMutation(
 	state: TaskState,
-	action: Exclude<TaskAction, "import">,
+	action: Exclude<TaskAction, "import" | "move">,
 	params: TaskMutationParams,
 	now: string = new Date().toISOString(),
 ): ApplyResult {
@@ -297,7 +302,7 @@ export function applyTaskMutation(
 					buildCreatedTask(state.nextId + i, item.spec, item.subject, now),
 				);
 				return {
-					state: { tasks: [...state.tasks, ...created], nextId: state.nextId + created.length },
+					state: { ...state, tasks: [...state.tasks, ...created], nextId: state.nextId + created.length },
 					op: { kind: "create", taskIds: created.map((t) => t.id) },
 				};
 			}
@@ -311,7 +316,7 @@ export function applyTaskMutation(
 			if (blockedError) return errorResult(state, blockedError);
 			const newTask = buildCreatedTask(state.nextId, params, params.subject, now);
 			return {
-				state: { tasks: [...state.tasks, newTask], nextId: state.nextId + 1 },
+				state: { ...state, tasks: [...state.tasks, newTask], nextId: state.nextId + 1 },
 				op: { kind: "create", taskIds: [newTask.id] },
 			};
 		}
@@ -321,6 +326,7 @@ export function applyTaskMutation(
 			const idx = state.tasks.findIndex((t) => t.id === params.id);
 			if (idx === -1) return errorResult(state, `#${params.id} not found`);
 			const current = state.tasks[idx];
+			if (current.moved) return errorResult(state, `#${current.id} was already moved`);
 
 			const hasMutation =
 				params.subject !== undefined ||
@@ -409,7 +415,7 @@ export function applyTaskMutation(
 			const newTasks = [...state.tasks];
 			newTasks[idx] = withLegacyGraph(updated);
 			return {
-				state: { tasks: newTasks, nextId: state.nextId },
+				state: { ...state, tasks: newTasks },
 				op: {
 					kind: "update",
 					id: updated.id,
@@ -451,7 +457,7 @@ export function applyTaskMutation(
 			const newTasks = [...state.tasks];
 			newTasks[idx] = updated;
 			return {
-				state: { tasks: newTasks, nextId: state.nextId },
+				state: { ...state, tasks: newTasks },
 				op: { kind: "delete", id: updated.id, subject: updated.subject },
 			};
 		}
@@ -459,7 +465,7 @@ export function applyTaskMutation(
 		case "clear": {
 			const count = state.tasks.length;
 			return {
-				state: { tasks: [], nextId: 1 },
+				state: { ...state, tasks: [], nextId: 1 },
 				op: { kind: "clear", count },
 			};
 		}

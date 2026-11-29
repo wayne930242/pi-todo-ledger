@@ -33,7 +33,7 @@ export const MSG_NO_TODOS = "No todos yet. Ask the agent to add some!";
 
 export type TaskStatus = "pending" | "in_progress" | "completed" | "deleted";
 
-export type TaskAction = "create" | "update" | "list" | "get" | "delete" | "clear" | "import";
+export type TaskAction = "create" | "update" | "list" | "get" | "delete" | "clear" | "import" | "move";
 
 export type EvidenceResult = "pass" | "fail";
 
@@ -68,7 +68,9 @@ export const POINTS_MAX = 10;
 
 export interface Task {
 	uid?: string;
-	origin?: { session: string };
+	origin?: { session: string; id?: number };
+	/** A transfer tombstone uses the compatible wire status `deleted`. */
+	moved?: { moveId: string; from: string; to: string; at: string; status: Exclude<TaskStatus, "deleted"> };
 	id: number;
 	subject: string;
 	description?: string;
@@ -99,6 +101,7 @@ export interface TaskDetails {
 	tasks: Task[];
 	nextId: number;
 	error?: string;
+	movePath?: string;
 }
 
 /**
@@ -145,6 +148,10 @@ export interface TaskMutationParams {
 	id?: number;
 	path?: string;
 	session?: string;
+	ids?: number[];
+	to?: string;
+	dropBlockers?: boolean;
+	append?: boolean;
 	includeDeleted?: boolean;
 	/** Batch create items. One-of with `subject` on `create`. */
 	tasks?: CreateTaskInput[];
@@ -181,7 +188,11 @@ const CreateTaskInputSchema = Type.Object({
 });
 
 export const TodoParamsSchema = Type.Object({
-	action: StringEnum(["create", "update", "list", "get", "delete", "clear", "import"] as const),
+	action: StringEnum(["create", "update", "list", "get", "delete", "clear", "import", "move"] as const),
+	ids: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }), { minItems: 1, uniqueItems: true, description: "Move these local task ids together." })),
+	to: Type.Optional(Type.String({ minLength: 1, description: "Move destination's exact session id." })),
+	dropBlockers: Type.Optional(Type.Boolean({ description: "Move: remove dependency edges crossing the selection instead of refusing." })),
+	append: Type.Optional(Type.Boolean({ description: "Import a move file into this list instead of copying a snapshot." })),
 	path: Type.Optional(Type.String({ description: "Import snapshot, cwd-relative." })),
 	session: Type.Optional(Type.String({ description: "Import alternative: session ID, unique prefix or .jsonl." })),
 	subject: Type.Optional(Type.String({ description: "Short imperative title (create, unless tasks is set)." })),

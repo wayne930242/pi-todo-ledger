@@ -47,6 +47,7 @@ export const ACTION_GLYPH: Record<TaskAction, string> = {
 	list: "☰",
 	clear: "∅",
 	import: "↓",
+	move: "↗",
 };
 
 /**
@@ -145,7 +146,7 @@ export function renderTodoResult(result: ToolResultView, theme: Theme, isError =
 	if (tasks.length) {
 		const rows = tasks.map(task => {
 			const wait = waitingLabel(task);
-			const label = wait ? `⏸ ${wait}` : `${STATUS_GLYPH[task.status]} ${formatStatusLabel(task.status)}`;
+			const label = task.moved ? `↗ moved → ${sanitizeTerminalText(task.moved.to)}` : wait ? `⏸ ${wait}` : `${STATUS_GLYPH[task.status]} ${formatStatusLabel(task.status)}`;
 			const subject = details?.action === "list" || tasks.length > 1 ? ` ${sanitizeTerminalText(task.subject)}` : "";
 			return `${theme.fg(wait ? "warning" : STATUS_COLOR[task.status], label)} #${task.id}${subject}${theme.fg("dim", uidSuffix(task))}`;
 		});
@@ -177,7 +178,7 @@ function echoedTasks(details?: TaskDetails): Task[] {
 		case "get":
 		case "update":
 		case "delete": return details.tasks.filter(t => t.id === params.id);
-		case "list": return details.tasks.filter(t => (params.includeDeleted || t.status !== "deleted") && (!params.status || t.status === params.status));
+		case "list": return details.tasks.filter(t => (params.includeDeleted || t.status !== "deleted" || t.moved) && (!params.status || t.status === params.status));
 		default: return [];
 	}
 }

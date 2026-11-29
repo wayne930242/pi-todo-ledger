@@ -17,11 +17,13 @@ import { loadConfig, validateGuidanceFields } from "./config.ts";
 import { ABORTED, type FinishCall, refuse } from "./ledger/finish-call.ts";
 import { runningGuard } from "./ledger/guards.ts";
 import { readImport } from "./ledger/import-snapshot.ts";
+import { importMove, sendMove } from "./ledger/move-file.ts";
 import { formatStatusLabel, t } from "./state/i18n-bridge.ts";
+import { listOnBranch } from "./state/replay.ts";
 import { selectTasksByStatus, selectTodoCounts, selectVisibleTasks } from "./state/selectors.ts";
 import { applyTaskMutation, type ApplyResult } from "./state/state-reducer.ts";
 import { withSessionLock } from "./state/session-lock.ts";
-import { getRenderState, getState, sid } from "./state/store.ts";
+import { getRenderState, getState, listGeneration, sid } from "./state/store.ts";
 import { prepareTodoArguments } from "./tool/normalize-params.ts";
 import {
 	COMMAND_NAME,
@@ -70,7 +72,7 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall): void {
 	pi.registerTool({
 		name: TOOL_NAME,
 		label: TOOL_LABEL,
-		description: "Track a plan and its progress: create, update, list, get, delete (tombstone), clear (reset all), or import a handoff into an empty list.",
+		description: "Track a plan and its progress: create, update, list, get, delete (tombstone), clear, move selected todos to another session, or import a snapshot or move file.",
 		promptSnippet: guidance.promptSnippet ?? DEFAULT_PROMPT_SNIPPET,
 		promptGuidelines: guidance.promptGuidelines ?? DEFAULT_PROMPT_GUIDELINES,
 		parameters: TodoParamsSchema,
@@ -89,20 +91,28 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall): void {
 			return withSessionLock(sessionId, async () => {
 				const action = params.action as TaskAction;
 				const input = params as TaskMutationParams;
-				const before = getState(sessionId);
+				// The leaf can move before pi delivers its session_tree replay; a guard can also outlive a replay.
+				const transfer = action === "move" || (action === "import" && input.append === true);
+				const before = transfer ? listOnBranch(ctx) : getState(sessionId);
+				const leaf = transfer ? ctx.sessionManager.getLeafId?.() : undefined;
+				const generation = transfer ? listGeneration(sessionId) : undefined;
+				const onOriginalBranch = () => sid(ctx) === sessionId && ctx.sessionManager.getLeafId?.() === leaf && listGeneration(sessionId) === generation;
 				// A call aborted while it waited in the queue, or while its guards ran, commits nothing.
 				if (signal?.aborted) return refuse(action, input, before, ABORTED);
 				let result: ApplyResult;
-				if (action === "import") {
+				if (action === "move" || action === "import") {
 					try {
-						result = { state: await readImport(before, ctx.cwd, { path: input.path, session: input.session, self: sessionId }, signal), op: { kind: "import" } };
+						if (action === "move") return await sendMove(finish, before, sessionId, ctx.cwd, input, signal, onOriginalBranch);
+						result = input.append === true
+							? await importMove(before, sessionId, ctx.cwd, input, signal)
+							: { state: await readImport(before, ctx.cwd, { path: input.path, session: input.session, self: sessionId }, signal), op: { kind: "import" } };
 					} catch (error) {
 						return refuse(action, input, before, signal?.aborted ? ABORTED : String(error instanceof Error ? error.message : error));
 					}
 				} else {
 					result = applyTaskMutation(before, action, input);
 				}
-				return finish(sessionId, ctx.cwd, action, input, before, result, signal);
+				return finish(sessionId, ctx.cwd, action, input, before, result, signal, transfer ? onOriginalBranch : undefined);
 			});
 		},
 

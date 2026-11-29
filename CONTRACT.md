@@ -16,7 +16,8 @@ The schema's `$defs/task` is the exact definition.
 | --- | --- | --- |
 | `id` | integer ≥ 1 | Unique within one list, that is one branch of one session. Ids are not stable identities: `clear` restarts them at 1, and two branches of a session (after `/tree`) can give the same id to different tasks. |
 | `uid` | string, optional | A random `t_` plus ten lowercase base32 characters. Create assigns it once; update, replay, and import retain it. Older tasks keep no uid. |
-| `origin` | object, optional | On import from a known session, `{ session }` identifies the session that wrote the imported snapshot. |
+| `origin` | object, optional | On import from a known session, `{ session }` identifies the session that wrote the imported snapshot. A move records `{ session, id }`, the immediate source and its local id. |
+| `moved` | object, optional | Source tombstone: `{ moveId, from, to, at, status }`; `at` is UTC and the inner `status` is the status to restore at the destination. The task's wire status is `deleted`. |
 | `subject` | string | Short imperative line. |
 | `status` | `pending`, `in_progress`, `completed`, `deleted` | `deleted` is a tombstone that stays in the list. |
 | `description` | string, optional | Long-form detail. |
@@ -77,6 +78,37 @@ Import requires an empty list (even a tombstone counts as a task), unique task i
 New snapshots carry the writer's `sessionId`. Import uses it to set each task's `origin.session`, replacing any previous source. If the snapshot lacks `sessionId`, import leaves `origin` untouched. All other task fields, including historical evidence timestamps, and the supplied `nextId` are preserved.
 
 Since 0.11.0 the `flow` tool appends through the same import path to a list that need not be empty; see [Flow templates](#5-flow-templates).
+
+### Move selected tasks
+
+Since 0.12.0 a source can call `todo({action: "move", ids, to})` to hand off a batch without writing to the other session's journal.
+`to` is the destination's exact session id, not a prefix, path or title; a launcher may reserve the id before opening the session.
+All ids must be distinct existing non-deleted tasks.
+When one end of a `blockedBy` edge is staying and the other is leaving, the call refuses with both ids.
+Include both ends, or pass `dropBlockers: true` to remove all such edges and keep the internal ones; dependencies *of* a previously deleted task are historical and need no change.
+
+The source writes one snapshot, then emits `todo:changed` with the tombstones.
+They keep the old task data and add `moved`; `list` and `get` show the destination and time, but `update` cannot change them.
+A successful result includes the absolute `details.movePath`: `<agent dir>/todo-ledger/moves/<moveId>.json`, published by rename with mode `0600`.
+If the file was not written after the commit, or the path was lost, repeat the same selection and destination before clearing the source list: this reconstructs the file from its tombstones without a second move or event.
+
+In the destination, call `todo({action: "import", path: movePath, append: true})`.
+The JSON file (`$defs/moveFile`) contains `{kind: "todo/move-v1", moveId, from, to, tasks}`; it is not a `todo/v1` snapshot.
+As with a snapshot import, import only a file supplied by a trusted source: the target checks the destination id, task shapes, ids, uids and dependency graph, not the sender's identity.
+The batch appends in source id order starting at the target's `nextId`; `blockedBy` uses the new local ids and `origin` records the old session and id.
+A uid already present anywhere in the destination refuses the entire batch.
+If the session switches branches while a transfer is waiting, retry on the intended branch; a proposal for the previous branch cannot commit to the new one.
+The first import writes the UUID to the snapshot's optional `receivedMoves` array in the same commit as the tasks, then emits `todo:changed`.
+Another import of the same batch on that branch succeeds without writing or emitting, even after a clear or restart.
+Snapshot *copy* does not import another session's receipts.
+Keep the file until the destination acknowledges its import; it is safe to remove afterwards.
+
+A source namespace registration with `moves: true` gets `validate(value, tombstone, "move")`; without it the validator sees `"delete"` with the same tombstone.
+For example, sb can refuse a move when `op === "move"` and its child still runs.
+A kept task that loses dependencies is validated as an update.
+All source change guards must register `moves: true` to judge the batch as `op: "move"`, including any removed edges in `after`; otherwise the move is refused.
+All target guards must opt into imports (`imports: true`): the guard sees `op: "create"`, `params.append: true`, the original `before` and the combined `after`.
+Target namespace validators see only newly appended tasks as creates.
 
 ### Migration from rpiv-todo
 
@@ -141,7 +173,7 @@ Before a call commits, the extension runs `validate(value, task, op)` for each t
 
 - `value` is `task.metadata[ns]` after the change, or `undefined` when the call removes it (`metadata: { ns: null }`);
 - `task` is a copy of the task as it would be committed;
-- `op` is `"create"`, `"update"`, or `"delete"`.
+- `op` is `"create"`, `"update"`, `"delete"`, or `"move"` for registrations that request move notifications.
 
 Returning a non-empty string refuses the change; returning `undefined` accepts it.
 A validator that throws refuses with `validator threw: <message>`.
@@ -253,11 +285,11 @@ const register = () =>
 
 A later registration of the same `id` replaces the earlier one; the extension ignores, with a console warning, a payload whose `v` is not 1, whose `id` is empty, or whose `check` is not a function.
 
-The extension calls `check(change)` for every call that would change the list (the ledger's own [run spend](#run-spend-metadataherdrspend) record does not reach them): `create` (a single task or a `tasks[]` batch, with or without metadata), `import`, `update`, `delete`, and `clear`.
+The extension calls `check(change)` for every call that would change the list (the ledger's own [run spend](#run-spend-metadataherdrspend) record does not reach them): `create` (a single task or a `tasks[]` batch, with or without metadata), `import`, `move`, `update`, `delete`, and `clear`.
 On import, namespace validators see each relevant task as a `create`.
 Guard registration accepts an optional `imports: true` field within v1.
 If any registered guard has not opted in, the tool returns `Error: guard <id> refused: guard does not accept imports` without calling the guards or committing the list.
-Otherwise each guard sees one `op: "create"` with `params.action: "import"`, the original `path` or `session`, an empty `before`, and the full imported list in `after`.
+On a snapshot copy each opted-in guard sees one `op: "create"` with `params.action: "import"`, the original `path` or `session`, an empty `before`, and the full imported list in `after`.
 A guard that accepts imports must judge the tasks in `change.after`, not `change.params`: the arguments name the snapshot file but do not contain its tasks.
 A [flow append](#5-flow-templates) is an import too, with `params.flow` set: `before` holds the current list and `after` adds the appended tasks; a guard finds them as the tasks of `after` whose ids are not in `before`.
 A valid `update` that changes nothing, such as setting `in_progress` on a task already in progress after `/reload`, reaches the guards too, flagged `noop: true`: it is how an agent restates a task's state, and a guard may track it.
@@ -265,7 +297,7 @@ A valid `update` that changes nothing, such as setting `in_progress` on a task a
 
 | Property | Meaning |
 | --- | --- |
-| `op` | `"create"`, `"update"`, `"delete"`, or `"clear"`. |
+| `op` | `"create"`, `"update"`, `"delete"`, `"clear"`, or `"move"` for guards that opted into moves. |
 | `params` | The call's arguments as the tool received them. |
 | `before` | The whole list before the call, tombstones included. |
 | `after` | The whole list as the call would commit it. |

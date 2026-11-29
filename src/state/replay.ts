@@ -39,8 +39,9 @@ export function isTaskDetails(value: unknown): value is TaskDetails {
 }
 
 /** Fresh `TaskState` from a persisted snapshot — deep-copies the tasks so replay never aliases branch data. */
-function stateOf(details: { tasks: Task[]; nextId: number }): TaskState {
-	return { tasks: structuredClone(details.tasks).map(withLegacyGraph), nextId: details.nextId };
+function stateOf(details: { tasks: Task[]; nextId: number }, receivedMoves?: string[]): TaskState {
+	return { tasks: structuredClone(details.tasks).map(withLegacyGraph), nextId: details.nextId,
+		...(receivedMoves && { receivedMoves: [...receivedMoves] }) };
 }
 
 /**
@@ -74,7 +75,7 @@ export function replayFromBranch(ctx: { sessionManager: { getBranch(): Iterable<
 			message?: { role?: string; toolName?: string; details?: unknown };
 		};
 		if (e.type === "custom") {
-			if (e.customType === SNAPSHOT_ENTRY_TYPE && isSnapshotV1(e.data)) fromV1 = stateOf(e.data);
+			if (e.customType === SNAPSHOT_ENTRY_TYPE && isSnapshotV1(e.data)) fromV1 = stateOf(e.data, e.data.receivedMoves);
 			else if (e.customType === LEGACY_STATE_ENTRY_TYPE && isTaskDetails(e.data)) {
 				fromLegacyEntries = stateOf(e.data);
 			}
@@ -100,7 +101,7 @@ export function listOnBranch(ctx: { sessionManager: { getBranch(): Iterable<unkn
 	const branch = Array.from(ctx.sessionManager.getBranch());
 	for (let i = branch.length - 1; i >= 0; i--) {
 		const e = branch[i] as { type?: string; customType?: string; data?: unknown };
-		if (e?.type === "custom" && e.customType === SNAPSHOT_ENTRY_TYPE && isSnapshotV1(e.data)) return stateOf(e.data);
+		if (e?.type === "custom" && e.customType === SNAPSHOT_ENTRY_TYPE && isSnapshotV1(e.data)) return stateOf(e.data, e.data.receivedMoves);
 	}
 	return replayFromBranch({ sessionManager: { getBranch: () => branch } });
 }

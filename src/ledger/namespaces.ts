@@ -51,6 +51,13 @@ export function changedTasks(op: Op, params: TaskMutationParams, next: TaskState
 			const added = op.taskIds ? new Set(op.taskIds) : undefined;
 			return next.tasks.filter((task) => !added || added.has(task.id)).map((task) => ({ task, op: "create", touched: [] }));
 		}
+		case "move": {
+			const selected = new Set(op.taskIds), unblocked = new Set(op.unblocked);
+			return next.tasks.filter(t => selected.has(t.id) || unblocked.has(t.id)).map(task => ({
+				task, op: selected.has(task.id) ? "move" : "update", touched: [],
+			}));
+		}
+		case "received": return [];
 		case "create": {
 			const items = Array.isArray(params.tasks) ? params.tasks : undefined;
 			return op.taskIds.flatMap((id, i) => {
@@ -104,7 +111,9 @@ export class NamespaceRegistry {
 			return `${NAMESPACE_EVENT}: validate must be a function (ns "${payload.ns}")`;
 		}
 		if (this.owned.has(payload.ns)) return `${NAMESPACE_EVENT}: ns "${payload.ns}" is owned by pi-todo-ledger`;
-		this.validators.set(payload.ns, payload.validate as NamespaceValidator);
+		const validate = payload.validate as NamespaceValidator;
+		// A pre-move validator still gets to refuse removing the task from its own session.
+		this.validators.set(payload.ns, payload.moves === true ? validate : (value, task, op) => validate(value, task, op === "move" ? "delete" : op));
 		return undefined;
 	}
 

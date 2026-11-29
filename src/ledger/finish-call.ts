@@ -16,11 +16,13 @@ export function refuse(action: TaskAction, input: TaskMutationParams, state: Tas
 
 /** Shared commit boundary for tool calls and acknowledged Herdr launches. Caller holds the session lock. */
 export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, guards: GuardRegistry) {
-	return async (sessionId: string, cwd: string, action: TaskAction, input: TaskMutationParams, before: TaskState, result: ApplyResult, signal?: AbortSignal) => {
+	return async (sessionId: string, cwd: string, action: TaskAction, input: TaskMutationParams, before: TaskState, result: ApplyResult, signal?: AbortSignal, onOriginalBranch?: () => boolean) => {
 		const guardChange = {
 			op: action === "import" ? "create" as const : action as GuardOp,
 			params: input, before: before.tasks, after: result.state.tasks, sessionId, cwd,
 		};
+		const branchRefusal = () => refuse(action, input, before, "session branch changed during transfer; retry on the intended branch");
+		if (onOriginalBranch && !onOriginalBranch()) return branchRefusal();
 		if (!changesState(result.op)) {
 			// A valid no-op update reaches guards, but writes no entry and emits no event.
 			if (result.op.kind === "update") {
@@ -34,6 +36,7 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 		const refusal = namespaces.check(changedTasks(result.op, input, result.state, before)) ?? (await guards.check(guardChange));
 		if (refusal) return refuse(action, input, before, refusal);
 		if (signal?.aborted) return refuse(action, input, before, ABORTED);
+		if (onOriginalBranch && !onOriginalBranch()) return branchRefusal();
 		// Append before committing the live slot; even nested tool calls survive replay, and a failed append changes nothing.
 		pi.appendEntry(SNAPSHOT_ENTRY_TYPE, toSnapshot(result.state, sessionId));
 		if (action === "clear") replaceState(sessionId, result.state);

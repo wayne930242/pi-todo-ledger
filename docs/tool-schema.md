@@ -17,13 +17,18 @@ The `flow` tool, which appends the todos of a flow template, is described in
 | `get` | `id` | Returns one task with its `blockedBy` and reverse `blocks` edges. |
 | `delete` | `id` | Tombstones the task (`status: "deleted"`); it is not removed. |
 | `clear` | — | Drops every task and resets the id counter to `1`. |
-| `import` | `path` or `session` | Restores a `todo/v1` snapshot file, or another session's latest snapshot, into an empty list. |
+| `move` | `ids`, `to` | Marks selected tasks as moved and returns the transfer file in `details.movePath`. |
+| `import` | `path` or `session` | Copies a snapshot into an empty list; with `path` and `append: true`, receives a move into the existing list. |
 
 ## Parameters
 
 ```ts
 todo({
-  action: "create" | "update" | "list" | "get" | "delete" | "clear" | "import",
+  action: "create" | "update" | "list" | "get" | "delete" | "clear" | "import" | "move",
+  ids?: number[],                     // move: distinct local ids
+  to?: string,                        // move: exact destination session id
+  dropBlockers?: boolean,             // move: explicitly sever crossing dependencies
+  append?: boolean,                   // import: append a move file instead of copying a snapshot
 
   path?: string,                      // import only; relative to the session cwd
   session?: string,                   // import only, instead of path: session id, unique id prefix, or .jsonl path
@@ -75,7 +80,7 @@ todo({
   status?: "pending" | "in_progress" | "completed" | "deleted",
 
   // list-only
-  includeDeleted?: boolean,           // default false — hides tombstones
+  includeDeleted?: boolean,           // default false — hides ordinary deletions, not moved rows
 })
 ```
 
@@ -123,7 +128,8 @@ matched against the `<time>_<id>.jsonl` files in `PI_CODING_AGENT_SESSION_DIR`
 session is never matched. An exact id wins over prefix matches.
 If the file is unreadable or does not match the snapshot schema, the tool reports an error and leaves the list alone.
 Task ids must be unique, every `blockedBy` target must exist, and `nextId` must exceed the largest task id.
-The destination must contain no tasks, including tombstones.
+A snapshot copy requires a destination with no tasks, including tombstones.
+For `append: true`, see [Move selected tasks](../CONTRACT.md#move-selected-tasks).
 
 ## Status transitions
 
@@ -134,9 +140,10 @@ The destination must contain no tasks, including tombstones.
 | `completed` | `deleted` |
 | `deleted` | _(terminal)_ |
 
-A transition to the current status is always accepted and reported as a no-op.
+A transition to the current status is accepted as a no-op unless the task has moved; move tombstones are immutable.
 `delete` keeps the task as a tombstone so historic `blockedBy` references still
-resolve; tombstones are hidden from `list` unless you pass `includeDeleted: true`.
+resolve; ordinary deletions are hidden from `list` unless you pass `includeDeleted: true`.
+Moved rows are listed by default with their destination and move time.
 
 ## Dependencies
 
@@ -162,7 +169,8 @@ tasks' `blockedBy` arrays.
     tasks: Array<{
       id: number,
       uid?: string,                          // stable across branches and import
-      origin?: { session: string },          // source session on import, when known
+      moved?: { moveId: string, from: string, to: string, at: string, status: "pending" | "in_progress" | "completed" },
+      origin?: { session: string, id?: number },          // source session on import, when known
       subject: string,
       description?: string,
       activeForm?: string,
@@ -176,14 +184,15 @@ tasks' `blockedBy` arrays.
       evidence?: Array<{ command: string, sha?: string, ref?: string, result: "pass" | "fail", at: string }>,
     }>,
     nextId: number,
-    error?: string,                          // present only on a rejected call
+    movePath?: string,                       // source move: absolute file path
+    error?: string,                          // present on an unsuccessful call
   }
 }
 ```
 
 ## Persistence
 
-Every call that changes the list (`create`, `import`, `delete`, `clear`, or an `update`
+Every call that changes the list (`create`, `import`, `move`, `delete`, `clear`, or an `update`
 that changed something) appends a `todo/v1` custom entry holding the whole list
 to the session branch, and emits `todo:changed`. Both are part of the public
 contract in [CONTRACT.md](../CONTRACT.md). Custom entries are never sent to the
