@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.12.0 (unreleased)
+## 0.12.0
 
 - Move selected todos across sessions, including separate pi processes, with `move` on the source and `import` with `append: true` on the destination.
   The destination keeps its existing tasks, renumbers the arrivals and their dependencies, and records their old ids without changing their uids or evidence.
