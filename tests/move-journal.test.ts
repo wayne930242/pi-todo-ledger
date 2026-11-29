@@ -44,6 +44,67 @@ test("both transfers refuse before the first conversation is written and in an i
 	}
 });
 
+test("partial journal append (40 bytes then ENOSPC) fences the next create before it can be lost on reopen", async (t) => {
+	const h = loadMove(),
+		journal = h.manager.getSessionFile()!;
+	const initial = readFileSync(journal),
+		input = { action: "import", append: true, path: transferFile(h.sessionId) };
+	const append = fs.appendFileSync;
+	const fail = t.mock.method(fs, "appendFileSync", (path: string, data: string) => {
+		append(path, Buffer.from(data).subarray(0, 40));
+		throw Object.assign(new Error("ENOSPC after 40 bytes"), { code: "ENOSPC" });
+	});
+	syncBuiltinESMExports();
+	try {
+		assert.match(text(await h.call(input)), /ENOSPC/);
+	} finally {
+		fail.mock.restore();
+		syncBuiltinESMExports();
+	}
+	const partial = readFileSync(journal);
+	assert.equal(partial.length, initial.length + 40);
+	assert.notEqual(partial.at(-1), 10);
+	const next = await h.call({ action: "create", subject: "must not disappear" });
+	assert.match(text(next), /writes blocked/);
+	assert.deepEqual(readFileSync(journal), partial); // Check before SessionManager.open adds the missing trailing LF.
+	const reopened = SessionManager.open(journal);
+	assert.equal(reopened.getBranch().filter((e) => e.type === "custom" && e.customType === "todo/v1").length, 0);
+});
+
+test("a thrown append with a complete but changed tail also fences writes", async (t) => {
+	const h = loadMove(),
+		journal = h.manager.getSessionFile()!;
+	const append = fs.appendFileSync,
+		last = JSON.stringify(h.manager.getEntries().at(-1)) + "\n";
+	const fail = t.mock.method(fs, "appendFileSync", () => {
+		append(journal, last);
+		throw new Error("append failed");
+	});
+	syncBuiltinESMExports();
+	try {
+		assert.match(
+			text(await h.call({ action: "import", append: true, path: transferFile(h.sessionId) })),
+			/append failed.*writes blocked/,
+		);
+	} finally {
+		fail.mock.restore();
+		syncBuiltinESMExports();
+	}
+	assert.match(text(await h.call({ action: "create", subject: "blocked" })), /writes blocked/);
+});
+
+test("a clean append refusal with no prior snapshot leaves the target writable", async () => {
+	let fail = true;
+	const h = loadMove({ failAppend: () => fail }),
+		input = { action: "import", append: true, path: transferFile(h.sessionId) };
+	const journal = h.manager.getSessionFile()!,
+		before = readFileSync(journal);
+	assert.match(text(await h.call(input)), /disk full/);
+	assert.deepEqual(readFileSync(journal), before);
+	fail = false;
+	assert.match(text(await h.call(input)), /Appended 1/);
+});
+
 test("a failed fsync restores the destination receipt and tasks before the next ordinary create", async (t) => {
 	const h = loadMove();
 	const input = { action: "import", append: true, path: transferFile(h.sessionId) };

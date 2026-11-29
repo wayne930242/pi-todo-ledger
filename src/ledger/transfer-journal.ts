@@ -6,6 +6,10 @@ import type { TransferWriters } from "./transfer-writers.ts";
 import { SNAPSHOT_ENTRY_TYPE, type TodoSnapshotV1 } from "./contract.ts";
 
 type Manager = ExtensionContext["sessionManager"];
+interface JournalTail {
+	size: number;
+	line: Buffer;
+}
 const REQUIRED = "transfer needs a persisted session journal; start the session with a message first";
 
 /** Pi writes one compact JSON record plus LF per append. Never load a whole transcript to confirm an append. */
@@ -52,14 +56,21 @@ export class TransferJournal {
 		this.path = path;
 	}
 
-	/** Without a matching physical tail this manager cannot speak for the journal. */
-	checkCurrent(): void {
-		this.inspect((fd, size) => {
+	/** Capture a complete physical tail. After a thrown append, require the exact same tail at the same offset. */
+	checkCurrent(unchanged?: JournalTail): JournalTail {
+		return this.inspect((fd, size) => {
 			this.writers.claim(this.manager.getSessionId(), this.path);
 			const last = this.manager.getEntries().at(-1) ?? this.manager.getHeader();
 			const line = Buffer.from(JSON.stringify(last) + "\n");
-			if (!matchesAt(fd, size - line.length, line))
+			const start = size - line.length;
+			if (
+				(unchanged && (size !== unchanged.size || !line.equals(unchanged.line))) ||
+				!matchesAt(fd, start, line) ||
+				(start > 0 && !matchesAt(fd, start - 1, Buffer.from("\n")))
+			) {
 				throw new Error("persisted session journal differs from this writer; reopen it in its owning process");
+			}
+			return { size, line };
 		});
 	}
 
@@ -99,7 +110,7 @@ export class TransferJournal {
 		return entry.data;
 	}
 
-	private inspect(check: (fd: number, size: number) => void): void {
+	private inspect<T>(check: (fd: number, size: number) => T): T {
 		if (this.manager.getSessionFile() !== this.path) throw new Error("session journal changed during transfer");
 		let fd: number;
 		try {
@@ -110,7 +121,7 @@ export class TransferJournal {
 		try {
 			const stat = fstatSync(fd);
 			if (!stat.isFile() || !stat.size) throw new Error(REQUIRED);
-			check(fd, stat.size);
+			return check(fd, stat.size);
 		} finally {
 			closeSync(fd);
 		}

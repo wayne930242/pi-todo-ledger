@@ -45,23 +45,26 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 		if (refusal) return refuse(action, input, before, refusal);
 		if (signal?.aborted) return refuse(action, input, before, ABORTED);
 		if (onOriginalBranch && !onOriginalBranch()) return branchRefusal();
-		// Append before committing the live slot; even nested tool calls survive replay, and a failed append changes nothing.
-		journal?.checkCurrent();
 		const snapshot = toSnapshot(result.state, sessionId);
-		pi.appendEntry(SNAPSHOT_ENTRY_TYPE, snapshot);
-		if (journal) {
-			try { journal.confirm(snapshot); }
-			catch (error) {
-				const reason = error instanceof Error ? error.message : String(error);
-				let recovered: TaskState;
-				try { recovered = journal.recoverState(); }
-				catch {
-					fenced.add(sessionId);
-					return refuse(action, input, before, `${reason}; ${blockedWrite(sessionId)}`);
-				}
-				commitState(sessionId, recovered);
-				return refuse(action, input, recovered, reason);
+		const tail = journal?.checkCurrent();
+		let appended = false;
+		try {
+			pi.appendEntry(SNAPSHOT_ENTRY_TYPE, snapshot);
+			appended = true;
+			journal?.confirm(snapshot);
+		} catch (error) {
+			if (!journal || !tail) throw error;
+			const reason = error instanceof Error ? error.message : String(error);
+			let recovered = before;
+			try {
+				if (appended) recovered = journal.recoverState();
+				else journal.checkCurrent(tail); // A throw may have left a partial JSON line, despite pi rolling back its in-memory entry.
+			} catch {
+				fenced.add(sessionId);
+				return refuse(action, input, before, `${reason}; ${blockedWrite(sessionId)}`);
 			}
+			commitState(sessionId, recovered);
+			return refuse(action, input, recovered, reason);
 		}
 		if (action === "clear") replaceState(sessionId, result.state);
 		else commitState(sessionId, result.state);

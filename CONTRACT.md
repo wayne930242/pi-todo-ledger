@@ -97,6 +97,8 @@ The claim covers transfer calls only: it does not coordinate other tools, older 
 Both sessions need a persisted pi journal: in-memory sessions and new sessions that have not yet written their first message cannot transfer tasks.
 The source confirms the new snapshot's exact journal entry on disk and syncs it before emitting `todo:changed` or publishing the file.
 The destination does the same before acknowledging receipt; a retry verifies the receipt in the raw journal entry, before replay normalizes any legacy fields.
+If the append itself throws, the ledger permits another write only after verifying that the journal still ends with the same complete record at the same offset.
+A partial write, including a JSON line cut short by a full disk, blocks further ledger writes in that process until the journal is repaired and pi restarted.
 A sync error after append is not a rollback: the tool reports failure and restores its live list from the snapshot it can verify on disk, so a later edit cannot erase the receipt or revive a moved task.
 If the journal cannot be verified, that pi process blocks further ledger writes for the session; restore the journal and restart pi before retrying.
 They keep the old task data and add `moved`; `list` and `get` show the destination and time, but `update` cannot change them.
