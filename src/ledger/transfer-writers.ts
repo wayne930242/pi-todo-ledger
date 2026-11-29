@@ -27,14 +27,18 @@ const onExit = () => {
 };
 
 function claimDir(path: string): string {
+	let journal: string;
 	try {
 		if (statSync(path).nlink !== 1) throw new Error("cannot establish one writer for a hard-linked journal");
-		return realpathSync(path) + ".todo-move-writers";
+		journal = realpathSync(path);
 	} catch (error) {
 		if (code(error) !== "ENOENT") throw error;
 		// A new SessionManager has a file name but writes the journal only at its first message.
-		return join(realpathSync(dirname(path)), basename(path)) + ".todo-move-writers";
+		journal = join(realpathSync(dirname(path)), basename(path));
 	}
+	// A valid journal can already fill NAME_MAX. Never append a suffix to its filename.
+	const key = createHash("sha256").update(basename(journal)).digest("hex");
+	return join(dirname(journal), `.todo-move-writers-${key}`);
 }
 
 /** Publish our own unique token *before* listing peers. Contenders can both refuse; they cannot both win.

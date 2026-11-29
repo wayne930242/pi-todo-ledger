@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { loadMove } from "./move-harness.ts";
 import { snapshots, text } from "./harness.ts";
@@ -46,6 +46,7 @@ test("an abruptly dead writer can be replaced, but an unknown owner fails closed
 			tasks: [{ id: 2, status: "pending", subject: "after crash" }],
 		}),
 	);
+	const before = new Set(readdirSync(dirname(journal)));
 	assert.throws(
 		() =>
 			execFileSync(process.execPath, [
@@ -58,11 +59,39 @@ test("an abruptly dead writer can be replaced, but an unknown owner fails closed
 			]),
 		(e: unknown) => (e as { signal?: string }).signal === "SIGKILL",
 	);
-	assert.equal(readdirSync(journal + ".todo-move-writers").length, 1);
+	const added = readdirSync(dirname(journal)).filter((n) => !before.has(n));
+	assert.equal(added.length, 1);
+	assert.match(added[0]!, /^\.todo-move-writers-[a-f0-9]{64}$/);
+	const claimDir = join(dirname(journal), added[0]!);
+	assert.equal(readdirSync(claimDir).length, 1);
 	assert.match(other(journal, file).text, /Appended 1/);
-	mkdirSync(journal + ".todo-move-writers", { recursive: true });
-	writeFileSync(join(journal + ".todo-move-writers", "unknown"), "");
+	mkdirSync(claimDir, { recursive: true });
+	writeFileSync(join(claimDir, "unknown"), "");
 	assert.match(other(journal, file).text, /unknown journal writer/);
+});
+
+test("a 215-byte and a maximum-length session id can receive in real pi journals", async () => {
+	for (const size of [215, 224]) {
+		const src = loadMove(),
+			dest = loadMove({ sessionId: "a".repeat(size) });
+		await dest.fire("session_start");
+		await src.call({ action: "create", subject: "long destination" });
+		const sent = await src.call({ action: "move", ids: [1], to: dest.sessionId });
+		assert.match(text(sent), /Moved/);
+		const received = await dest.call({ action: "import", append: true, path: (sent.details as { movePath: string }).movePath });
+		assert.match(text(received), /Appended 1/);
+		await dest.fire("session_shutdown");
+	}
+});
+
+test("oversize ids fail before tombstoning at the pi filename component limit", async () => {
+	const h = loadMove();
+	await h.call({ action: "create", subject: "stays here" });
+	for (const size of [225, 260]) {
+		assert.match(text(await h.call({ action: "move", ids: [1], to: "a".repeat(size) })), /destination.*too long/);
+		assert.equal(snapshots(h.branch).length, 1);
+		assert.equal(snapshots(h.branch)[0]!.tasks[0]!.status, "pending");
+	}
 });
 
 test("a second live process cannot receive into an already owned target journal, even before its first move", async () => {

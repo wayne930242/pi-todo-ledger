@@ -5,6 +5,9 @@ import { detectCycle } from "../state/task-graph.ts";
 import type { Task, TaskMutationParams } from "../tool/types.ts";
 import { isMoveFile } from "./schema.ts";
 
+// Pi formats its journal as <24-byte ISO timestamp>_<sessionId>.jsonl. Reserve those 31 bytes of NAME_MAX.
+const MAX_DESTINATION_BYTES = 255 - Buffer.byteLength("2000-01-01T00-00-00-000Z_.jsonl");
+
 export interface MoveFile {
 	kind: "todo/move-v1";
 	moveId: string;
@@ -52,6 +55,8 @@ export function prepareMove(before: TaskState, from: string, params: TaskMutatio
 	if (typeof to !== "string" || !/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(to) || /\.jsonl$/i.test(to)) {
 		throw new Error("invalid destination: to must be an exact pi session id, not a journal path");
 	}
+	if (Buffer.byteLength(to) > MAX_DESTINATION_BYTES)
+		throw new Error(`destination session id too long for pi journal filename (max ${MAX_DESTINATION_BYTES} bytes)`);
 	if (!from || from === to) throw new Error("move requires a different destination session id (to)");
 	if (!Array.isArray(ids) || !ids.length || ids.some((id) => !Number.isSafeInteger(id) || id < 1))
 		throw new Error("move requires positive integer ids");

@@ -83,6 +83,8 @@ Since 0.11.0 the `flow` tool appends through the same import path to a list that
 
 Since 0.12.0 a source can call `todo({action: "move", ids, to})` to hand off a batch without writing to the other session's journal.
 `to` is the destination's exact session id, not a prefix, path or title; a launcher may reserve the id before opening the session.
+A pi journal filename reserves 31 bytes for the timestamp, separator and `.jsonl`, leaving at most 224 ASCII bytes for the id within a 255-byte filename component.
+The writer claim uses a fixed-length hash, so it fits even when the journal name reaches this limit.
 All ids must be distinct existing non-deleted tasks.
 When one end of a `blockedBy` edge is staying and the other is leaving, the call refuses with both ids.
 Include both ends, or pass `dropBlockers: true` to remove all such edges and keep the internal ones; dependencies *of* a previously deleted task are historical and need no change.
