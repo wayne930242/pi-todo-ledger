@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.0
+
+- New `flow` tool: expands a YAML flow template into chained todos, appended to the list in one write. Each todo carries its anchor, its `blockedBy` on the steps before it, and `metadata.flow` (`name`, `rev`, `step`, `key`, `auth`). Templates live in `~/.pi/agent/flows/*.yaml` and, in a trusted project, `<repo>/.pi/flows/*.yaml`. A name defined in two files is refused with both paths. Without a name, `flow` lists the templates and their params; `dryRun` returns the todos without writing them. See [CONTRACT.md](CONTRACT.md#5-flow-templates).
+- Nothing is written unless every check passes. The template is checked for unknown fields, undeclared placeholders, step ids and `after` edges, cycles, and anchors; the call for its params, each value matched in full against its pattern, and the quoted authorization when the template requires one; the list for an open run of the same flow and key.
+- The append goes through the import write: change guards see one `create` with `params.action: "import"` and `params.flow`, so a guard that has not opted in to imports refuses it; namespace validators judge only the appended tasks. The ledger owns the `metadata.flow` namespace and checks its shape on every change.
+- New dependency: `yaml` 2.9.1.
+
 ## 0.10.0
 
 - When a bound subagent's run ends, the ledger records what it spent on its todo in `metadata.herdr.spend`: tokens, cost, wall time, runs, and models, summed over every run of the todo. A resume of the same session replaces that session's figures instead of counting them twice; a forked child's copy of its launcher's turns is not counted; an end is tied only to the todo its launch bound; the host's `subagent:run-end` event counts an end the model never read, once by its run id. A run with fallback models counts every spawned attempt (`attempts` on its end), the failed ones too. `todo get` shows a `spend:` line. The figures are an estimate from the child's transcript, not a bill. See [CONTRACT.md](CONTRACT.md#run-spend-metadataherdrspend).

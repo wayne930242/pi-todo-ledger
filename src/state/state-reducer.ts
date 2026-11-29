@@ -31,7 +31,8 @@ export type Op =
 	| { kind: "delete"; id: number; subject: string }
 	| { kind: "list"; statusFilter?: TaskStatus; includeDeleted: boolean }
 	| { kind: "get"; task: Task }
-	| { kind: "import" }
+	/** `taskIds`: the tasks an append added after the existing ones; absent when an import replaced an empty list. */
+	| { kind: "import"; taskIds?: number[] }
 	| { kind: "clear"; count: number }
 	| { kind: "error"; message: string };
 
@@ -161,10 +162,15 @@ function asCreateItem(value: unknown): TaskMutationParams | undefined {
 	return value as TaskMutationParams;
 }
 
+/** A fresh task uid: `t_` and ten random lowercase base32 characters. */
+export function newUid(): string {
+	return `t_${Array.from(randomBytes(10), byte => "abcdefghijklmnopqrstuvwxyz234567"[byte & 31]).join("")}`;
+}
+
 function buildCreatedTask(id: number, spec: TaskMutationParams, subject: string, now: string): Task {
 	const newTask: Task = {
 		id,
-		uid: `t_${Array.from(randomBytes(10), byte => "abcdefghijklmnopqrstuvwxyz234567"[byte & 31]).join("")}`,
+		uid: newUid(),
 		subject,
 		status: "pending",
 	};

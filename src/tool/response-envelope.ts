@@ -97,7 +97,12 @@ export function formatContent(op: Op, state: TaskState): string {
 		case "delete":
 			return `Deleted #${op.id}: ${sanitizeTerminalText(op.subject)}`;
 		case "import":
-			return `Imported ${state.tasks.length} tasks`;
+			if (!op.taskIds) return `Imported ${state.tasks.length} tasks`;
+			return [`Appended ${op.taskIds.length} tasks`, ...op.taskIds.map((id) => {
+				const added = state.tasks.find((x) => x.id === id);
+				const block = added?.blockedBy?.length ? ` ⛓ ${added.blockedBy.map((dep) => `#${dep}`).join(",")}` : "";
+				return added ? `Created #${id}: ${sanitizeTerminalText(added.subject)} (pending)${block}${resultSuffix(added)}` : `Created #${id}`;
+			})].join("\n");
 		case "clear":
 			return `Cleared ${op.count} tasks`;
 		case "list": {

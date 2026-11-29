@@ -18,6 +18,8 @@ export interface Harness {
 	ctx: ExtensionContext;
 	/** Call the `todo` tool the way pi does after argument validation. */
 	call(params: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult>;
+	/** Call another registered tool, such as `flow`, the same way. */
+	callTool(name: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult>;
 	/** Fire a pi lifecycle event at the extension. */
 	fire(event: string, fields?: Record<string, unknown>): Promise<unknown>;
 	/** Emit on the shared event bus, as another extension would. */
@@ -52,7 +54,7 @@ export function load(
 ): Harness {
 	const bus = new EventEmitter();
 	const handlers = new Map<string, Array<(event: unknown, ctx: ExtensionContext) => unknown>>();
-	let tool: ToolDefinition | undefined;
+	const tools = new Map<string, ToolDefinition>();
 	const sessionId = options.sessionId ?? `test-session-${++sessionCounter}`;
 	const branch = options.branch ?? [];
 	const emitted: Harness["emitted"] = [];
@@ -67,7 +69,7 @@ export function load(
 
 	const pi = {
 		registerTool: (definition: ToolDefinition) => {
-			tool = definition;
+			tools.set(definition.name, definition);
 		},
 		registerCommand: () => {},
 		getCommands: () => options.commands ?? [],
@@ -101,8 +103,12 @@ export function load(
 		bus,
 		sessionId,
 		ctx,
-		async call(params, signal) {
-			if (!tool) throw new Error("todo tool not registered");
+		call(params, signal) {
+			return harness.callTool("todo", params, signal);
+		},
+		async callTool(name, params, signal) {
+			const tool = tools.get(name);
+			if (!tool) throw new Error(`${name} tool not registered`);
 			const prepared = tool.prepareArguments ? tool.prepareArguments(params) : params;
 			let result: ToolResult;
 			try {
@@ -114,7 +120,7 @@ export function load(
 			// Pi records each tool result on the branch as a message.
 			branch.push({
 				type: "message",
-				message: { role: "toolResult", toolName: "todo", details: result.details, isError: result.isError === true },
+				message: { role: "toolResult", toolName: name, details: result.details, isError: result.isError === true },
 			});
 			return result;
 		},

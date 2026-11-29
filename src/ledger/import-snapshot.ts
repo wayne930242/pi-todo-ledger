@@ -1,7 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { TaskState } from "../state/state.ts";
-import { withLegacyGraph } from "../state/state-reducer.ts";
+import { newUid, withLegacyGraph } from "../state/state-reducer.ts";
+import type { Task } from "../tool/types.ts";
 import { isSnapshotV1 } from "./schema.ts";
 import { readSessionSnapshot } from "./session-source.ts";
 
@@ -50,4 +51,51 @@ export async function readImport(before: TaskState, cwd: string, source: ImportS
 	const origin = snapshot.sessionId;
 	const tasks = snapshot.tasks.map(task => withLegacyGraph(origin ? { ...task, origin: { session: origin } } : task));
 	return { tasks, nextId: snapshot.nextId };
+}
+
+/** One task an append adds. `blockedBy` holds 1-based positions of earlier items in the same batch, not list ids, so a batch has no cycle. */
+export interface AppendItem {
+	subject: string;
+	description?: string;
+	anchor?: string;
+	blockedBy?: number[];
+	metadata?: Record<string, unknown>;
+}
+
+/**
+ * The import path for a list that is not empty: `items` go after the existing tasks as pending tasks, numbered from `nextId`, their
+ * positions in `blockedBy` rewritten into those ids, each with a fresh uid. Prepares the state without writing it; the caller holds
+ * the session lock and commits it through the guarded import write, so the batch lands whole or not at all.
+ */
+export function prepareAppend(before: TaskState, items: readonly AppendItem[]): { state: TaskState; taskIds: number[] } {
+	if (items.length === 0) throw new Error("append needs at least one task");
+	const first = before.nextId;
+	const uids = new Set(before.tasks.flatMap((t) => (t.uid ? [t.uid] : [])));
+	const added = items.map((item, i): Task => {
+		const id = first + i;
+		let uid = newUid();
+		while (uids.has(uid)) uid = newUid();
+		uids.add(uid);
+		const blockedBy = (item.blockedBy ?? []).map((position) => {
+			if (!Number.isSafeInteger(position) || position < 1 || position > i) {
+				throw new Error(`item ${i + 1} blockedBy: position ${position} is not an earlier item of this batch`);
+			}
+			return first + position - 1;
+		});
+		if (!item.subject.trim()) throw new Error(`item ${i + 1}: subject required`);
+		if (item.anchor !== undefined && !item.anchor.trim()) throw new Error(`item ${i + 1}: anchor must be a non-empty string`);
+		return {
+			id,
+			uid,
+			subject: item.subject,
+			status: "pending",
+			...(item.description ? { description: item.description } : {}),
+			...(blockedBy.length ? { blockedBy } : {}),
+			...(item.metadata ? { metadata: structuredClone(item.metadata) } : {}),
+			...(item.anchor !== undefined ? { anchor: item.anchor } : {}),
+		};
+	});
+	const state = { tasks: [...before.tasks, ...added], nextId: first + added.length };
+	if (!isSnapshotV1({ v: 1, tasks: added, nextId: state.nextId })) throw new Error("the appended tasks do not match the todo/v1 snapshot schema");
+	return { state, taskIds: added.map((t) => t.id) };
 }

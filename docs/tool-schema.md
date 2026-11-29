@@ -4,6 +4,9 @@ Complete parameter schema, status machine, response envelope, and error strings
 for the `todo` tool registered by pi-todo-ledger. The actions and parameters are
 rpiv-todo's, plus snapshot import and the bookkeeping fields `points`, `anchor`, and `evidence`.
 
+The `flow` tool, which appends the todos of a flow template, is described in
+[CONTRACT.md](../CONTRACT.md#5-flow-templates).
+
 ## Actions
 
 | Action | Required params | What it does |

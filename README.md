@@ -93,6 +93,19 @@ A snapshot file works too: save the `data` from a `todo/v1` entry as JSON and im
 A relative path starts in the new session's working directory.
 Import keeps the task ids, dependencies, evidence, tombstones, and next id; it never merges with or replaces an existing list.
 
+### Flow templates
+
+A fixed procedure, such as a release followed by a pin and an install, can be written once as a YAML template and expanded into chained todos with one `flow` call.
+Put templates in `~/.pi/agent/flows/*.yaml`, or in `<repo>/.pi/flows/*.yaml` for one project (read only when pi trusts the project).
+
+```text
+flow({})                                                   // list the templates and their params
+flow({ name: "release-pin-install", params: { pkg: "pi-todo-ledger", version: "0.11.0", panes: "w1:p1" }, auth: "<the user's words>", dryRun: true })
+```
+
+The tool checks the template, the params, and the list before it writes anything, then appends every step as a pending todo in one write: ids continue the list, each step's `after` becomes `blockedBy`, and each todo keeps its anchor.
+After that the todos are the only record of the run. The format and the checks are in [CONTRACT.md](CONTRACT.md#5-flow-templates).
+
 ## Reading the list from another extension
 
 Listen for the event, or read the newest snapshot on the branch:

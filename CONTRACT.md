@@ -76,6 +76,8 @@ The file contains the snapshot `data` itself, not the surrounding session entry.
 Import requires an empty list (even a tombstone counts as a task), unique task ids, a task for every `blockedBy` id, and a `nextId` greater than every task id.
 New snapshots carry the writer's `sessionId`. Import uses it to set each task's `origin.session`, replacing any previous source. If the snapshot lacks `sessionId`, import leaves `origin` untouched. All other task fields, including historical evidence timestamps, and the supplied `nextId` are preserved.
 
+Since 0.11.0 the `flow` tool appends through the same import path to a list that need not be empty; see [Flow templates](#5-flow-templates).
+
 ### Migration from rpiv-todo
 
 When a branch has no `todo/v1` entry, the extension restores the list from rpiv-todo's records, newest first by kind:
@@ -257,6 +259,7 @@ Guard registration accepts an optional `imports: true` field within v1.
 If any registered guard has not opted in, the tool returns `Error: guard <id> refused: guard does not accept imports` without calling the guards or committing the list.
 Otherwise each guard sees one `op: "create"` with `params.action: "import"`, the original `path` or `session`, an empty `before`, and the full imported list in `after`.
 A guard that accepts imports must judge the tasks in `change.after`, not `change.params`: the arguments name the snapshot file but do not contain its tasks.
+A [flow append](#5-flow-templates) is an import too, with `params.flow` set: `before` holds the current list and `after` adds the appended tasks, whose ids are `before`'s `nextId` and up.
 A valid `update` that changes nothing, such as setting `in_progress` on a task already in progress after `/reload`, reaches the guards too, flagged `noop: true`: it is how an agent restates a task's state, and a guard may track it.
 `change` matches `$defs/change` in the schema and is a copy:
 
@@ -291,7 +294,110 @@ The same holds along a chain of guards: when session A's guard calls `todo` for 
 Calling `todo` for a session whose guard is not running further up the chain is allowed.
 A call aborted (through the tool's abort signal) while it waits for an earlier call or while its guards run commits nothing and returns `Error: call aborted; nothing changed`, a `noop` update included.
 
+## 5. Flow templates
+
+Since 0.11.0 the `flow` tool expands a template, a YAML file that describes a fixed procedure, into todos appended to the session's list in one write.
+The template describes only the shape of the procedure. Once expanded, the todos are the only record of its progress, and the file is not read again: editing a template changes the next expansion, never the todos already in a list.
+
+### Where templates live
+
+| Level | Files | Read when |
+| --- | --- | --- |
+| user | `<agent dir>/flows/*.yaml`, the agent dir being `PI_CODING_AGENT_DIR` or `~/.pi/agent` | always |
+| project | `<repository>/.pi/flows/*.yaml`, the repository being the nearest directory from the session's cwd up that holds `.git` (else the cwd) | when pi trusts the project (`ctx.isProjectTrusted()`) |
+
+Links are followed, and one file reached through two links counts once.
+A name that two files define is refused with both paths, never resolved by level.
+A file that is no valid template is listed with its errors; it blocks only the name it defines, or every expansion when it names none, since it could be the one asked for.
+
+### Format
+
+```yaml
+flow: release-pin-install           # lowercase letters, digits, -
+rev: 1                              # whole number from 1
+summary: Release a pi package, pin it, install it when idle
+auth: required                      # or none (the default)
+key: "{{pkg}}@{{version}}"          # names one run of the flow
+params:
+  pkg:     { doc: package name, pattern: "^pi-[a-z0-9-]+$" }
+  version: { pattern: "[0-9]+\\.[0-9]+\\.[0-9]+" }
+  root:    { pattern: "[~A-Za-z0-9._/-]+", default: "~/projects/agent-root" }
+steps:
+  - id: release
+    subject: Release {{pkg}} {{version}}
+    do: Check tags and npm, bump the version, tag, wait for Publish.
+    anchor: '`test "$(npm view {{pkg}} version)" = {{version}}`'
+  - id: install
+    after: [release]
+    subject: Install when no train runs
+    run: "{{root}}/scripts/install-when-idle.sh"
+    monitor: true
+    waits: no train in progress
+    anchor: '`grep -qF "npm:{{pkg}}@{{version}}" ~/.pi/agent/settings.json`'
+  - id: prod
+    after: [install]
+    subject: Deploy {{pkg}} to production
+    approve: Deploy {{pkg}} {{version}} to production?
+```
+
+| Field | Meaning |
+| --- | --- |
+| `flow`, `rev`, `summary` | Required. The template's name, revision, and one line about it. |
+| `auth` | `required`: the call must quote the user's words that authorize the run. `none` or absent: it may. |
+| `key` | Required. Identifies one run of the flow; it may hold placeholders. |
+| `params.<name>` | `doc` (optional), `pattern` (optional, default `[A-Za-z0-9._@/+-]+`), `default` (optional; a param without one is required). A value must match the whole pattern: the tool wraps it in `^(?:…)$`. A default must be a quoted string that matches it; YAML would read `0.10` as the number 0.1. |
+| `steps[].id`, `after` | Required id (letters, digits, `_`, `-`), and the ids of the steps it follows. |
+| `steps[].subject` | Required. The todo's subject. |
+| `steps[].do` | How to do the step; the first line of the todo's `description`. |
+| `steps[].anchor` | Required except on an `approve` step: the check that shows the step is done. Keep side effects out of it, since a check is run again; put them in `run`. |
+| `steps[].run`, `monitor` | A command to run, and `monitor: true` to run it under MonitorCreate; written into the `description`. |
+| `steps[].waits` | What the step waits on once it runs; written into the `description`. The agent sets `waitsOn` when the wait starts, so a step not yet reached is not shown as held up. |
+| `steps[].approve` | A question for the user. The subject gets the prefix `Needs approval: `, the anchor becomes `The user approves, quoted: <question>`, and the description asks the agent to stop until the user answers. An approve step takes no `anchor`. |
+
+`{{name}}` in `key`, `subject`, `do`, `anchor`, `run`, `waits`, and `approve` is replaced by the param's value. Spaces inside the braces are allowed. Text such as `{{.State}}`, whose name does not start with a letter or `_`, is no placeholder and is left as written.
+Any other field is unknown and refused.
+
+### The `flow` tool
+
+```ts
+flow({ name?: string, params?: Record<string, string>, auth?: string, dryRun?: boolean })
+```
+
+Without `name`, it lists the templates in reach with their params, steps, and files, then the files that are no valid template; `params`, `auth`, or `dryRun` without `name` is refused.
+With `name`, it checks everything below before it writes anything. Any problem refuses the whole call with an error result (`isError: true`, text `Error: <reason>`; a template's reason lists all its problems):
+
+- the template: an unknown name, a name in two files, an unknown field, a placeholder naming no declared param, a duplicate step id, an `after` naming no step, a cycle, a step without an anchor, a malformed value;
+- the call: an undeclared param, a required param left out, a value that does not match its pattern, `auth: required` without `auth`;
+- the list: an open (`pending` or `in_progress`) todo whose `metadata.flow` has the same `name` and `key`. Once those todos are completed or deleted, the same key can be expanded again.
+
+With `dryRun: true` it returns the todos it would append, with the ids they would get, and writes nothing. Their uids are drawn again on the real write.
+
+Otherwise it appends the steps after the existing tasks, in an order where each step follows the steps it names in `after`, else as written:
+
+- ids run from the list's `nextId`, each `after` becomes `blockedBy` with those ids, and each todo gets a fresh uid;
+- each todo is `pending` with its `subject`, `anchor`, and a `description` made of `do`, the approval request, `run`, and `waits`;
+- `metadata.flow` records where it came from (below).
+
+The write is the guarded import write of the `todo` tool (§1, §3, §4), and the session's calls run one at a time as in §4.
+Namespace validators see each appended task as a `create`, and the existing tasks are not judged again.
+Guards see one `op: "create"` with `params` `{ action: "import", flow, rev, key, params, auth? }`, `params.params` holding every value with the defaults filled in; a guard that has not opted in to imports refuses it.
+On success one `todo/v1` entry is written and `todo:changed` fires once.
+
+### `metadata.flow`
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `name` | non-empty string | The template's `flow`. |
+| `rev` | integer ≥ 1 | Its `rev` when it was expanded. |
+| `step` | non-empty string | The step's `id`. |
+| `key` | non-empty string | The rendered `key` of the run. |
+| `auth` | non-empty string, optional | The words the call quoted in `auth`. |
+
+The ledger owns this namespace: it checks the shape on every create, update, and delete that carries the key, refuses any other property, and ignores a `todo:namespace` registration of `flow`.
+`metadata: { flow: null }` removes it, and the todo then no longer counts toward its run's key.
+It records provenance, not progress: the todo's `status`, `evidence`, and wait marks say how the run is going.
+
 ## Coexistence
 
-This package registers the tool name `todo`, as rpiv-todo does.
+This package registers the tool name `todo`, as rpiv-todo does, and since 0.11.0 the tool name `flow`.
 Install one of the two: with both installed, the tool names clash.

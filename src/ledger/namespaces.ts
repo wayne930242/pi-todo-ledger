@@ -46,8 +46,11 @@ export function changedTasks(op: Op, params: TaskMutationParams, next: TaskState
 	const find = (id: number) => next.tasks.find((t) => t.id === id);
 	const had = (id: number) => before?.tasks.find((t) => t.id === id)?.metadata;
 	switch (op.kind) {
-		case "import":
-			return next.tasks.map((task) => ({ task, op: "create", touched: [] }));
+		case "import": {
+			// An append judges only the tasks it adds; the list it extends was judged when each of them was written.
+			const added = op.taskIds ? new Set(op.taskIds) : undefined;
+			return next.tasks.filter((task) => !added || added.has(task.id)).map((task) => ({ task, op: "create", touched: [] }));
+		}
 		case "create": {
 			const items = Array.isArray(params.tasks) ? params.tasks : undefined;
 			return op.taskIds.flatMap((id, i) => {
@@ -75,6 +78,14 @@ export function changedTasks(op: Op, params: TaskMutationParams, next: TaskState
 
 export class NamespaceRegistry {
 	private readonly validators = new Map<string, NamespaceValidator>();
+	/** Namespaces the ledger itself owns; no `todo:namespace` payload replaces their validator. */
+	private readonly owned = new Set<string>();
+
+	/** Register the ledger's own validator for `ns`. */
+	own(ns: string, validate: NamespaceValidator): void {
+		this.owned.add(ns);
+		this.validators.set(ns, validate);
+	}
 
 	/**
 	 * Handle a `todo:namespace` payload. A later registration of the same
@@ -92,6 +103,7 @@ export class NamespaceRegistry {
 		if (typeof payload.validate !== "function") {
 			return `${NAMESPACE_EVENT}: validate must be a function (ns "${payload.ns}")`;
 		}
+		if (this.owned.has(payload.ns)) return `${NAMESPACE_EVENT}: ns "${payload.ns}" is owned by pi-todo-ledger`;
 		this.validators.set(payload.ns, payload.validate as NamespaceValidator);
 		return undefined;
 	}

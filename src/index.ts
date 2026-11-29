@@ -34,6 +34,8 @@ import {
 	READY_EVENT,
 	toChangedEvent,
 } from "./ledger/contract.ts";
+import { FLOW_NAMESPACE, validateFlowMetadata } from "./flow/metadata.ts";
+import { FLOW_TOOL_NAME, registerFlowTool } from "./flow/tool.ts";
 import { makeCommitNow, makeFinishCall } from "./ledger/finish-call.ts";
 import { GuardRegistry } from "./ledger/guards.ts";
 import { registerHerdrOwner } from "./ledger/herdr-owner.ts";
@@ -200,6 +202,7 @@ export default function (
 	// Namespace and guard owners register on `todo:namespace` and `todo:guard`;
 	// `todo:ready` asks the ones that loaded before this extension to register again.
 	const namespaces = new NamespaceRegistry();
+	namespaces.own(FLOW_NAMESPACE, validateFlowMetadata);
 	const guards = new GuardRegistry(options.guardTimeoutMs ?? GUARD_TIMEOUT_MS);
 	pi.events.on(NAMESPACE_EVENT, (payload) => {
 		const ignored = namespaces.register(payload);
@@ -212,6 +215,7 @@ export default function (
 
 	const finish = makeFinishCall(pi, namespaces, guards);
 	registerTodoTool(pi, finish);
+	registerFlowTool(pi, finish);
 	registerHerdrOwner(pi, finish);
 	registerHerdrSpend(pi, makeCommitNow(pi, namespaces));
 	registerTodosCommand(pi);
@@ -381,7 +385,7 @@ export default function (
 	// (branch is stale — message_end runs after tool_execution_end). A launch or
 	// resume may start a run bound to no task, which the panel shows too.
 	pi.on("tool_execution_end", async (event) => {
-		if (event.isError || ![TOOL_NAME, "subagent", "subagent_resume"].includes(event.toolName)) return;
+		if (event.isError || ![TOOL_NAME, FLOW_TOOL_NAME, "subagent", "subagent_resume"].includes(event.toolName)) return;
 		await refresh();
 	});
 
