@@ -4,6 +4,8 @@ import { join, resolve } from "node:path";
 import type { TaskState } from "../state/state.ts";
 import type { TaskMutationParams } from "../tool/types.ts";
 import { type FinishCall, refuse } from "./finish-call.ts";
+import type { TransferJournal } from "./transfer-journal.ts";
+import { toSnapshot } from "./contract.ts";
 import { type MoveFile, prepareMove, receiveMove } from "./move.ts";
 
 /** Publish complete bytes only; neither session names nor caller-supplied paths select the output. */
@@ -31,11 +33,13 @@ export async function sendMove(
 	params: TaskMutationParams,
 	signal: AbortSignal | undefined,
 	onOriginalBranch: () => boolean,
+	journal: TransferJournal,
 ) {
 	const { change, file } = prepareMove(before, from, params);
 	const state = change?.state ?? before;
-	const result = change ? await finish(from, cwd, "move", params, before, change, signal, onOriginalBranch) : undefined;
+	const result = change ? await finish(from, cwd, "move", params, before, change, signal, onOriginalBranch, journal) : undefined;
 	if (result && ("isError" in result || result.details.error)) return result;
+	if (!change) journal.confirm(toSnapshot(before, from), true);
 	let path: string;
 	try {
 		path = await publish(file);

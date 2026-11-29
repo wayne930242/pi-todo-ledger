@@ -17,6 +17,7 @@ import { loadConfig, validateGuidanceFields } from "./config.ts";
 import { ABORTED, type FinishCall, refuse } from "./ledger/finish-call.ts";
 import { runningGuard } from "./ledger/guards.ts";
 import { readImport } from "./ledger/import-snapshot.ts";
+import { TransferJournal } from "./ledger/transfer-journal.ts";
 import { branchWitness } from "./ledger/transfer-branch.ts";
 import { importMove, sendMove } from "./ledger/move-file.ts";
 import { formatStatusLabel, t } from "./state/i18n-bridge.ts";
@@ -101,9 +102,14 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall): void {
 				// A call aborted while it waited in the queue, or while its guards ran, commits nothing.
 				if (signal?.aborted) return refuse(action, input, before, ABORTED);
 				let result: ApplyResult;
+				let journal: TransferJournal | undefined;
 				if (action === "move" || action === "import") {
 					try {
-						if (action === "move") return await sendMove(finish, before, sessionId, ctx.cwd, input, signal, onOriginalBranch);
+						if (transfer) {
+							journal = new TransferJournal(ctx.sessionManager);
+							journal.checkCurrent();
+						}
+						if (action === "move") return await sendMove(finish, before, sessionId, ctx.cwd, input, signal, onOriginalBranch, journal!);
 						result = input.append === true
 							? await importMove(before, sessionId, ctx.cwd, input, signal)
 							: { state: await readImport(before, ctx.cwd, { path: input.path, session: input.session, self: sessionId }, signal), op: { kind: "import" } };
@@ -113,7 +119,7 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall): void {
 				} else {
 					result = applyTaskMutation(before, action, input);
 				}
-				return finish(sessionId, ctx.cwd, action, input, before, result, signal, transfer ? onOriginalBranch : undefined);
+				return finish(sessionId, ctx.cwd, action, input, before, result, signal, transfer ? onOriginalBranch : undefined, journal);
 			});
 		},
 

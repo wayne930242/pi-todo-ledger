@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, SessionManager, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import extension from "../src/index.ts";
 
 export interface ToolResult {
@@ -43,6 +43,7 @@ export function load(
 		tools?: unknown[];
 		branch?: unknown[];
 		sessionId?: string;
+		manager?: SessionManager;
 		cwd?: string;
 		before?: (h: Harness) => void;
 		/** Throw from `appendEntry` while this returns true. */
@@ -55,7 +56,7 @@ export function load(
 	const bus = new EventEmitter();
 	const handlers = new Map<string, Array<(event: unknown, ctx: ExtensionContext) => unknown>>();
 	const tools = new Map<string, ToolDefinition>();
-	const sessionId = options.sessionId ?? `test-session-${++sessionCounter}`;
+	const sessionId = options.manager?.getSessionId() ?? options.sessionId ?? `test-session-${++sessionCounter}`;
 	const branch = options.branch ?? [];
 	const emitted: Harness["emitted"] = [];
 	const shortcuts: string[] = [];
@@ -64,7 +65,7 @@ export function load(
 		hasUI: options.ui !== undefined,
 		cwd: options.cwd ?? "/work/project",
 		ui: options.ui ?? { notify: () => {} },
-		sessionManager: { getSessionId: () => sessionId, getBranch: () => branch },
+		sessionManager: options.manager ?? { getSessionId: () => sessionId, getBranch: () => branch },
 	} as unknown as ExtensionContext;
 
 	const pi = {
@@ -79,6 +80,7 @@ export function load(
 		},
 		appendEntry: (customType: string, data: unknown) => {
 			if (options.failAppend?.()) throw new Error("disk full");
+			options.manager?.appendCustomEntry(customType, data);
 			branch.push({ type: "custom", customType, data });
 		},
 		on: (event: string, handler: (event: unknown, ctx: ExtensionContext) => unknown) => {

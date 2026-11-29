@@ -8,7 +8,9 @@ import { isSnapshotV1 } from "../src/ledger/schema.ts";
 import { withSessionLock } from "../src/state/session-lock.ts";
 import { selectVisibleTasks } from "../src/state/selectors.ts";
 import { getState } from "../src/state/store.ts";
-import { load, snapshots, text } from "./harness.ts";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { loadMove as load } from "./move-harness.ts";
+import { snapshots, text } from "./harness.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "todo-move-"));
 const previous = process.env.PI_CODING_AGENT_DIR;
@@ -121,8 +123,9 @@ test("receipts survive another write, clear and restored target process; retries
 	assert.match(text(await b.call(input)), /Appended 1/);
 	await b.call({ action: "create", subject: "also new" });
 	await b.call({ action: "clear" });
+	b.manager.appendCustomEntry("unrelated", "x".repeat(128 * 1024));
 	await b.fire("session_shutdown");
-	const restored = load({ sessionId: b.sessionId, branch: b.branch });
+	const restored = load({ manager: SessionManager.open(b.manager.getSessionFile()!), branch: b.branch });
 	await restored.fire("session_start");
 	const count = snapshots(restored.branch).length;
 	assert.match(text(await restored.call(input)), /already imported/i);
@@ -132,16 +135,25 @@ test("receipts survive another write, clear and restored target process; retries
 });
 
 test("legacy delete projection removes wait fields from value and task; transfer preserves them", async () => {
-	const a = load(), b = load();
-	await a.call({action:"create",subject:"held",waitsOn:"CI",until:"2099-01-01"});
+	const a = load(),
+		b = load();
+	await a.call({ action: "create", subject: "held", waitsOn: "CI", until: "2099-01-01" });
 	const seen: unknown[] = [];
-	for (const ns of ["waitsOn","until"]) a.emit("todo:namespace",{v:1,ns,validate:(value:unknown,t:{metadata?:unknown;moved?:unknown},op:string)=>{
-		seen.push([ns,op,value,t.metadata,t.moved]);
-	}});
-	const r = await a.call({action:"move",ids:[1],to:b.sessionId});
-	assert.deepEqual(seen,[["waitsOn","delete",undefined,undefined,undefined],["until","delete",undefined,undefined,undefined]]);
-	await b.call({action:"import",append:true,path:(r.details as {movePath:string}).movePath});
-	assert.deepEqual(last(b).tasks[0]!.metadata,{waitsOn:"CI",until:"2099-01-01"});
+	for (const ns of ["waitsOn", "until"])
+		a.emit("todo:namespace", {
+			v: 1,
+			ns,
+			validate: (value: unknown, t: { metadata?: unknown; moved?: unknown }, op: string) => {
+				seen.push([ns, op, value, t.metadata, t.moved]);
+			},
+		});
+	const r = await a.call({ action: "move", ids: [1], to: b.sessionId });
+	assert.deepEqual(seen, [
+		["waitsOn", "delete", undefined, undefined, undefined],
+		["until", "delete", undefined, undefined, undefined],
+	]);
+	await b.call({ action: "import", append: true, path: (r.details as { movePath: string }).movePath });
+	assert.deepEqual(last(b).tasks[0]!.metadata, { waitsOn: "CI", until: "2099-01-01" });
 });
 
 test("a legacy namespace sees a deletion, and a guard must opt in to judging a whole source batch", async () => {
@@ -190,12 +202,13 @@ test("append failure leaves the source intact and publishes no file; a destinati
 });
 
 test("destination syntax accepts pi ids but never paths, padded names or journal file names", async () => {
-	const a = load(); await a.call({action:"create",subject:"retain me"});
+	const a = load();
+	await a.call({ action: "create", subject: "retain me" });
 	for (const to of ["not/there.jsonl", "actual.jsonl", "name\\else", ".foo", "foo-", "tab name", "ok\n"]) {
-		assert.match(text(await a.call({action:"move",ids:[1],to})), /invalid destination/);
+		assert.match(text(await a.call({ action: "move", ids: [1], to })), /invalid destination/);
 	}
-	assert.equal(last(a).tasks[0]!.status,"pending");
-	assert.match(text(await a.call({action:"move",ids:[1],to:"X.2_valid-id"})), /Moved/);
+	assert.equal(last(a).tasks[0]!.status, "pending");
+	assert.match(text(await a.call({ action: "move", ids: [1], to: "X.2_valid-id" })), /Moved/);
 });
 
 test("bad identity or edges refuse the whole target append", async () => {
@@ -219,9 +232,13 @@ test("bad identity or edges refuse the whole target append", async () => {
 
 test("two OS processes exchange only the file path", () => {
 	const run = (script: string, args: string[] = []) =>
-		execFileSync(process.execPath, ["--input-type=module", "-e", `import {load} from './tests/harness.ts'; ${script}`, ...args], {
-			encoding: "utf8",
-		}).trim();
+		execFileSync(
+			process.execPath,
+			["--input-type=module", "-e", `import {loadMove as load} from './tests/move-harness.ts'; ${script}`, ...args],
+			{
+				encoding: "utf8",
+			},
+		).trim();
 	const path = run(
 		`const a=load({sessionId:'external-source'}); await a.call({action:'create',subject:'cross process'}); console.log((await a.call({action:'move',ids:[1],to:'external-target'})).details.movePath);`,
 	);
@@ -239,21 +256,35 @@ test("two OS processes exchange only the file path", () => {
 });
 
 test("transfer captures the branch at enqueue, not after a waiting call releases the queue", async () => {
-	const h = load(); await h.call({action:"create", subject:"first branch"});
-	h.branch.push({type:"custom",id:"old-tip"});
-	Object.assign(h.ctx.sessionManager,{getLeafId:()=> (h.branch.at(-1) as {id:string})?.id});
-	const gate = Promise.withResolvers<void>(); const busy = withSessionLock(h.sessionId, () => gate.promise);
-	const queued = h.call({action:"import",append:true,path:file(h.sessionId)});
-	h.branch.splice(0,h.branch.length,{type:"custom",id:"unrelated"}); await h.fire("session_tree"); gate.resolve(); await busy;
-	assert.match(text(await queued),/branch changed/); assert.equal(snapshots(h.branch).length,0);
+	const h = load();
+	await h.call({ action: "create", subject: "first branch" });
+	h.manager.appendCustomEntry("old-tip", {});
+	const gate = Promise.withResolvers<void>();
+	const busy = withSessionLock(h.sessionId, () => gate.promise);
+	const queued = h.call({ action: "import", append: true, path: file(h.sessionId) });
+	h.manager.resetLeaf();
+	h.manager.appendCustomEntry("unrelated", {});
+	h.branch.length = 0;
+	await h.fire("session_tree");
+	gate.resolve();
+	await busy;
+	assert.match(text(await queued), /branch changed/);
+	assert.equal(snapshots(h.branch).length, 0);
 });
 
 test("a same-branch non-ledger append during a move guard is not a branch switch", async () => {
-	const h = load(); await h.call({action:"create",subject:"same branch"});
-	h.branch.push({type:"custom",id:"tip"});
-	Object.assign(h.ctx.sessionManager,{getLeafId:()=> (h.branch.at(-1) as {id:string})?.id});
-	h.emit("todo:guard", {v:1,id:"append",moves:true,check:()=> {h.branch.push({type:"custom",id:"tip-child",parentId:"tip"});}});
-	assert.match(text(await h.call({action:"move",ids:[1],to:"other"})),/Moved/);
+	const h = load();
+	await h.call({ action: "create", subject: "same branch" });
+	h.manager.appendCustomEntry("tip", {});
+	h.emit("todo:guard", {
+		v: 1,
+		id: "append",
+		moves: true,
+		check: () => {
+			h.manager.appendCustomEntry("tip-child", {});
+		},
+	});
+	assert.match(text(await h.call({ action: "move", ids: [1], to: "other" })), /Moved/);
 });
 
 test("switching the branch during a move guard cannot move or receive tasks from the old branch", async () => {
@@ -267,6 +298,7 @@ test("switching the branch during a move guard cannot move or receive tasks from
 			imports: true,
 			check: async () => {
 				h.branch.splice(0, h.branch.length);
+				h.manager.resetLeaf();
 				await h.fire("session_tree");
 			},
 		});

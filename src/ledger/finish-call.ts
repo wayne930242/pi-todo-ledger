@@ -5,6 +5,7 @@ import { commitState, replaceState } from "../state/store.ts";
 import { buildToolResult } from "../tool/response-envelope.ts";
 import type { TaskAction, TaskMutationParams } from "../tool/types.ts";
 import { CHANGED_EVENT, type GuardOp, SNAPSHOT_ENTRY_TYPE, toChangedEvent, toSnapshot } from "./contract.ts";
+import type { TransferJournal } from "./transfer-journal.ts";
 import type { GuardRegistry } from "./guards.ts";
 import { changedTasks, type NamespaceRegistry } from "./namespaces.ts";
 
@@ -16,7 +17,7 @@ export function refuse(action: TaskAction, input: TaskMutationParams, state: Tas
 
 /** Shared commit boundary for tool calls and acknowledged Herdr launches. Caller holds the session lock. */
 export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, guards: GuardRegistry) {
-	return async (sessionId: string, cwd: string, action: TaskAction, input: TaskMutationParams, before: TaskState, result: ApplyResult, signal?: AbortSignal, onOriginalBranch?: () => boolean) => {
+	return async (sessionId: string, cwd: string, action: TaskAction, input: TaskMutationParams, before: TaskState, result: ApplyResult, signal?: AbortSignal, onOriginalBranch?: () => boolean, journal?: TransferJournal) => {
 		const guardChange = {
 			op: action === "import" ? "create" as const : action as GuardOp,
 			params: input, before: before.tasks, after: result.state.tasks, sessionId, cwd,
@@ -30,6 +31,7 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 				if (refusal) return refuse(action, input, before, refusal);
 				if (signal?.aborted) return refuse(action, input, before, ABORTED);
 			}
+			if (result.op.kind === "received") journal?.confirm(toSnapshot(result.state, sessionId), true);
 			commitState(sessionId, result.state);
 			return buildToolResult(action, input, result.state, result.op);
 		}
@@ -38,7 +40,10 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 		if (signal?.aborted) return refuse(action, input, before, ABORTED);
 		if (onOriginalBranch && !onOriginalBranch()) return branchRefusal();
 		// Append before committing the live slot; even nested tool calls survive replay, and a failed append changes nothing.
-		pi.appendEntry(SNAPSHOT_ENTRY_TYPE, toSnapshot(result.state, sessionId));
+		journal?.checkCurrent();
+		const snapshot = toSnapshot(result.state, sessionId);
+		pi.appendEntry(SNAPSHOT_ENTRY_TYPE, snapshot);
+		journal?.confirm(snapshot);
 		if (action === "clear") replaceState(sessionId, result.state);
 		else commitState(sessionId, result.state);
 		pi.events.emit(CHANGED_EVENT, toChangedEvent(sessionId, result.state));

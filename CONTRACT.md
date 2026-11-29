@@ -87,7 +87,9 @@ All ids must be distinct existing non-deleted tasks.
 When one end of a `blockedBy` edge is staying and the other is leaving, the call refuses with both ids.
 Include both ends, or pass `dropBlockers: true` to remove all such edges and keep the internal ones; dependencies *of* a previously deleted task are historical and need no change.
 
-The source writes one snapshot, then emits `todo:changed` with the tombstones.
+Both sessions need a persisted pi journal: in-memory sessions and new sessions that have not yet written their first message cannot transfer tasks.
+The source confirms the new snapshot's exact journal entry on disk and syncs it before emitting `todo:changed` or publishing the file.
+The destination does the same before acknowledging receipt; a retry checks the recorded snapshot on disk too.
 They keep the old task data and add `moved`; `list` and `get` show the destination and time, but `update` cannot change them.
 A successful result includes the absolute `details.movePath`: `<agent dir>/todo-ledger/moves/<moveId>.json`, published by rename with mode `0600`.
 If the file was not written after the commit, or the path was lost, repeat the same selection and destination before clearing the source list: this reconstructs the file from its tombstones without a second move or event.
