@@ -9,6 +9,10 @@ import type { TransferJournal } from "./transfer-journal.ts";
 import type { GuardRegistry } from "./guards.ts";
 import { changedTasks, type NamespaceRegistry } from "./namespaces.ts";
 
+// If even the physical snapshot cannot be read back, no writer using this process's live slot may replace it.
+const fenced = new Set<string>();
+export const blockedWrite = (sid: string) => fenced.has(sid) ? "ledger writes blocked; restart pi with the recovered session journal" : undefined;
+
 export const ABORTED = "call aborted; nothing changed";
 
 export function refuse(action: TaskAction, input: TaskMutationParams, state: TaskState, message: string) {
@@ -18,6 +22,8 @@ export function refuse(action: TaskAction, input: TaskMutationParams, state: Tas
 /** Shared commit boundary for tool calls and acknowledged Herdr launches. Caller holds the session lock. */
 export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, guards: GuardRegistry) {
 	return async (sessionId: string, cwd: string, action: TaskAction, input: TaskMutationParams, before: TaskState, result: ApplyResult, signal?: AbortSignal, onOriginalBranch?: () => boolean, journal?: TransferJournal) => {
+		const blocked = blockedWrite(sessionId);
+		if (blocked && action !== "list" && action !== "get") return refuse(action, input, before, blocked);
 		const guardChange = {
 			op: action === "import" ? "create" as const : action as GuardOp,
 			params: input, before: before.tasks, after: result.state.tasks, sessionId, cwd,
@@ -31,7 +37,7 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 				if (refusal) return refuse(action, input, before, refusal);
 				if (signal?.aborted) return refuse(action, input, before, ABORTED);
 			}
-			if (result.op.kind === "received") journal?.confirm(toSnapshot(result.state, sessionId), true);
+			if (result.op.kind === "received") journal?.confirmRecorded(result.op.moveId, "target");
 			commitState(sessionId, result.state);
 			return buildToolResult(action, input, result.state, result.op);
 		}
@@ -43,7 +49,20 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 		journal?.checkCurrent();
 		const snapshot = toSnapshot(result.state, sessionId);
 		pi.appendEntry(SNAPSHOT_ENTRY_TYPE, snapshot);
-		journal?.confirm(snapshot);
+		if (journal) {
+			try { journal.confirm(snapshot); }
+			catch (error) {
+				const reason = error instanceof Error ? error.message : String(error);
+				let recovered: TaskState;
+				try { recovered = journal.recoverState(); }
+				catch {
+					fenced.add(sessionId);
+					return refuse(action, input, before, `${reason}; ${blockedWrite(sessionId)}`);
+				}
+				commitState(sessionId, recovered);
+				return refuse(action, input, recovered, reason);
+			}
+		}
 		if (action === "clear") replaceState(sessionId, result.state);
 		else commitState(sessionId, result.state);
 		pi.events.emit(CHANGED_EVENT, toChangedEvent(sessionId, result.state));
@@ -60,6 +79,8 @@ export type FinishCall = ReturnType<typeof makeFinishCall>;
  */
 export function makeCommitNow(pi: ExtensionAPI, namespaces: NamespaceRegistry) {
 	return (sessionId: string, input: TaskMutationParams, before: TaskState): string | undefined => {
+		const blocked = blockedWrite(sessionId);
+		if (blocked) return blocked;
 		const result = applyTaskMutation(before, "update", input);
 		if (result.op.kind === "error") return result.op.message;
 		if (!changesState(result.op)) return undefined;

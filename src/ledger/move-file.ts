@@ -5,7 +5,6 @@ import type { TaskState } from "../state/state.ts";
 import type { TaskMutationParams } from "../tool/types.ts";
 import { type FinishCall, refuse } from "./finish-call.ts";
 import type { TransferJournal } from "./transfer-journal.ts";
-import { toSnapshot } from "./contract.ts";
 import { type MoveFile, prepareMove, receiveMove } from "./move.ts";
 
 /** Publish complete bytes only; neither session names nor caller-supplied paths select the output. */
@@ -39,7 +38,7 @@ export async function sendMove(
 	const state = change?.state ?? before;
 	const result = change ? await finish(from, cwd, "move", params, before, change, signal, onOriginalBranch, journal) : undefined;
 	if (result && ("isError" in result || result.details.error)) return result;
-	if (!change) journal.confirm(toSnapshot(before, from), true);
+	if (!change) journal.confirmRecorded(file.moveId, "source");
 	let path: string;
 	try {
 		path = await publish(file);

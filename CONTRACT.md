@@ -94,7 +94,9 @@ A second live writer, an unverifiable owner, or a manager whose view disagrees w
 The claim covers transfer calls only: it does not coordinate other tools, older extensions, remote hosts, or manual edits to the journal.
 Both sessions need a persisted pi journal: in-memory sessions and new sessions that have not yet written their first message cannot transfer tasks.
 The source confirms the new snapshot's exact journal entry on disk and syncs it before emitting `todo:changed` or publishing the file.
-The destination does the same before acknowledging receipt; a retry checks the recorded snapshot on disk too.
+The destination does the same before acknowledging receipt; a retry verifies the receipt in the raw journal entry, before replay normalizes any legacy fields.
+A sync error after append is not a rollback: the tool reports failure and restores its live list from the snapshot it can verify on disk, so a later edit cannot erase the receipt or revive a moved task.
+If the journal cannot be verified, that pi process blocks further ledger writes for the session; restore the journal and restart pi before retrying.
 They keep the old task data and add `moved`; `list` and `get` show the destination and time, but `update` cannot change them.
 A successful result includes the absolute `details.movePath`: `<agent dir>/todo-ledger/moves/<moveId>.json`, published by rename with mode `0600`.
 If the file was not written after the commit, or the path was lost, repeat the same selection and destination before clearing the source list: this reconstructs the file from its tombstones without a second move or event.

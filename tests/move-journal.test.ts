@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import fs, { mkdtempSync, existsSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { after, test } from "node:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { loadMove } from "./move-harness.ts";
-import { text } from "./harness.ts";
+import { snapshots, text } from "./harness.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "ledger-journal-"));
 process.env.PI_CODING_AGENT_DIR = dir;
@@ -41,6 +42,86 @@ test("both transfers refuse before the first conversation is written and in an i
 		assert.equal(h.events("todo:changed").length, 1);
 		assert.ok(!journal || !existsSync(journal));
 	}
+});
+
+test("a failed fsync restores the destination receipt and tasks before the next ordinary create", async (t) => {
+	const h = loadMove();
+	const input = { action: "import", append: true, path: transferFile(h.sessionId) };
+	const fail = t.mock.method(fs, "fsyncSync", () => {
+		throw new Error("injected fsync failure");
+	});
+	syncBuiltinESMExports();
+	try {
+		assert.match(text(await h.call(input)), /fsync failure/);
+	} finally {
+		fail.mock.restore();
+		syncBuiltinESMExports();
+	}
+	const create = await h.call({ action: "create", subject: "later" });
+	assert.match(text(create), /Created #2/);
+	assert.match(text(await h.call(input)), /already imported/i);
+	assert.deepEqual(
+		snapshots(h.branch)
+			.at(-1)!
+			.tasks.map((t) => t.subject),
+		["payload", "later"],
+	);
+});
+
+test("a failed source sync leaves a recoverable tombstone, not a second move", async (t) => {
+	const h = loadMove();
+	await h.call({ action: "create", subject: "source task" });
+	const input = { action: "move", ids: [1], to: "destination" };
+	const fail = t.mock.method(fs, "fsyncSync", () => {
+		throw new Error("source sync failed");
+	});
+	syncBuiltinESMExports();
+	try {
+		const r = await h.call(input);
+		assert.match(text(r), /source sync failed/);
+		assert.equal((r.details as { movePath?: string }).movePath, undefined);
+	} finally {
+		fail.mock.restore();
+		syncBuiltinESMExports();
+	}
+	assert.match(text(await h.call({ action: "list" })), /\[moved\]/);
+	await h.call({ action: "create", subject: "later" });
+	const count = snapshots(h.branch).length;
+	const r = await h.call(input);
+	assert.match(text(r), /Already moved/);
+	assert.equal(snapshots(h.branch).length, count);
+});
+
+test("retry confirms the raw receipt entry, not a normalized legacy graph from branch replay", async () => {
+	const h = loadMove(),
+		path = transferFile(h.sessionId);
+	const file = JSON.parse(readFileSync(path, "utf8"));
+	file.tasks[0].metadata = { graph: "single-loop" };
+	writeFileSync(path, JSON.stringify(file));
+	const input = { action: "import", append: true, path };
+	assert.match(text(await h.call(input)), /Appended/);
+	h.manager.appendCustomEntry("later", "after receipt");
+	assert.match(text(await h.call(input)), /already imported/i);
+	assert.equal(snapshots(h.branch).length, 1);
+});
+
+test("unreadable post-append state blocks all later ledger writes", async (t) => {
+	const h = loadMove();
+	const input = { action: "import", append: true, path: transferFile(h.sessionId) };
+	const damage = t.mock.method(fs, "fsyncSync", () => {
+		truncateSync(h.manager.getSessionFile()!, 0);
+		throw new Error("damaged journal");
+	});
+	syncBuiltinESMExports();
+	try {
+		assert.match(text(await h.call(input)), /damaged journal/);
+	} finally {
+		damage.mock.restore();
+		syncBuiltinESMExports();
+	}
+	assert.match(text(await h.call({ action: "create", subject: "must not overwrite" })), /writes blocked/);
+	assert.match(text(await h.call({ action: "clear" })), /writes blocked/);
+	assert.equal(readFileSync(h.manager.getSessionFile()!).length, 0);
 });
 
 test("an append acknowledgement without journal bytes cannot publish a move or acknowledge receipt", async () => {

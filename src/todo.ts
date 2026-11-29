@@ -14,7 +14,7 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { loadConfig, validateGuidanceFields } from "./config.ts";
-import { ABORTED, type FinishCall, refuse } from "./ledger/finish-call.ts";
+import { ABORTED, blockedWrite, type FinishCall, refuse } from "./ledger/finish-call.ts";
 import { runningGuard } from "./ledger/guards.ts";
 import { readImport } from "./ledger/import-snapshot.ts";
 import type { TransferWriters } from "./ledger/transfer-writers.ts";
@@ -96,6 +96,8 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 			const transfer = action === "move" || (action === "import" && input.append === true);
 			const enqueued = transfer ? branchWitness(ctx) : undefined;
 			return withSessionLock(sessionId, async () => {
+				const blocked = blockedWrite(sessionId);
+				if (transfer && blocked) return refuse(action, input, getState(sessionId), blocked);
 				if (enqueued && !enqueued()) return refuse(action, input, getState(sessionId), "session branch changed while transfer was queued");
 				const prepared = transfer ? branchWitness(ctx) : undefined;
 				const onOriginalBranch = () => (!enqueued || enqueued()) && (!prepared || prepared());

@@ -1,5 +1,7 @@
 import { closeSync, fstatSync, fsyncSync, openSync, readSync } from "node:fs";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { stateOf } from "../state/replay.ts";
+import { isSnapshotV1 } from "./schema.ts";
 import type { TransferWriters } from "./transfer-writers.ts";
 import { SNAPSHOT_ENTRY_TYPE, type TodoSnapshotV1 } from "./contract.ts";
 
@@ -61,23 +63,40 @@ export class TransferJournal {
 		});
 	}
 
-	/** Confirm this exact snapshot and entry id, not just a changed file size or a successful void appendEntry. */
-	confirm(snapshot: TodoSnapshotV1, replay = false): void {
+	/** A fresh write must match the proposal exactly, including the entry at the manager's leaf. */
+	confirm(snapshot: TodoSnapshotV1): void {
+		this.readVerified(false, true, (raw) => JSON.stringify(raw) === JSON.stringify(snapshot));
+	}
+
+	/** On a retry validate the receipt or tombstone in the raw record, not a re-serialization of normalized replay state. */
+	confirmRecorded(moveId: string, side: "source" | "target"): void {
+		this.readVerified(true, true, (raw) =>
+			side === "target" ? raw.receivedMoves?.includes(moveId) === true : raw.tasks.some((t) => t.moved?.moveId === moveId),
+		);
+	}
+
+	/** A failed sync does not undo an append. Only rebuild from a branch snapshot proven byte-for-byte present on disk. */
+	recoverState() {
+		this.checkCurrent();
+		const raw = this.readVerified(true, false, () => true);
+		return stateOf(raw, raw.receivedMoves);
+	}
+
+	private readVerified(replay: boolean, sync: boolean, accepts: (raw: TodoSnapshotV1) => boolean): TodoSnapshotV1 {
 		const entry = replay
-			? this.manager.getBranch().findLast((e) => e.type === "custom" && e.customType === SNAPSHOT_ENTRY_TYPE)
+			? this.manager
+					.getBranch()
+					.findLast((e) => e.type === "custom" && e.customType === SNAPSHOT_ENTRY_TYPE && isSnapshotV1(e.data))
 			: this.manager.getLeafEntry();
 		const missing = "transfer snapshot not confirmed in session journal; reopen the journal before retrying";
-		if (
-			entry?.type !== "custom" ||
-			entry.customType !== SNAPSHOT_ENTRY_TYPE ||
-			JSON.stringify(entry.data) !== JSON.stringify(snapshot)
-		)
+		if (entry?.type !== "custom" || entry.customType !== SNAPSHOT_ENTRY_TYPE || !isSnapshotV1(entry.data) || !accepts(entry.data))
 			throw new Error(missing);
 		const line = Buffer.from(JSON.stringify(entry) + "\n");
 		this.inspect((fd, size) => {
 			if (!matchesAt(fd, size - line.length, line) && !(replay && containsLine(fd, size, line))) throw new Error(missing);
-			fsyncSync(fd);
+			if (sync) fsyncSync(fd);
 		});
+		return entry.data;
 	}
 
 	private inspect(check: (fd: number, size: number) => void): void {

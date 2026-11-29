@@ -39,7 +39,7 @@ export function isTaskDetails(value: unknown): value is TaskDetails {
 }
 
 /** Fresh `TaskState` from a persisted snapshot — deep-copies the tasks so replay never aliases branch data. */
-function stateOf(details: { tasks: Task[]; nextId: number }, receivedMoves?: string[]): TaskState {
+export function stateOf(details: { tasks: Task[]; nextId: number }, receivedMoves?: string[]): TaskState {
 	return { tasks: structuredClone(details.tasks).map(withLegacyGraph), nextId: details.nextId,
 		...(receivedMoves && { receivedMoves: [...receivedMoves] }) };
 }
