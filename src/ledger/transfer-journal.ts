@@ -1,5 +1,6 @@
 import { closeSync, fstatSync, fsyncSync, openSync, readSync } from "node:fs";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { TransferWriters } from "./transfer-writers.ts";
 import { SNAPSHOT_ENTRY_TYPE, type TodoSnapshotV1 } from "./contract.ts";
 
 type Manager = ExtensionContext["sessionManager"];
@@ -40,8 +41,10 @@ function containsLine(fd: number, size: number, line: Buffer): boolean {
 export class TransferJournal {
 	private readonly manager: Manager;
 	readonly path: string;
-	constructor(manager: Manager) {
+	private readonly writers: TransferWriters;
+	constructor(manager: Manager, writers: TransferWriters) {
 		this.manager = manager;
+		this.writers = writers;
 		const path = manager.getSessionFile?.();
 		if (!path) throw new Error(REQUIRED);
 		this.path = path;
@@ -50,6 +53,7 @@ export class TransferJournal {
 	/** Without a matching physical tail this manager cannot speak for the journal. */
 	checkCurrent(): void {
 		this.inspect((fd, size) => {
+			this.writers.claim(this.manager.getSessionId(), this.path);
 			const last = this.manager.getEntries().at(-1) ?? this.manager.getHeader();
 			const line = Buffer.from(JSON.stringify(last) + "\n");
 			if (!matchesAt(fd, size - line.length, line))
@@ -77,6 +81,7 @@ export class TransferJournal {
 	}
 
 	private inspect(check: (fd: number, size: number) => void): void {
+		if (this.manager.getSessionFile() !== this.path) throw new Error("session journal changed during transfer");
 		let fd: number;
 		try {
 			fd = openSync(this.path, "r");

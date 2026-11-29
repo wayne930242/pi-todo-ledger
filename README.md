@@ -108,6 +108,8 @@ The source lists both tasks as `[moved]`, with the destination and time; they no
 If a dependency crosses the selection, include both ends, or pass `dropBlockers: true` to remove that edge.
 The destination keeps its existing list and assigns new local ids, retaining the moved tasks' uids, statuses and evidence.
 Repeating the import does not add another copy.
+Send the import call to the pi process that owns the destination session; do not open a second pi on its journal.
+Both sessions must have written their first message to disk.
 Keep the move file until the destination confirms receipt, then remove it if you no longer need it.
 See the [move contract](CONTRACT.md#move-selected-tasks) for retries and extension hooks.
 

@@ -17,6 +17,7 @@ import { loadConfig, validateGuidanceFields } from "./config.ts";
 import { ABORTED, type FinishCall, refuse } from "./ledger/finish-call.ts";
 import { runningGuard } from "./ledger/guards.ts";
 import { readImport } from "./ledger/import-snapshot.ts";
+import type { TransferWriters } from "./ledger/transfer-writers.ts";
 import { TransferJournal } from "./ledger/transfer-journal.ts";
 import { branchWitness } from "./ledger/transfer-branch.ts";
 import { importMove, sendMove } from "./ledger/move-file.ts";
@@ -69,7 +70,7 @@ export const DEFAULT_PROMPT_GUIDELINES: string[] = [
 	"On external waits (person, CI, train, release window), set waitsOn and, if known, until. End a wait early with waitsOn: null and until: null for the fields you set; a future until still holds the wait.",
 ];
 
-export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall): void {
+export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: TransferWriters): void {
 	const guidance = validateGuidanceFields(loadConfig().guidance);
 	pi.registerTool({
 		name: TOOL_NAME,
@@ -106,7 +107,7 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall): void {
 				if (action === "move" || action === "import") {
 					try {
 						if (transfer) {
-							journal = new TransferJournal(ctx.sessionManager);
+							journal = new TransferJournal(ctx.sessionManager, writers);
 							journal.checkCurrent();
 						}
 						if (action === "move") return await sendMove(finish, before, sessionId, ctx.cwd, input, signal, onOriginalBranch, journal!);

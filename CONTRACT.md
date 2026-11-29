@@ -87,6 +87,11 @@ All ids must be distinct existing non-deleted tasks.
 When one end of a `blockedBy` edge is staying and the other is leaving, the call refuses with both ids.
 Include both ends, or pass `dropBlockers: true` to remove all such edges and keep the internal ones; dependencies *of* a previously deleted task are historical and need no change.
 
+Run the import in the destination session's own pi process; do not start a second pi on its journal to deliver the file.
+Pi does not support concurrent writers to one session file.
+On a local filesystem the ledger claims the journal for transfers on session start and holds that claim until shutdown or process exit.
+A second live writer, an unverifiable owner, or a manager whose view disagrees with the journal cannot send or receive.
+The claim covers transfer calls only: it does not coordinate other tools, older extensions, remote hosts, or manual edits to the journal.
 Both sessions need a persisted pi journal: in-memory sessions and new sessions that have not yet written their first message cannot transfer tasks.
 The source confirms the new snapshot's exact journal entry on disk and syncs it before emitting `todo:changed` or publishing the file.
 The destination does the same before acknowledging receipt; a retry checks the recorded snapshot on disk too.

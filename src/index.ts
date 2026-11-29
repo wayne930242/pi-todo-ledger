@@ -37,6 +37,7 @@ import {
 import { FLOW_NAMESPACE, validateFlowMetadata } from "./flow/metadata.ts";
 import { FLOW_TOOL_NAME, registerFlowTool } from "./flow/tool.ts";
 import { makeCommitNow, makeFinishCall } from "./ledger/finish-call.ts";
+import { TransferWriters } from "./ledger/transfer-writers.ts";
 import { GuardRegistry } from "./ledger/guards.ts";
 import { registerHerdrOwner } from "./ledger/herdr-owner.ts";
 import { registerHerdrSpend } from "./ledger/herdr-spend.ts";
@@ -214,7 +215,8 @@ export default function (
 	});
 
 	const finish = makeFinishCall(pi, namespaces, guards);
-	registerTodoTool(pi, finish);
+	const transferWriters = new TransferWriters();
+	registerTodoTool(pi, finish, transferWriters);
 	registerFlowTool(pi, finish);
 	registerHerdrOwner(pi, finish);
 	registerHerdrSpend(pi, makeCommitNow(pi, namespaces));
@@ -301,6 +303,12 @@ export default function (
 			if (!isStaleCtxError(e)) throw e;
 			return;
 		}
+		// Establish the owning process even when another copy opens the journal before its first transfer.
+		// Ordinary bookkeeping stays available; only transfers require this claim and report its refusal.
+		const journal = ctx.sessionManager.getSessionFile?.();
+		if (journal) {
+			try { transferWriters.claim(id, journal); } catch { /* A transfer must claim successfully itself. */ }
+		}
 		if (!warned.has(id)) {
 			const message = conflictWarning(pi, ctx);
 			if (message) {
@@ -342,6 +350,7 @@ export default function (
 			s = "";
 		}
 		// The shutting-down session's own data slot is always evicted.
+		transferWriters.release(s);
 		evictSession(s);
 		// Overlay teardown is sid-gated: a child shutdown (distinct sid) must not
 		// dispose the foreground's overlay. Only the foreground's own shutdown
