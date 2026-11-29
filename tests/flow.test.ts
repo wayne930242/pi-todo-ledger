@@ -100,9 +100,18 @@ function projectFlow(name: string, body: string): string {
 	return file;
 }
 
-/** A session in a subdirectory of the repository, with three tasks. */
-async function withThree(options: Parameters<typeof load>[0] = {}): Promise<Harness> {
-	const h = load({ cwd: join(repo, "src"), ...options });
+type Trust = { isProjectTrusted?: () => boolean };
+
+/** A session pi trusts, in `cwd` (the repository's src directory by default). */
+function session(cwd = join(repo, "src")): Harness {
+	const h = load({ cwd });
+	(h.ctx as unknown as Trust).isProjectTrusted = () => true;
+	return h;
+}
+
+/** A trusted session in a subdirectory of the repository, with three tasks. */
+async function withThree(): Promise<Harness> {
+	const h = session();
 	await h.call({ action: "create", tasks: [{ subject: "one" }, { subject: "two" }, { subject: "three" }] });
 	return h;
 }
@@ -123,7 +132,7 @@ async function refused(h: Harness, args: Record<string, unknown>, pattern: RegEx
 }
 
 test("expanding on a list of 3 appends #4–#9 chained, with fresh uids and params filled", async () => {
-	userFlow("release.yaml", RELEASE);
+	userFlow("release-pin-install.yaml", RELEASE);
 	const h = await withThree();
 	const before = last(h);
 	const result = await h.callTool("flow", { name: "release-pin-install", params: PARAMS, auth: AUTH });
@@ -159,7 +168,7 @@ test("expanding on a list of 3 appends #4–#9 chained, with fresh uids and para
 });
 
 test("a registered guard sees one import-kind create of the appended list", async () => {
-	userFlow("release.yaml", RELEASE);
+	userFlow("release-pin-install.yaml", RELEASE);
 	const changes: Array<Record<string, unknown>> = [];
 	const h = await withThree();
 	h.emit("todo:guard", { v: 1, id: "spy", imports: true, check: (change: Record<string, unknown>) => void changes.push(change) });
@@ -177,7 +186,7 @@ test("a registered guard sees one import-kind create of the appended list", asyn
 });
 
 test("a guard that does not accept imports refuses the append, and nothing is written", async () => {
-	userFlow("release.yaml", RELEASE);
+	userFlow("release-pin-install.yaml", RELEASE);
 	const h = await withThree();
 	h.emit("todo:guard", { v: 1, id: "strict", check: () => undefined });
 	await refused(h, { name: "release-pin-install", params: PARAMS, auth: AUTH }, /guard strict refused: guard does not accept imports/);
@@ -186,7 +195,7 @@ test("a guard that does not accept imports refuses the append, and nothing is wr
 
 test("namespace validators judge only the appended tasks", async () => {
 	userFlow("tiny.yaml", tiny(TINY_STEPS));
-	const h = load({ cwd: repo });
+	const h = session(repo);
 	await h.call({ action: "create", subject: "old", metadata: { x: 1 } });
 	h.emit("todo:namespace", { v: 1, ns: "x", validate: () => "no x" });
 	h.emit("todo:namespace", { v: 1, ns: "flow", validate: () => "replaced" });
@@ -196,7 +205,7 @@ test("namespace validators judge only the appended tasks", async () => {
 });
 
 test("dryRun returns the todos and writes nothing", async () => {
-	userFlow("release.yaml", RELEASE);
+	userFlow("release-pin-install.yaml", RELEASE);
 	const h = await withThree();
 	const entries = snapshots(h.branch).length;
 	const result = await h.callTool("flow", { name: "release-pin-install", params: PARAMS, auth: AUTH, dryRun: true });
@@ -214,10 +223,10 @@ test("dryRun returns the todos and writes nothing", async () => {
 });
 
 test("without a name, flow lists the templates and their params", async () => {
-	userFlow("release.yaml", RELEASE);
+	userFlow("release-pin-install.yaml", RELEASE);
 	projectFlow("tiny.yaml", tiny(TINY_STEPS));
 	userFlow("broken.yaml", "flow: [");
-	const h = load({ cwd: join(repo, "src") });
+	const h = session();
 	const result = await h.callTool("flow", {});
 	assert.equal(result.isError, undefined);
 	const out = text(result);
@@ -227,7 +236,7 @@ test("without a name, flow lists the templates and their params", async () => {
 	assert.match(out, /steps: release → pin → install → server → reload → resume/);
 	assert.match(out, /tiny rev 2: two steps/);
 	assert.match(out, /param name: required, pattern \[A-Za-z0-9\._@\/\+-\]\+/);
-	assert.match(out, /Not valid templates:\n {2}.*broken\.yaml: YAML/);
+	assert.match(out, /Not valid templates:\n {2}.*broken\.yaml \(broken\): YAML/);
 	const details = result.details as { templates: Array<{ name: string }> };
 	assert.deepEqual(details.templates.map((t) => t.name), ["release-pin-install", "tiny"]);
 	await refused(h, { dryRun: true }, /need a name/);
@@ -235,7 +244,7 @@ test("without a name, flow lists the templates and their params", async () => {
 
 test("an approve step asks first: its subject is marked and its anchor is the approval", async () => {
 	userFlow("deploy.yaml", tiny("  - id: ok\n    subject: 部署 {{name}} 到 production\n    approve: 要部署 {{name}} 嗎？\n", "flow: deploy\nrev: 1\nsummary: s\nkey: \"{{name}}\"\nparams:\n  name: {}\n"));
-	const h = load({ cwd: repo });
+	const h = session(repo);
 	const result = await h.callTool("flow", { name: "deploy", params: { name: "v3" } });
 	assert.equal(result.isError, undefined, text(result));
 	const [task] = last(h).tasks;
@@ -260,7 +269,7 @@ test("the same flow and key are refused while a todo of it is open, and allowed 
 });
 
 test("call refusals: unknown template, params, patterns, auth", async () => {
-	userFlow("release.yaml", RELEASE);
+	userFlow("release-pin-install.yaml", RELEASE);
 	const h = await withThree();
 	await refused(h, { name: "nope" }, /unknown flow nope; known: release-pin-install/);
 	await refused(h, { name: "release-pin-install", params: { ...PARAMS, extra: "x" }, auth: AUTH }, /declares no param extra/);
@@ -309,7 +318,7 @@ test("template refusals: fields, placeholders, step graph, anchors", async () =>
 
 test("a name defined at both levels is refused, listing both files", async () => {
 	const user = userFlow("tiny.yaml", tiny(TINY_STEPS));
-	const project = projectFlow("mine.yaml", tiny(TINY_STEPS));
+	const project = projectFlow("tiny.yaml", tiny(TINY_STEPS));
 	const h = await withThree();
 	const result = await refused(h, { name: "tiny", params: { name: "n" } }, /flow tiny is defined in more than one file; keep one/);
 	assert.ok(text(result).includes(user) && text(result).includes(project));
@@ -326,9 +335,12 @@ test("one file linked into both levels is one template", async () => {
 test("project templates load only in a trusted project", async () => {
 	projectFlow("tiny.yaml", tiny(TINY_STEPS));
 	const h = await withThree();
-	(h.ctx as unknown as { isProjectTrusted: () => boolean }).isProjectTrusted = () => false;
+	(h.ctx as unknown as Trust).isProjectTrusted = () => false;
 	await refused(h, { name: "tiny", params: { name: "n" } }, /unknown flow tiny; known: none \(.*\.pi\/flows not read: pi does not trust this project\)/);
-	(h.ctx as unknown as { isProjectTrusted: () => boolean }).isProjectTrusted = () => true;
+	// A host without the trust API fails closed.
+	delete (h.ctx as unknown as Trust).isProjectTrusted;
+	await refused(h, { name: "tiny", params: { name: "n" } }, /not read: pi does not trust this project/);
+	(h.ctx as unknown as Trust).isProjectTrusted = () => true;
 	assert.equal((await h.callTool("flow", { name: "tiny", params: { name: "n" } })).isError, undefined);
 });
 
@@ -360,4 +372,27 @@ test("flow from inside a guard is refused at once", async () => {
 	await h.call({ action: "create", subject: "trigger" });
 	assert.match(text(inner!), /flow called from inside guard nested/);
 	assert.equal(last(h).tasks.length, 4);
+});
+
+test("a key that renders blank is refused, in a dry run as in a write", async () => {
+	userFlow("loose.yaml", tiny(TINY_STEPS, "flow: loose\nrev: 1\nsummary: s\nkey: \"{{name}}\"\nparams:\n  name: { pattern: \"[a-z ]*\" }\n"));
+	const h = await withThree();
+	await refused(h, { name: "loose", params: { name: "" }, dryRun: true }, /key "\{\{name\}\}" renders blank/);
+	await refused(h, { name: "loose", params: { name: "  " } }, /renders blank/);
+	assert.equal(last(h).tasks.length, 3);
+});
+
+test("a file defines the flow of its own name: a broken file refuses only that name, and is listed", async () => {
+	userFlow("tiny.yaml", tiny(TINY_STEPS));
+	projectFlow("other.yaml", "flow: [");
+	projectFlow("named.yaml", tiny(TINY_STEPS));
+	const h = await withThree();
+	assert.equal((await h.callTool("flow", { name: "tiny", params: { name: "n" }, dryRun: true })).isError, undefined, "an unrelated broken file blocks nothing else");
+	await refused(h, { name: "other" }, /flow other in .*other\.yaml is not a valid template:\n {2}- YAML/);
+	await refused(h, { name: "named" }, /flow tiny does not match the file name; name the file tiny\.yaml or the flow named/);
+	const listed = text(await h.callTool("flow", {}));
+	assert.match(listed, /Not valid templates:/);
+	assert.match(listed, /other\.yaml \(other\): YAML/);
+	assert.match(listed, /named\.yaml \(named\): flow tiny does not match/);
+	assert.match(listed, /^tiny rev 2/m);
 });

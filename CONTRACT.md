@@ -259,7 +259,7 @@ Guard registration accepts an optional `imports: true` field within v1.
 If any registered guard has not opted in, the tool returns `Error: guard <id> refused: guard does not accept imports` without calling the guards or committing the list.
 Otherwise each guard sees one `op: "create"` with `params.action: "import"`, the original `path` or `session`, an empty `before`, and the full imported list in `after`.
 A guard that accepts imports must judge the tasks in `change.after`, not `change.params`: the arguments name the snapshot file but do not contain its tasks.
-A [flow append](#5-flow-templates) is an import too, with `params.flow` set: `before` holds the current list and `after` adds the appended tasks, whose ids are `before`'s `nextId` and up.
+A [flow append](#5-flow-templates) is an import too, with `params.flow` set: `before` holds the current list and `after` adds the appended tasks; a guard finds them as the tasks of `after` whose ids are not in `before`.
 A valid `update` that changes nothing, such as setting `in_progress` on a task already in progress after `/reload`, reaches the guards too, flagged `noop: true`: it is how an agent restates a task's state, and a guard may track it.
 `change` matches `$defs/change` in the schema and is a copy:
 
@@ -304,11 +304,12 @@ The template describes only the shape of the procedure. Once expanded, the todos
 | Level | Files | Read when |
 | --- | --- | --- |
 | user | `<agent dir>/flows/*.yaml`, the agent dir being `PI_CODING_AGENT_DIR` or `~/.pi/agent` | always |
-| project | `<repository>/.pi/flows/*.yaml`, the repository being the nearest directory from the session's cwd up that holds `.git` (else the cwd) | when pi trusts the project (`ctx.isProjectTrusted()`) |
+| project | `<repository>/.pi/flows/*.yaml`, the repository being the nearest directory from the session's cwd up that holds `.git` (else the cwd) | when `ctx.isProjectTrusted()` returns `true`; a host without that method gets no project templates |
 
+The file `<name>.yaml` defines the flow `<name>`, and its `flow` field must say the same.
 Links are followed, and one file reached through two links counts once.
 A name that two files define is refused with both paths, never resolved by level.
-A file that is no valid template is listed with its errors; it blocks only the name it defines, or every expansion when it names none, since it could be the one asked for.
+A file that is no valid template, or whose `flow` differs from its file name, is listed with its errors and refuses only the name of its file; every other flow stays usable.
 
 ### Format
 
@@ -366,8 +367,8 @@ flow({ name?: string, params?: Record<string, string>, auth?: string, dryRun?: b
 Without `name`, it lists the templates in reach with their params, steps, and files, then the files that are no valid template; `params`, `auth`, or `dryRun` without `name` is refused.
 With `name`, it checks everything below before it writes anything. Any problem refuses the whole call with an error result (`isError: true`, text `Error: <reason>`; a template's reason lists all its problems):
 
-- the template: an unknown name, a name in two files, an unknown field, a placeholder naming no declared param, a duplicate step id, an `after` naming no step, a cycle, a step without an anchor, a malformed value;
-- the call: an undeclared param, a required param left out, a value that does not match its pattern, `auth: required` without `auth`;
+- the template: an unknown name, a name in two files, a `flow` that differs from the file name, an unknown field, a placeholder naming no declared param, a duplicate step id, an `after` naming no step, a cycle, a step without an anchor, a malformed value;
+- the call: an undeclared param, a required param left out, a value that does not match its pattern, a `key` that renders blank, `auth: required` without `auth`;
 - the list: an open (`pending` or `in_progress`) todo whose `metadata.flow` has the same `name` and `key`. Once those todos are completed or deleted, the same key can be expanded again.
 
 With `dryRun: true` it returns the todos it would append, with the ids they would get, and writes nothing. Their uids are drawn again on the real write.

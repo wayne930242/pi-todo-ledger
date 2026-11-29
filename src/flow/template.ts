@@ -58,7 +58,7 @@ export interface FlowTemplate {
 	file: string;
 }
 
-/** A file that is not a valid template; `flow` is its name when the file names one. */
+/** A file that is not a valid template; `flow` is the name it was read for, its file name in a catalog. */
 export interface BrokenTemplate {
 	file: string;
 	flow?: string;

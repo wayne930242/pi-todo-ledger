@@ -118,8 +118,8 @@ export function registerFlowTool(pi: ExtensionAPI, finish: FinishCall): void {
 			const sessionId = sid(ctx);
 			const guardId = runningGuard(sessionId);
 			if (guardId !== undefined) return flowError(`flow called from inside guard ${guardId}`);
-			// Pi without project trust loaded every project resource; follow it there.
-			const trusted = typeof ctx.isProjectTrusted === "function" ? ctx.isProjectTrusted() : true;
+			// Fail closed: a host that cannot say it trusts the project gets no project templates.
+			const trusted = typeof ctx.isProjectTrusted === "function" && ctx.isProjectTrusted() === true;
 			const catalog = await loadCatalog(await flowDirs(ctx.cwd, trusted));
 			if (params.name === undefined) {
 				if (params.params !== undefined || params.auth !== undefined || params.dryRun !== undefined) {

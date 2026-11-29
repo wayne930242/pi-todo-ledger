@@ -1,12 +1,13 @@
 /**
  * Where flow templates live and which are in reach of a session: `<agent dir>/flows/*.yaml` (user level) and
- * `<repository root>/.pi/flows/*.yaml` (project level, only when pi trusts the project). Files are read on every call, so an edited
+ * `<repository root>/.pi/flows/*.yaml` (project level, only when pi says it trusts the project). `<name>.yaml` defines flow `<name>`.
+ * Files are read on every call, so an edited
  * template applies to the next expansion and never to todos already in a list.
  */
 
 import { existsSync } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { type BrokenTemplate, type FlowTemplate, parseTemplate } from "./template.ts";
 
 export type FlowLevel = "user" | "project";
@@ -86,9 +87,13 @@ export async function loadCatalog(dirs: FlowDir[]): Promise<FlowCatalog> {
 				broken.push({ file, errors: [`cannot read: ${(error as Error).message}`] });
 				continue;
 			}
+			// The file name names the flow, so a broken file blocks only its own name.
+			const name = basename(file, ".yaml");
 			const parsed = parseTemplate(text, file);
-			if (!parsed.ok) broken.push(parsed.broken);
-			else templates.set(parsed.template.flow, [...(templates.get(parsed.template.flow) ?? []), parsed.template]);
+			if (!parsed.ok) broken.push({ ...parsed.broken, flow: name });
+			else if (parsed.template.flow !== name) {
+				broken.push({ file, flow: name, errors: [`flow ${parsed.template.flow} does not match the file name; name the file ${parsed.template.flow}.yaml or the flow ${name}`] });
+			} else templates.set(name, [...(templates.get(name) ?? []), parsed.template]);
 		}
 	}
 	return { dirs, templates, broken };
@@ -101,11 +106,6 @@ export function findTemplate(catalog: FlowCatalog, name: string): { template: Fl
 	const files = [...valid.map((t) => t.file), ...invalid.map((b) => b.file)];
 	if (files.length > 1) return { error: `flow ${name} is defined in more than one file; keep one:\n${files.map((f) => `  ${f}`).join("\n")}` };
 	if (invalid.length) return { error: `flow ${name} in ${invalid[0]!.file} is not a valid template:\n${invalid[0]!.errors.map((e) => `  - ${e}`).join("\n")}` };
-	// A file that names no flow could be this one; refuse rather than pick the other.
-	const nameless = catalog.broken.filter((b) => b.flow === undefined);
-	if (nameless.length) {
-		return { error: `cannot tell which flow these files define; fix them first:\n${nameless.map((b) => `  ${b.file}: ${b.errors[0]}`).join("\n")}` };
-	}
 	if (valid.length === 1) return { template: valid[0]! };
 	const known = [...catalog.templates.keys()].sort();
 	const skipped = catalog.dirs.filter((d) => d.skipped).map((d) => ` (${d.dir} not read: ${d.skipped})`);

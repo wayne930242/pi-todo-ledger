@@ -76,6 +76,7 @@ export function expandTemplate(template: FlowTemplate, input: FlowInput, tasks: 
 		return { error: `flow ${template.flow} needs auth: quote the user's own words that authorize this run` };
 	}
 	const key = render(template.key, values);
+	if (!key.trim()) return { error: `flow ${template.flow} key ${JSON.stringify(template.key)} renders blank with these params; give values that name the run` };
 	const open = tasks.filter((t) => {
 		const flow = flowOf(t);
 		return isOpen(t) && flow?.name === template.flow && flow.key === key;

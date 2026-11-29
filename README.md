@@ -96,7 +96,7 @@ Import keeps the task ids, dependencies, evidence, tombstones, and next id; it n
 ### Flow templates
 
 A fixed procedure, such as a release followed by a pin and an install, can be written once as a YAML template and expanded into chained todos with one `flow` call.
-Put templates in `~/.pi/agent/flows/*.yaml`, or in `<repo>/.pi/flows/*.yaml` for one project (read only when pi trusts the project).
+Put templates in `~/.pi/agent/flows/<name>.yaml`, or in `<repo>/.pi/flows/<name>.yaml` for one project (read only when pi trusts the project); the file name is the flow's name.
 
 ```text
 flow({})                                                   // list the templates and their params
