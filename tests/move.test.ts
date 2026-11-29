@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { isSnapshotV1 } from "../src/ledger/schema.ts";
+import { withSessionLock } from "../src/state/session-lock.ts";
 import { selectVisibleTasks } from "../src/state/selectors.ts";
 import { getState } from "../src/state/store.ts";
 import { load, snapshots, text } from "./harness.ts";
@@ -235,6 +236,24 @@ test("two OS processes exchange only the file path", () => {
 			[2, "cross process"],
 		],
 	);
+});
+
+test("transfer captures the branch at enqueue, not after a waiting call releases the queue", async () => {
+	const h = load(); await h.call({action:"create", subject:"first branch"});
+	h.branch.push({type:"custom",id:"old-tip"});
+	Object.assign(h.ctx.sessionManager,{getLeafId:()=> (h.branch.at(-1) as {id:string})?.id});
+	const gate = Promise.withResolvers<void>(); const busy = withSessionLock(h.sessionId, () => gate.promise);
+	const queued = h.call({action:"import",append:true,path:file(h.sessionId)});
+	h.branch.splice(0,h.branch.length,{type:"custom",id:"unrelated"}); await h.fire("session_tree"); gate.resolve(); await busy;
+	assert.match(text(await queued),/branch changed/); assert.equal(snapshots(h.branch).length,0);
+});
+
+test("a same-branch non-ledger append during a move guard is not a branch switch", async () => {
+	const h = load(); await h.call({action:"create",subject:"same branch"});
+	h.branch.push({type:"custom",id:"tip"});
+	Object.assign(h.ctx.sessionManager,{getLeafId:()=> (h.branch.at(-1) as {id:string})?.id});
+	h.emit("todo:guard", {v:1,id:"append",moves:true,check:()=> {h.branch.push({type:"custom",id:"tip-child",parentId:"tip"});}});
+	assert.match(text(await h.call({action:"move",ids:[1],to:"other"})),/Moved/);
 });
 
 test("switching the branch during a move guard cannot move or receive tasks from the old branch", async () => {

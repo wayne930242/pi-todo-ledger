@@ -17,13 +17,14 @@ import { loadConfig, validateGuidanceFields } from "./config.ts";
 import { ABORTED, type FinishCall, refuse } from "./ledger/finish-call.ts";
 import { runningGuard } from "./ledger/guards.ts";
 import { readImport } from "./ledger/import-snapshot.ts";
+import { branchWitness } from "./ledger/transfer-branch.ts";
 import { importMove, sendMove } from "./ledger/move-file.ts";
 import { formatStatusLabel, t } from "./state/i18n-bridge.ts";
 import { listOnBranch } from "./state/replay.ts";
 import { selectTasksByStatus, selectTodoCounts, selectVisibleTasks } from "./state/selectors.ts";
 import { applyTaskMutation, type ApplyResult } from "./state/state-reducer.ts";
 import { withSessionLock } from "./state/session-lock.ts";
-import { getRenderState, getState, listGeneration, sid } from "./state/store.ts";
+import { getRenderState, getState, sid } from "./state/store.ts";
 import { prepareTodoArguments } from "./tool/normalize-params.ts";
 import {
 	COMMAND_NAME,
@@ -88,15 +89,15 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall): void {
 				const action = params.action as TaskAction;
 				return refuse(action, params as TaskMutationParams, getState(sessionId), `todo called from inside guard ${guardId}`);
 			}
+			const action = params.action as TaskAction;
+			const input = params as TaskMutationParams;
+			const transfer = action === "move" || (action === "import" && input.append === true);
+			const enqueued = transfer ? branchWitness(ctx) : undefined;
 			return withSessionLock(sessionId, async () => {
-				const action = params.action as TaskAction;
-				const input = params as TaskMutationParams;
-				// The leaf can move before pi delivers its session_tree replay; a guard can also outlive a replay.
-				const transfer = action === "move" || (action === "import" && input.append === true);
+				if (enqueued && !enqueued()) return refuse(action, input, getState(sessionId), "session branch changed while transfer was queued");
+				const prepared = transfer ? branchWitness(ctx) : undefined;
+				const onOriginalBranch = () => (!enqueued || enqueued()) && (!prepared || prepared());
 				const before = transfer ? listOnBranch(ctx) : getState(sessionId);
-				const leaf = transfer ? ctx.sessionManager.getLeafId?.() : undefined;
-				const generation = transfer ? listGeneration(sessionId) : undefined;
-				const onOriginalBranch = () => sid(ctx) === sessionId && ctx.sessionManager.getLeafId?.() === leaf && listGeneration(sessionId) === generation;
 				// A call aborted while it waited in the queue, or while its guards ran, commits nothing.
 				if (signal?.aborted) return refuse(action, input, before, ABORTED);
 				let result: ApplyResult;
