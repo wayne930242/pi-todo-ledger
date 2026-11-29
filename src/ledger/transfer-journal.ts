@@ -1,4 +1,4 @@
-import { closeSync, fstatSync, fsyncSync, openSync, readSync } from "node:fs";
+import { closeSync, fstatSync, fsyncSync, ftruncateSync, openSync, readSync, type Stats } from "node:fs";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { stateOf } from "../state/replay.ts";
 import { isSnapshotV1 } from "./schema.ts";
@@ -9,6 +9,8 @@ type Manager = ExtensionContext["sessionManager"];
 interface JournalTail {
 	size: number;
 	line: Buffer;
+	dev: number;
+	ino: number;
 }
 const REQUIRED = "transfer needs a persisted session journal; start the session with a message first";
 
@@ -56,22 +58,43 @@ export class TransferJournal {
 		this.path = path;
 	}
 
-	/** Capture a complete physical tail. After a thrown append, require the exact same tail at the same offset. */
-	checkCurrent(unchanged?: JournalTail): JournalTail {
-		return this.inspect((fd, size) => {
+	/** Capture the file identity and the complete entry at the last verified byte boundary. */
+	checkCurrent(): JournalTail {
+		return this.inspect((fd, size, stat) => {
 			this.writers.claim(this.manager.getSessionId(), this.path);
 			const last = this.manager.getEntries().at(-1) ?? this.manager.getHeader();
 			const line = Buffer.from(JSON.stringify(last) + "\n");
 			const start = size - line.length;
-			if (
-				(unchanged && (size !== unchanged.size || !line.equals(unchanged.line))) ||
-				!matchesAt(fd, start, line) ||
-				(start > 0 && !matchesAt(fd, start - 1, Buffer.from("\n")))
-			) {
+			if (!matchesAt(fd, start, line) || (start > 0 && !matchesAt(fd, start - 1, Buffer.from("\n")))) {
 				throw new Error("persisted session journal differs from this writer; reopen it in its owning process");
 			}
-			return { size, line };
+			return { size, line, dev: stat.dev, ino: stat.ino };
 		});
+	}
+
+	/** Pi removed the failed entry from memory. Undo any bytes it appended before pi records this tool's error result. */
+	rollbackAppend(tail: JournalTail): void {
+		this.writers.claim(this.manager.getSessionId(), this.path);
+		const last = this.manager.getEntries().at(-1) ?? this.manager.getHeader();
+		if (!tail.line.equals(Buffer.from(JSON.stringify(last) + "\n"))) throw new Error("pi did not roll back its journal position");
+		const growth = (fd: number, size: number, stat: Stats): boolean => {
+			const start = tail.size - tail.line.length;
+			if (
+				stat.dev !== tail.dev ||
+				stat.ino !== tail.ino ||
+				size < tail.size ||
+				!matchesAt(fd, start, tail.line) ||
+				(start > 0 && !matchesAt(fd, start - 1, Buffer.from("\n")))
+			) {
+				throw new Error("journal identity or original record changed; refusing to truncate");
+			}
+			return size > tail.size;
+		};
+		if (!this.inspect(growth)) return; // An unchanged journal needs no write access.
+		this.inspect((fd, size, stat) => {
+			if (growth(fd, size, stat)) ftruncateSync(fd, tail.size);
+			fsyncSync(fd);
+		}, "r+");
 	}
 
 	/** A fresh write must match the proposal exactly, including the entry at the manager's leaf. */
@@ -110,18 +133,19 @@ export class TransferJournal {
 		return entry.data;
 	}
 
-	private inspect<T>(check: (fd: number, size: number) => T): T {
+	private inspect<T>(check: (fd: number, size: number, stat: Stats) => T, access: "r" | "r+" = "r"): T {
 		if (this.manager.getSessionFile() !== this.path) throw new Error("session journal changed during transfer");
 		let fd: number;
 		try {
-			fd = openSync(this.path, "r");
-		} catch {
-			throw new Error(REQUIRED);
+			fd = openSync(this.path, access);
+		} catch (error) {
+			if (access === "r+") throw error;
+			throw new Error(REQUIRED, { cause: error });
 		}
 		try {
 			const stat = fstatSync(fd);
 			if (!stat.isFile() || !stat.size) throw new Error(REQUIRED);
-			return check(fd, stat.size);
+			return check(fd, stat.size, stat);
 		} finally {
 			closeSync(fd);
 		}

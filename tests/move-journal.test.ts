@@ -44,36 +44,61 @@ test("both transfers refuse before the first conversation is written and in an i
 	}
 });
 
-test("partial journal append (40 bytes then ENOSPC) fences the next create before it can be lost on reopen", async (t) => {
+test("partial journal append: pi can record the error result and next message, then reopen the original todos", async (t) => {
 	const h = loadMove(),
 		journal = h.manager.getSessionFile()!;
-	const initial = readFileSync(journal),
-		input = { action: "import", append: true, path: transferFile(h.sessionId) };
+	await h.call({ action: "create", subject: "before ENOSPC" });
+	const original = snapshots(h.branch).at(-1)!;
+	const originalSize = fs.statSync(journal).size;
+	const input = { action: "import", append: true, path: transferFile(h.sessionId) };
 	const append = fs.appendFileSync;
 	const fail = t.mock.method(fs, "appendFileSync", (path: string, data: string) => {
 		append(path, Buffer.from(data).subarray(0, 40));
 		throw Object.assign(new Error("ENOSPC after 40 bytes"), { code: "ENOSPC" });
 	});
 	syncBuiltinESMExports();
+	const sync = fs.fsyncSync,
+		syncedSizes: number[] = [];
+	const synced = t.mock.method(fs, "fsyncSync", (fd: number) => {
+		syncedSizes.push(fs.fstatSync(fd).size);
+		sync(fd);
+	});
+	syncBuiltinESMExports();
+	let reason: string;
 	try {
-		assert.match(text(await h.call(input)), /ENOSPC/);
+		const r = await h.call(input);
+		assert.equal(r.isError, true);
+		reason = text(r);
+		assert.match(reason, /ENOSPC/);
 	} finally {
 		fail.mock.restore();
+		synced.mock.restore();
 		syncBuiltinESMExports();
 	}
-	const partial = readFileSync(journal);
-	assert.equal(partial.length, initial.length + 40);
-	assert.notEqual(partial.at(-1), 10);
-	const next = await h.call({ action: "create", subject: "must not disappear" });
-	assert.match(text(next), /writes blocked/);
-	assert.deepEqual(readFileSync(journal), partial); // Check before SessionManager.open adds the missing trailing LF.
+	assert.deepEqual(syncedSizes, [originalSize]);
+	const resultId = h.manager.appendMessage({
+		role: "toolResult",
+		toolName: "todo",
+		toolCallId: "call-import",
+		isError: true,
+		content: [{ type: "text", text: reason }],
+		timestamp: Date.now(),
+	});
+	h.manager.appendMessage({ role: "user", content: "Continue with the original list", timestamp: Date.now() });
+	await h.fire("session_shutdown");
 	const reopened = SessionManager.open(journal);
-	assert.equal(reopened.getBranch().filter((e) => e.type === "custom" && e.customType === "todo/v1").length, 0);
+	assert.deepEqual(snapshots(reopened.getBranch()), [original]);
+	assert.ok(reopened.getEntry(resultId));
+	const fresh = loadMove({ manager: reopened });
+	await fresh.fire("session_start");
+	assert.match(text(await fresh.call({ action: "list" })), /before ENOSPC/);
+	assert.match(text(await fresh.call(input)), /Appended 1/);
 });
 
-test("a thrown append with a complete but changed tail also fences writes", async (t) => {
+test("a failed append with extra complete bytes is rolled back and remains writable", async (t) => {
 	const h = loadMove(),
 		journal = h.manager.getSessionFile()!;
+	const before = readFileSync(journal);
 	const append = fs.appendFileSync,
 		last = JSON.stringify(h.manager.getEntries().at(-1)) + "\n";
 	const fail = t.mock.method(fs, "appendFileSync", () => {
@@ -82,12 +107,34 @@ test("a thrown append with a complete but changed tail also fences writes", asyn
 	});
 	syncBuiltinESMExports();
 	try {
-		assert.match(
-			text(await h.call({ action: "import", append: true, path: transferFile(h.sessionId) })),
-			/append failed.*writes blocked/,
-		);
+		assert.match(text(await h.call({ action: "import", append: true, path: transferFile(h.sessionId) })), /append failed/);
 	} finally {
 		fail.mock.restore();
+		syncBuiltinESMExports();
+	}
+	assert.deepEqual(readFileSync(journal), before);
+	assert.match(text(await h.call({ action: "create", subject: "not blocked" })), /Created #1/);
+});
+
+test("repair failure reports both errors and fences further ledger writes", async (t) => {
+	const h = loadMove(),
+		input = { action: "import", append: true, path: transferFile(h.sessionId) };
+	const append = fs.appendFileSync;
+	const fail = t.mock.method(fs, "appendFileSync", (path: string, data: string) => {
+		append(path, Buffer.from(data).subarray(0, 40));
+		throw new Error("ENOSPC during append");
+	});
+	const cannotRepair = t.mock.method(fs, "ftruncateSync", () => {
+		throw new Error("EIO during truncate");
+	});
+	syncBuiltinESMExports();
+	try {
+		const r = await h.call(input);
+		assert.equal(r.isError, true);
+		assert.match(text(r), /ENOSPC.*EIO during truncate.*writes blocked/);
+	} finally {
+		fail.mock.restore();
+		cannotRepair.mock.restore();
 		syncBuiltinESMExports();
 	}
 	assert.match(text(await h.call({ action: "create", subject: "blocked" })), /writes blocked/);

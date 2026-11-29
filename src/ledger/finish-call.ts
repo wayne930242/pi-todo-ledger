@@ -58,10 +58,11 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 			let recovered = before;
 			try {
 				if (appended) recovered = journal.recoverState();
-				else journal.checkCurrent(tail); // A throw may have left a partial JSON line, despite pi rolling back its in-memory entry.
-			} catch {
+				else journal.rollbackAppend(tail);
+			} catch (repairError) {
 				fenced.add(sessionId);
-				return refuse(action, input, before, `${reason}; ${blockedWrite(sessionId)}`);
+				const detail = repairError instanceof Error ? repairError.message : String(repairError);
+				return refuse(action, input, before, `${reason}; journal recovery failed: ${detail}; ${blockedWrite(sessionId)}. Tell the user the journal needs repair before continuing.`);
 			}
 			commitState(sessionId, recovered);
 			return refuse(action, input, recovered, reason);
