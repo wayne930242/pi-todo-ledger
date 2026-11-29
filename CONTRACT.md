@@ -103,7 +103,8 @@ Another import of the same batch on that branch succeeds without writing or emit
 Snapshot *copy* does not import another session's receipts.
 Keep the file until the destination acknowledges its import; it is safe to remove afterwards.
 
-A source namespace registration with `moves: true` gets `validate(value, tombstone, "move")`; without it the validator sees `"delete"` with the same tombstone.
+A source namespace registration with `moves: true` gets `validate(value, tombstone, "move")`; without it the validator sees the result of an ordinary `"delete"` on the original task: no `moved`, `metadata.waitsOn`, or `metadata.until`, and a removed key's value is `undefined`.
+The move file still carries the original wait fields.
 For example, sb can refuse a move when `op === "move"` and its child still runs.
 A kept task that loses dependencies is validated as an update.
 All source change guards must register `moves: true` to judge the batch as `op: "move"`, including any removed edges in `after`; otherwise the move is refused.

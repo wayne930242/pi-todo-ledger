@@ -130,6 +130,19 @@ test("receipts survive another write, clear and restored target process; retries
 	assert.equal(last(restored).tasks.length, 0);
 });
 
+test("legacy delete projection removes wait fields from value and task; transfer preserves them", async () => {
+	const a = load(), b = load();
+	await a.call({action:"create",subject:"held",waitsOn:"CI",until:"2099-01-01"});
+	const seen: unknown[] = [];
+	for (const ns of ["waitsOn","until"]) a.emit("todo:namespace",{v:1,ns,validate:(value:unknown,t:{metadata?:unknown;moved?:unknown},op:string)=>{
+		seen.push([ns,op,value,t.metadata,t.moved]);
+	}});
+	const r = await a.call({action:"move",ids:[1],to:b.sessionId});
+	assert.deepEqual(seen,[["waitsOn","delete",undefined,undefined,undefined],["until","delete",undefined,undefined,undefined]]);
+	await b.call({action:"import",append:true,path:(r.details as {movePath:string}).movePath});
+	assert.deepEqual(last(b).tasks[0]!.metadata,{waitsOn:"CI",until:"2099-01-01"});
+});
+
 test("a legacy namespace sees a deletion, and a guard must opt in to judging a whole source batch", async () => {
 	const a = load();
 	await a.call({ action: "create", subject: "guarded", metadata: { run: "busy" } });

@@ -65,7 +65,7 @@ export type NamespaceValidator = (value: unknown, task: Task, op: NamespaceOp) =
 export interface TodoNamespaceEventV1 {
 	v: 1;
 	ns: string;
-	/** Opt in to `op: "move"`; older validators see a deletion with `task.moved`. */
+	/** Opt in to `op: "move"`; older validators see an ordinary deletion, without the move marker or wait fields. */
 	moves?: true;
 	validate: NamespaceValidator;
 }

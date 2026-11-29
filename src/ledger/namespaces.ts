@@ -6,7 +6,7 @@
  */
 
 import type { Op } from "../state/state-reducer.ts";
-import { WAIT_KEYS } from "../state/wait-mark.ts";
+import { WAIT_KEYS, withoutWait } from "../state/wait-mark.ts";
 import type { TaskState } from "../state/state.ts";
 import type { Task, TaskMutationParams } from "../tool/types.ts";
 import { CONTRACT_VERSION, type NamespaceOp, type NamespaceValidator, NAMESPACE_EVENT } from "./contract.ts";
@@ -16,6 +16,8 @@ interface TaskChange {
 	task: Task;
 	op: NamespaceOp;
 	touched: readonly string[];
+	/** Pre-move task, before even crossing edges are removed. */
+	original?: Task;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -53,8 +55,9 @@ export function changedTasks(op: Op, params: TaskMutationParams, next: TaskState
 		}
 		case "move": {
 			const selected = new Set(op.taskIds), unblocked = new Set(op.unblocked);
+			const originals = new Map(before?.tasks.map(t => [t.id, t]));
 			return next.tasks.filter(t => selected.has(t.id) || unblocked.has(t.id)).map(task => ({
-				task, op: selected.has(task.id) ? "move" : "update", touched: [],
+				task, op: selected.has(task.id) ? "move" : "update", touched: [], original: originals.get(task.id),
 			}));
 		}
 		case "received": return [];
@@ -85,6 +88,7 @@ export function changedTasks(op: Op, params: TaskMutationParams, next: TaskState
 
 export class NamespaceRegistry {
 	private readonly validators = new Map<string, NamespaceValidator>();
+	private readonly legacyDeletes = new Set<string>();
 	/** Namespaces the ledger itself owns; no `todo:namespace` payload replaces their validator. */
 	private readonly owned = new Set<string>();
 
@@ -111,9 +115,9 @@ export class NamespaceRegistry {
 			return `${NAMESPACE_EVENT}: validate must be a function (ns "${payload.ns}")`;
 		}
 		if (this.owned.has(payload.ns)) return `${NAMESPACE_EVENT}: ns "${payload.ns}" is owned by pi-todo-ledger`;
-		const validate = payload.validate as NamespaceValidator;
-		// A pre-move validator still gets to refuse removing the task from its own session.
-		this.validators.set(payload.ns, payload.moves === true ? validate : (value, task, op) => validate(value, task, op === "move" ? "delete" : op));
+		this.validators.set(payload.ns, payload.validate as NamespaceValidator);
+		if (payload.moves === true) this.legacyDeletes.delete(payload.ns);
+		else this.legacyDeletes.add(payload.ns);
 		return undefined;
 	}
 
@@ -128,15 +132,23 @@ export class NamespaceRegistry {
 	 */
 	check(changes: readonly TaskChange[]): string | undefined {
 		if (this.validators.size === 0) return undefined;
-		for (const { task, op, touched } of changes) {
+		for (const { task, op, touched, original } of changes) {
 			const namespaces = new Set([...metadataKeys(task.metadata), ...touched]);
 			for (const ns of namespaces) {
 				const validate = this.validators.get(ns);
 				if (!validate) continue;
-				const copy = structuredClone(task);
+				const legacy = op === "move" && this.legacyDeletes.has(ns);
+				const copy = structuredClone(legacy ? original ?? task : task);
+				if (legacy) {
+					copy.status = "deleted";
+					delete copy.moved;
+					const metadata = withoutWait(copy.metadata);
+					if (metadata) copy.metadata = metadata;
+					else delete copy.metadata;
+				}
 				let reason: unknown;
 				try {
-					reason = validate(copy.metadata?.[ns], copy, op);
+					reason = validate(copy.metadata?.[ns], copy, legacy ? "delete" : op);
 				} catch (error) {
 					reason = `validator threw: ${error instanceof Error ? error.message : String(error)}`;
 				}
