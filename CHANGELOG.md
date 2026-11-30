@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- A failed move or move-file import no longer truncates the session journal if it grew during the append: those bytes could belong to another writer.
+  The error reports why the append failed and why the ledger left the journal alone; repair the journal and restart pi before making further ledger writes in that session.
+  A failed append that leaves the journal tail unchanged can still be retried.
+
 ## 0.12.0
 
 - Move selected todos across sessions, including separate pi processes, with `move` on the source and `import` with `append: true` on the destination.

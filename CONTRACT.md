@@ -98,9 +98,10 @@ Both sessions need a persisted pi journal: in-memory sessions and new sessions t
 The source confirms the new snapshot's exact journal entry on disk and syncs it before emitting `todo:changed` or publishing the file.
 The destination does the same before acknowledging receipt; a retry verifies the receipt in the raw journal entry, before replay normalizes any legacy fields.
 Before the append the ledger records the journal's size and verifies its last complete entry.
-If the append throws after writing bytes, the ledger verifies that the original journal and record are still present, truncates the extra bytes, and syncs the file before pi writes the error result.
-The transfer still fails, but it can be retried; when no bytes were written no truncation is needed.
-If repair cannot be completed, the error result reports the cause and the session refuses further ledger writes until the journal is repaired and pi restarted.
+If the append throws, the transfer fails; you can retry if pi rolled back its in-memory entry and the journal's identity, size and last record are unchanged.
+If the journal grew, pi cannot tell the ledger which bytes it wrote, so the ledger leaves the file intact, even when the extra bytes look like part of the expected record.
+If the journal grew or the ledger cannot verify the original tail, the result reports both the append error and the verification failure.
+The session then refuses further ledger writes; stop pi, repair the journal and restart before retrying.
 A sync error after append is not a rollback: the tool reports failure and restores its live list from the snapshot it can verify on disk, so a later edit cannot erase the receipt or revive a moved task.
 If the journal cannot be verified, that pi process blocks further ledger writes for the session; restore the journal and restart pi before retrying.
 They keep the old task data and add `moved`; `list` and `get` show the destination and time, but `update` cannot change them.

@@ -1,4 +1,4 @@
-import { closeSync, fstatSync, fsyncSync, ftruncateSync, openSync, readSync, type Stats } from "node:fs";
+import { closeSync, fstatSync, fsyncSync, openSync, readSync, type Stats } from "node:fs";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { stateOf } from "../state/replay.ts";
 import { isSnapshotV1 } from "./schema.ts";
@@ -72,12 +72,12 @@ export class TransferJournal {
 		});
 	}
 
-	/** Pi removed the failed entry from memory. Undo any bytes it appended before pi records this tool's error result. */
-	rollbackAppend(tail: JournalTail): void {
+	/** Pi rolls back its in-memory entry but does not report which bytes it wrote. Never truncate on its behalf. */
+	verifyUnchangedAfterFailure(tail: JournalTail): void {
 		this.writers.claim(this.manager.getSessionId(), this.path);
 		const last = this.manager.getEntries().at(-1) ?? this.manager.getHeader();
 		if (!tail.line.equals(Buffer.from(JSON.stringify(last) + "\n"))) throw new Error("pi did not roll back its journal position");
-		const growth = (fd: number, size: number, stat: Stats): boolean => {
+		this.inspect((fd, size, stat) => {
 			const start = tail.size - tail.line.length;
 			if (
 				stat.dev !== tail.dev ||
@@ -86,15 +86,10 @@ export class TransferJournal {
 				!matchesAt(fd, start, tail.line) ||
 				(start > 0 && !matchesAt(fd, start - 1, Buffer.from("\n")))
 			) {
-				throw new Error("journal identity or original record changed; refusing to truncate");
+				throw new Error("journal identity or original record changed");
 			}
-			return size > tail.size;
-		};
-		if (!this.inspect(growth)) return; // An unchanged journal needs no write access.
-		this.inspect((fd, size, stat) => {
-			if (growth(fd, size, stat)) ftruncateSync(fd, tail.size);
-			fsyncSync(fd);
-		}, "r+");
+			if (size > tail.size) throw new Error(`journal grew by ${size - tail.size} bytes; cannot identify the writer, leaving journal intact`);
+		});
 	}
 
 	/** A fresh write must match the proposal exactly, including the entry at the manager's leaf. */
@@ -133,13 +128,12 @@ export class TransferJournal {
 		return entry.data;
 	}
 
-	private inspect<T>(check: (fd: number, size: number, stat: Stats) => T, access: "r" | "r+" = "r"): T {
+	private inspect<T>(check: (fd: number, size: number, stat: Stats) => T): T {
 		if (this.manager.getSessionFile() !== this.path) throw new Error("session journal changed during transfer");
 		let fd: number;
 		try {
-			fd = openSync(this.path, access);
+			fd = openSync(this.path, "r");
 		} catch (error) {
-			if (access === "r+") throw error;
 			throw new Error(REQUIRED, { cause: error });
 		}
 		try {

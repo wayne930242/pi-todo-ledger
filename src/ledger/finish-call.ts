@@ -58,7 +58,7 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 			let recovered = before;
 			try {
 				if (appended) recovered = journal.recoverState();
-				else journal.rollbackAppend(tail);
+				else journal.verifyUnchangedAfterFailure(tail);
 			} catch (repairError) {
 				fenced.add(sessionId);
 				const detail = repairError instanceof Error ? repairError.message : String(repairError);
