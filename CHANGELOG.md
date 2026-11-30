@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.12.1
 
 - A failed move or move-file import no longer truncates the session journal if it grew during the append: those bytes could belong to another writer.
   The error reports why the append failed and why the ledger left the journal alone; repair the journal and restart pi before making further ledger writes in that session.
