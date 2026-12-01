@@ -419,3 +419,17 @@ test("a monitor whose head moved before it finished is not witnessed", async (t)
 	await new Promise((r) => setTimeout(r, 300));
 	assert.equal(witnesses(h).length, 0);
 });
+
+test("an unreadable bound repository adds no line to bash results, and a git read failure is said once (R2-F006)", async (t) => {
+	const r0 = repo(t);
+	const h = load({ cwd: r0.wt });
+	await h.call({ action: "create", subject: "Gone", anchor: "npm test" });
+	await h.call({ action: "update", id: 1, status: "in_progress", metadata: { boundBranch: { repo: join(r0.dir, "gone"), ref: "feat/x" } } });
+	assert.doesNotMatch(await bash(h, "ls"), /Todo witness/);
+	assert.doesNotMatch(await bash(h, "ls"), /Todo witness/);
+	const g = await bound(r0.wt);
+	const first = await withDyingGit(r0.dir, "--porcelain", () => bash(g, "npm test"));
+	const second = await withDyingGit(r0.dir, "--porcelain", () => bash(g, "npm test"));
+	assert.match(first, /could not read/);
+	assert.doesNotMatch(second, /could not read/);
+});

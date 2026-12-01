@@ -40,6 +40,12 @@ interface Capture {
 
 const MONITOR_TOOL = "MonitorCreate";
 
+/** Why a run is not witnessed, said on its result. A git read that gave no answer (`once`) is said once per session, not on every run. */
+interface Note {
+	note: string;
+	once?: true;
+}
+
 /** The bindings of the session's open bound todos, one per repository and branch. */
 function openBindings(session: string): BoundBranch[] {
 	const bindings = new Map<string, BoundBranch>();
@@ -64,7 +70,7 @@ async function commonDirOrNone(repo: string): Promise<string | undefined> {
  * Reads, before a run of `command` in session `session` with cwd `cwd`, whether it may be witnessed: a `Capture`, a reason it may not
  * (`{ note }`, said on the run's result), or `undefined` when the run concerns no bound branch.
  */
-async function capture(session: string, cwd: string, toolCallId: string, command: string): Promise<Capture | { note: string } | undefined> {
+async function capture(session: string, cwd: string, toolCallId: string, command: string): Promise<Capture | Note | undefined> {
 	if (command.length > MAX_WITNESSED_COMMAND) return undefined;
 	const run = plainRun(command);
 	if (!run) return undefined;
@@ -84,12 +90,12 @@ async function capture(session: string, cwd: string, toolCallId: string, command
 		return { session, toolCallId, command, dir, head: here.head, bindings: mine };
 	} catch (error) {
 		if (!(error instanceof GitReadError)) throw error;
-		return { note: `not witnessed: ${error.message}` };
+		return { note: `not witnessed: ${error.message}`, once: true };
 	}
 }
 
 /** The heads a captured run witnessed, read again after it ended, or why none: its HEAD moved, or git gave no answer. */
-async function confirm(run: Capture): Promise<WitnessHead[] | { note: string }> {
+async function confirm(run: Capture): Promise<WitnessHead[] | Note> {
 	try {
 		const now = await commitOf(run.dir, "HEAD");
 		if (now !== run.head) return { note: `not witnessed: HEAD of ${run.dir} moved from ${run.head} to ${now ?? "nothing"} during the run` };
@@ -100,13 +106,13 @@ async function confirm(run: Capture): Promise<WitnessHead[] | { note: string }> 
 		return heads;
 	} catch (error) {
 		if (!(error instanceof GitReadError)) throw error;
-		return { note: `not witnessed: ${error.message}` };
+		return { note: `not witnessed: ${error.message}`, once: true };
 	}
 }
 
 export function registerWitnessRecorder(pi: ExtensionAPI) {
 	/** Runs read before they started, by session and tool call id; a call that never ends is dropped at the end of the turn. */
-	const pending = new Map<string, Map<string, Capture | { note: string }>>();
+	const pending = new Map<string, Map<string, Capture | Note>>();
 
 	const witness = (run: Capture, heads: WitnessHead[]) => {
 		if (!heads.length) return;
@@ -115,6 +121,16 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 			command: run.command, at: new Date().toISOString(), checkout: run.dir, heads,
 		};
 		pi.appendEntry(WITNESS_ENTRY_TYPE, entry);
+	};
+
+	/** The read failures already said, by session. */
+	const said = new Map<string, Set<string>>();
+	const say = (session: string, event: ToolResultEvent, why: Note) => {
+		const seen = said.get(session) ?? new Set<string>();
+		if (why.once && seen.has(why.note)) return undefined;
+		seen.add(why.note);
+		said.set(session, seen);
+		return note(event, why.note);
 	};
 
 	/** Monitors this session started on a candidate run, by monitor id, until they finish. */
@@ -128,7 +144,7 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 		const read = await capture(session, cwd, event.toolCallId, event.input.command);
 		if (!read) return;
 		if (event.toolName === MONITOR_TOOL && !("note" in read)) read.monitor = true;
-		const calls = pending.get(session) ?? new Map<string, Capture | { note: string }>();
+		const calls = pending.get(session) ?? new Map<string, Capture | Note>();
 		calls.set(event.toolCallId, read);
 		pending.set(session, calls);
 	});
@@ -139,6 +155,7 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 		try {
 			const session = sid(ctx);
 			pending.delete(session);
+			said.delete(session);
 			for (const [id, run] of monitors) if (run.session === session) monitors.delete(id);
 		} catch { /* a stale context: its session is gone with it */ }
 	});
@@ -179,14 +196,14 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 		if (!calls?.size) pending.delete(session);
 		if (event.toolName === MONITOR_TOOL) {
 			// A monitor is judged when it finishes; its start only reports why it cannot be witnessed.
-			return read && "note" in read ? note(event, read.note) : undefined;
+			return read && "note" in read ? say(session, event, read) : undefined;
 		}
 		if (!read || event.isError) return;
 		const out = event.structuredContent;
 		if (record(out) && out.exit_code !== undefined && out.exit_code !== 0) return;
 		const result = "note" in read ? read : await confirm(read);
 		if (Array.isArray(result)) return witness(read as Capture, result);
-		return note(event, result.note);
+		return say(session, event, result);
 	});
 }
 
