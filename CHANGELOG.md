@@ -4,13 +4,13 @@
 
 - A todo can be bound to a git branch in `metadata.boundBranch` (`{ repo, ref, base?, worktree?, start? }`), a namespace the ledger owns.
   A `subagent` launch with an `item` binds it when its `cwd` is a linked worktree on a named branch and not the launching session's own checkout, and records the branch's head as `start`; an agent can also bind a todo by hand, without a `start`.
-  A later launch onto another branch rebinds the todo with a new `start`; one onto the same branch keeps the binding.
+  A later launch onto another branch rebinds the todo, with a new `start`, only when its branch no longer exists or is merged with a tested commit of its own work; otherwise the launch's result names the branch kept. A launch onto the same branch keeps the binding.
 - A bound todo completes only on a passing evidence entry whose `sha` names the branch's current head, recorded earlier or in the completing call.
   Otherwise the completion is refused, naming the todo, the branch, its head sha and the evidence shas seen, and telling the agent to run the anchor on the head and record it.
-  A launched branch merged into its base completes without it once its head has moved past `start`; so does a deleted branch when the base holds a tested commit of its own work (after `start`). A binding made by hand gets neither exemption.
-  A branch deleted after a squash or rebase merge is refused with the `git branch` command that restores it at its last tested commit.
-  A repository that cannot be read, a git command that times out or is killed, and a missing branch are refused with the reason. There is no force flag, and deleting the todo stays allowed.
-- While a bound todo is open, a `todo` call cannot remove its binding or change its `ref`, `base` or `start`; `repo` may follow a moved clone. A `base` naming the branch itself or its remote-tracking ref is refused.
+  A launched branch that is merged into its base, or deleted after a merge, completes without evidence on its head only when the base holds a tested commit of its own work: one that descends from `start`, which must resolve in the bound repository. A binding made by hand gets no exemption.
+  A branch deleted after a squash or rebase merge is refused with the `git branch` command that restores it at its last head.
+  A repository that cannot be read, a git command that times out, is killed or does not know a commit, and a missing branch are refused with the reason. There is no force flag, and deleting the todo stays allowed.
+- While a bound todo is open, a `todo` call cannot remove its binding or change its `ref`, `base` or `start`; `repo` may move to another clone only when the bound repository cannot be read. A `base` naming the branch itself or its remote-tracking ref is refused.
   See [CONTRACT.md](CONTRACT.md#branch-binding-metadataboundbranch).
 - Behaviour change: a todo launched into a worktree (as `subagent` with `item` and a worktree `cwd`) can no longer be completed on evidence from an older commit or with no evidence. Todos without a binding are unaffected.
 

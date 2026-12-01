@@ -58,10 +58,10 @@ A bound todo completes only when it carries a passing evidence entry whose `sha`
 ```
 
 Otherwise the ledger refuses the completion and names the head to run the anchor on.
-A launched branch that has moved past its start and is merged into its base (`origin/HEAD`, else `main` or `master`) completes without it.
-A branch deleted after a squash or rebase merge is refused with the `git branch` command that restores it at its last tested commit.
+A launched branch merged into its base (`origin/HEAD`, else `main` or `master`) completes without evidence on its head only when the base also holds a tested commit of the branch's own work, made after the launch.
+A branch deleted after a squash or rebase merge is refused with the `git branch` command that restores it at its last head.
 A repository or branch that cannot be read, or a git command that times out, is refused with the reason.
-While the todo is open its binding stays: only a later launch onto another branch rebinds it, and `repo` may follow a moved clone.
+While the todo is open its binding stays. A later launch onto another branch, such as a reviewer's worktree, rebinds it only once the bound branch is deleted or merged; `repo` may move to another clone only when the bound one cannot be read.
 There is no force flag; deleting the todo stays allowed.
 To bind a todo by hand, set `metadata.boundBranch` to `{ "repo": "<path in the repository>", "ref": "<branch>" }`; such a binding completes only on evidence for the head.
 Todos without a binding complete as before.
