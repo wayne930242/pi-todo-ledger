@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { anchorParts, exitMasked } from "../src/ledger/witness.ts";
+import { anchorParts, parseRun, runsPart } from "../src/ledger/witness.ts";
 import { load, snapshots, text, type Harness } from "./harness.ts";
 
 const git = (cwd: string, ...args: string[]) =>
@@ -122,13 +122,13 @@ test("a run in another session does not count, even on a branch copied from it",
 	assert.equal(copied.isError, true, `a copied record names the session that ran it: ${text(copied)}`);
 });
 
-test("a command that does not contain the anchor does not count", async (t) => {
+test("a command that does not run the anchor does not count", async (t) => {
 	const r0 = repo(t);
 	const h = await bound(r0.wt, "npm test -- parser");
 	await bash(h, "npm run lint");
 	const other = await complete(h, "npm run lint", r0.head);
 	assert.equal(other.isError, true, text(other));
-	assert.match(text(other), /does not contain/);
+	assert.match(text(other), /does not run the anchor's command/);
 	assert.ok(text(other).includes("npm test -- parser"), text(other));
 	const named = await complete(h, "npm test -- parser", r0.head);
 	assert.equal(named.isError, true, "evidence naming a command that never ran");
@@ -137,28 +137,50 @@ test("a command that does not contain the anchor does not count", async (t) => {
 	assert.equal(ran.isError, undefined, text(ran));
 });
 
-test("a run whose exit status another command decides does not count", async (t) => {
+test("only a lone run of the anchor's command counts: no chain, pipe, wrapper or help flag (R2-F003)", async (t) => {
 	const r0 = repo(t);
 	const h = await bound(r0.wt);
-	for (const command of ["npm test 2>&1 | tail -5", "npm test || true", "npm test; echo done", "npm test &", "! npm test"]) {
+	for (const command of ["npm test 2>&1 | tail -5", "set -o pipefail; npm test | tail -5", "npm test || true", "echo npm test", "npm test --help"]) {
 		await bash(h, command);
 		const r = await complete(h, command, r0.head);
 		assert.equal(r.isError, true, command);
-		assert.match(text(r), /exit status/, command);
 	}
-	await bash(h, "set -o pipefail; npm test 2>&1 | tail -5");
-	const ok = await complete(h, "set -o pipefail; npm test 2>&1 | tail -5", r0.head);
-	assert.equal(ok.isError, undefined, text(ok));
+	await bash(h, "npm test > /tmp/log 2>&1");
+	const ok = await complete(h, "npm test", r0.head);
+	assert.equal(ok.isError, undefined, `evidence may name the command without its redirections: ${text(ok)}`);
 });
 
-test("exitMasked reads quotes, redirections and set flags", () => {
-	assert.equal(exitMasked("npm test 2>&1 >log && git status", "npm test"), undefined);
-	assert.equal(exitMasked("npm test && git commit -m 'a; b | c'", "npm test"), undefined);
-	assert.equal(exitMasked("set -e\nnpm test\necho ok", "npm test"), undefined);
-	assert.equal(exitMasked("cd x && npm test", "npm test"), undefined);
-	assert.notEqual(exitMasked("echo 'npm test'", "npm test"), undefined, "a quoted mention is no run");
-	assert.notEqual(exitMasked("npm test\necho ok", "npm test"), undefined);
-	assert.notEqual(exitMasked("if npm test; then echo; fi", "npm test"), undefined);
+test("runsPart takes one leading cd and trailing redirections, then the part and extra arguments only", () => {
+	const yes = ["npm test", "npm  test\n", "cd /x && npm test", "cd '/a b' && npm test 2>/dev/null", "npm test 2>&1", "npm test > log 2>&1", "npm test >>log", "npm test -- parser", "npm test -- -t 'nested input'"];
+	const no = [
+		"echo npm test", "true # npm test", "npm() { :; }; npm test", "alias npm=true; npm test", "trap 'exit 0' EXIT; npm test",
+		"pnpm test", "npm test-not-really", "npm test --help", "npm test -h", "npm test --version",
+		"npm test | tail -5", "set -o pipefail; npm test | tail", "npm test || true", "npm test; echo", "npm test && npm run check",
+		"npm test &", "! npm test", "npm test $(true)", "npm test `true`", 'npm test "$X"', "(npm test)", "{ npm test; }",
+		"cd a && cd b && npm test", "npm test\ntrue", "bash -c 'npm test'", "time npm test", "npm test |& cat", "X=1 npm test",
+	];
+	for (const command of yes) assert.equal(runsPart(command.replace(/\\n/g, "\n"), "npm test"), true, command);
+	for (const command of no) assert.equal(runsPart(command.replace(/\\n/g, "\n"), "npm test"), false, command);
+	assert.equal(runsPart("cd /x && npm test -- parser", "cd /y && npm test"), true, "a part's own leading cd is not part of the command");
+	assert.equal(parseRun("cd /x && npm test 2>&1")?.core, "npm test");
+});
+
+test("an anchor with two commands needs a witnessed run of each on the same head", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt, "`npm test` and `npm run check` pass");
+	await bash(h, "npm test && npm run check");
+	const chained = await complete(h, "npm test && npm run check", r0.head);
+	assert.equal(chained.isError, true, text(chained));
+	await bash(h, "npm test");
+	const one = await complete(h, "npm test", r0.head);
+	assert.equal(one.isError, true, text(one));
+	assert.match(text(one), /npm run check/);
+	await bash(h, "npm run check");
+	const both = await h.call({
+		action: "update", id: 1, status: "completed",
+		evidence: [{ command: "npm test", sha: r0.head, result: "pass" }, { command: "npm run check", sha: r0.head, result: "pass" }],
+	});
+	assert.equal(both.isError, undefined, text(both));
 });
 
 test("anchorParts takes code spans or a leading command; prose has none", () => {

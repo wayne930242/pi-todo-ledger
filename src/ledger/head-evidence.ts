@@ -11,7 +11,7 @@ import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { Task } from "../tool/types.ts";
 import type { NamespaceValidator } from "./contract.ts";
 import { baseOf, commitOf, contains, GitReadError, isBranchItself, unreadableRepo } from "./git-branch.ts";
-import { anchorParts, type Witness, witnessedCommit } from "./witness.ts";
+import { anchorParts, coverage, type Witness } from "./witness.ts";
 
 export const BOUND_BRANCH = "boundBranch";
 
@@ -75,18 +75,6 @@ function passingShas(task: Task): string[] {
 	return [...new Set(shas.filter((sha) => SHA.test(sha)))];
 }
 
-/**
- * The passing evidence of `task` on a commit, each with the full commit a run of this session witnessed for it (witness.ts), or why
- * none did. Only witnessed commits count as tested.
- */
-function tested(task: Task, runs: readonly Witness[]) {
-	const checks = (task.evidence ?? [])
-		.filter((e) => e.result === "pass" && typeof e.sha === "string" && SHA.test(e.sha.trim().toLowerCase()))
-		.map((evidence) => ({ evidence, sha: evidence.sha!.trim().toLowerCase(), check: witnessedCommit(evidence, task.anchor, runs) }));
-	const shas = [...new Set(checks.flatMap((c) => ("sha" in c.check ? [c.check.sha] : [])))];
-	return { checks, shas };
-}
-
 /** `text` as one POSIX shell word. */
 const shellQuote = (text: string) => `'${text.replace(/'/g, "'\\''")}'`;
 
@@ -122,7 +110,7 @@ export async function launchMayRebind(task: Task, runs: readonly Witness[]): Pro
 	const head = await commitOf(binding.repo, `refs/heads/${binding.ref}`);
 	if (!head) return true;
 	const base = await baseOf(binding.repo, binding.base);
-	return !!(base && (await contains(binding.repo, head, base.sha)) && (await ownWorkInBase(binding, tested(task, runs).shas, base.sha, head)));
+	return !!(base && (await contains(binding.repo, head, base.sha)) && (await ownWorkInBase(binding, coverage(task.evidence ?? [], task.anchor, runs).tested, base.sha, head)));
 }
 
 /** Why bound `task` may not complete, or `undefined` when it may; a git read that gave no answer refuses. */
@@ -146,7 +134,8 @@ async function judgeRead(task: Task, binding: BoundBranch, runs: readonly Witnes
 		return `${who} cannot complete: base ${binding.base} is the branch itself, so it cannot show ${binding.ref} merged. Delete the todo if its binding is wrong.`;
 	}
 	const claimed = passingShas(task);
-	const { checks, shas } = tested(task, runs);
+	const cov = coverage(task.evidence ?? [], task.anchor, runs);
+	const shas = cov.tested;
 	const head = await commitOf(binding.repo, `refs/heads/${binding.ref}`);
 	const base = await baseOf(binding.repo, binding.base);
 	const baseWords = binding.base === undefined ? "no base branch (origin/HEAD, main or master)" : `no base ${binding.base}`;
@@ -155,9 +144,12 @@ async function judgeRead(task: Task, binding: BoundBranch, runs: readonly Witnes
 		// Merged: the base holds the head and a tested commit of the branch's own work. A hand-made binding has no start.
 		const inBase = !!(binding.start && base && (await contains(binding.repo, head, base.sha)));
 		if (inBase && (await ownWorkInBase(binding, shas, base!.sha, head))) return undefined;
-		const onHead = checks.find((c) => head.startsWith(c.sha) && "why" in c.check);
-		const seen = onHead
-			? `Its passing evidence on that commit is no run this session witnessed: ${(onHead.check as { why: string }).why}.`
+		const onHead = cov.misses.find((m) => head.startsWith(m.sha));
+		const left = cov.missing(head);
+		const seen = cov.parts && left.length < cov.parts.length
+			? `Its witnessed runs on that commit still lack the anchor's command ${left.map((p) => `"${p}"`).join(" and ")}; each command of the anchor needs its own run.`
+			: onHead
+			? `Its passing evidence on that commit is no run this session witnessed: ${onHead.why}.`
 			: claimed.length ? `Its passing evidence names other commits: ${listed(claimed)}.` : "It has no passing evidence on that commit.";
 		const merged = !binding.start || !base ? "" : inBase ? ` ${base.name} holds the head, but no tested commit of the branch's own work that this session witnessed.` : ` The branch is not merged into ${base.name}.`;
 		const anchor = task.anchor ? `the anchor (${task.anchor})` : "the anchor";
@@ -170,7 +162,7 @@ async function judgeRead(task: Task, binding: BoundBranch, runs: readonly Witnes
 	else if (!(await commitOf(binding.repo, binding.start))) why = `its start ${binding.start} is not in ${binding.repo}, so no commit there can show the branch's own work`;
 	else if (!base) why = `the repository has ${baseWords} to show it merged`;
 	else if (shas.length) why = `none of the commits its witnessed runs tested (${listed(shas)}) is a commit of its own work in ${base.name}`;
-	else if (claimed.length) why = `none of its passing evidence (${listed(claimed)}) is a run this session witnessed: ${(checks.find((c) => "why" in c.check)!.check as { why: string }).why}`;
+	else if (claimed.length) why = `none of its passing evidence (${listed(claimed)}) is a run this session witnessed: ${cov.misses[0]?.why ?? "no witnessed run covers every command of the anchor"}`;
 	else why = `it has no passing evidence to show its work is in ${base.name}`;
 	// A squash or rebase merge leaves the branch's own commits out of the base: restoring the branch at its last head lets the head
 	// rule judge it.
