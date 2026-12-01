@@ -260,3 +260,27 @@ test("a launched branch merged into its base needs a witnessed run of a commit o
 	const ok = await complete(h, "npm test", work);
 	assert.equal(ok.isError, undefined, text(ok));
 });
+
+test("the completing update cannot swap the anchor of an open bound todo (R2-F002)", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt);
+	await bash(h, "git status");
+	const swap = await h.call({ action: "update", id: 1, status: "completed", anchor: "reviewed", evidence: [{ command: "git status", sha: r0.head, result: "pass" }] });
+	assert.equal(swap.isError, true, text(swap));
+	assert.match(text(swap), /anchor/);
+	assert.equal(last(h).status, "in_progress");
+	const other = await h.call({ action: "update", id: 1, anchor: "git status" });
+	assert.equal(other.isError, true, "another command is refused");
+	assert.doesNotMatch(text(other), /backticks/);
+	const ticks = await h.call({ action: "update", id: 1, anchor: "`npm test` passes on the head" });
+	assert.equal(ticks.isError, undefined, `the same command in a code span stays allowed: ${text(ticks)}`);
+	const missing = await complete(h, "git status", r0.head);
+	assert.doesNotMatch(text(missing), /backticks/, "the refusal does not invite an anchor edit");
+});
+
+test("an anchor without a command may gain one while the bound todo is open", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt, "Parser handles nested input");
+	const r = await h.call({ action: "update", id: 1, anchor: "`npm test`" });
+	assert.equal(r.isError, undefined, text(r));
+});

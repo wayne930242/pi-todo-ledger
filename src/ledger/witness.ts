@@ -183,10 +183,7 @@ export function witnessedCommit(evidence: Evidence, anchor: string | undefined, 
 	const command = normalize(evidence.command);
 	const parts = anchorParts(anchor);
 	const missing = (parts ?? []).filter((p) => !command.includes(p));
-	if (missing.length) {
-		const hint = anchor?.includes("`") ? "" : " (an anchor that starts with a command is read whole; if it goes on in prose, put its command in backticks)";
-		return { why: `its command "${command}" does not contain the anchor's command ${missing.map((p) => `"${p}"`).join(" and ")}${hint}` };
-	}
+	if (missing.length) return { why: `its command "${command}" does not contain the anchor's command ${missing.map((p) => `"${p}"`).join(" and ")}` };
 	const ran = runs.filter((r) => normalize(r.command) === command);
 	if (!ran.length) return { why: `this session saw no bash run of "${command}" exit 0` };
 	const onSha = ran.flatMap((run) => run.heads.filter((h) => h.sha.startsWith(sha)).map((head) => ({ run, head })));

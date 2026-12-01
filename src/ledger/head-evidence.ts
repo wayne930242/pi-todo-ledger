@@ -11,7 +11,7 @@ import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { Task } from "../tool/types.ts";
 import type { NamespaceValidator } from "./contract.ts";
 import { baseOf, commitOf, contains, GitReadError, isBranchItself, unreadableRepo } from "./git-branch.ts";
-import { type Witness, witnessedCommit } from "./witness.ts";
+import { anchorParts, type Witness, witnessedCommit } from "./witness.ts";
 
 export const BOUND_BRANCH = "boundBranch";
 
@@ -195,6 +195,20 @@ function bindingChange(prev: unknown, next: unknown): string | undefined {
 	return changed.length ? `its binding's ${changed.join(", ")} cannot change` : undefined;
 }
 
+/**
+ * Why an open bound todo's anchor may not change from `prev` to `next`: its command parts are what a witnessed run must have run, so they
+ * stay as they were. An edit that keeps them (a code span added around the same command) passes, and so does an anchor without a
+ * command gaining one.
+ */
+function anchorChange(prev: string | undefined, next: string | undefined): string | undefined {
+	if (prev === next) return undefined;
+	const was = anchorParts(prev);
+	if (!was) return undefined;
+	const now = anchorParts(next) ?? [];
+	const same = was.length === now.length && was.every((part) => now.includes(part));
+	return same ? undefined : `its anchor's command ${was.map((p) => `"${p}"`).join(" and ")} cannot change`;
+}
+
 /** Why an open todo's binding may not move from `prev`'s repo to `next`'s: only away from a repository that cannot be read. */
 async function repoChange(prev: unknown, next: unknown): Promise<string | undefined> {
 	if (!isRecord(prev) || !isRecord(next) || prev.repo === next.repo || typeof prev.repo !== "string") return undefined;
@@ -232,9 +246,12 @@ export async function headEvidenceRefusal(
 		const was = prev.metadata?.[BOUND_BRANCH], now = next.metadata?.[BOUND_BRANCH];
 		const why = bindingChange(was, now) ?? (await repoChange(was, now));
 		if (why) return `#${next.id} is still open: ${why}. A binding (metadata.boundBranch) stays as it was made until the todo completes; delete the todo if it is wrong.`;
+		const anchor = boundBranchOf(prev) ? anchorChange(prev.anchor, next.anchor) : undefined;
+		if (anchor) return `#${next.id} is still open and bound to a branch: ${anchor}. A witnessed run must run the anchor's command as it stood; delete the todo if it is wrong.`;
 	}
 	if (op.fromStatus === "completed" || op.toStatus !== "completed") return undefined;
 	const binding = boundBranchOf(next);
-	const reason = binding ? await judge(next, binding, runs()) : undefined;
+	// Judged against the anchor as it stood before this call: a completing update cannot bring its own anchor.
+	const reason = binding ? await judge({ ...next, anchor: prev.anchor }, binding, runs()) : undefined;
 	return reason && sanitizeTerminalText(reason);
 }
