@@ -69,11 +69,23 @@ export function witnessesOn(ctx: { sessionManager: { getSessionId(): string; get
 export const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
 
 /**
- * The command parts of an anchor, whitespace normalized: its code spans (`` `npm test` ``). `undefined` when it has none, as for prose
- * and for no anchor: a todo bound to a branch then cannot complete (head-evidence.ts).
+ * Whether code span `span` names a command: it is a plain run (parseRun; a leading `cd <dir> &&` is set aside), and its first word after any `NAME=value` assignments is a
+ * lower-case name (letters, digits, `_`, `+`, `-`; no `.` or `/`) or a path that starts with `./`, `../`, `/` or `~/`. A span such as
+ * `feat/x`, `package.json` or `metadata.boundBranch` names no command.
+ */
+function namesCommand(span: string): boolean {
+	const run = parseRun(span);
+	if (!run) return false;
+	const first = run.words.find((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) ?? "";
+	return /^[a-z0-9_][a-z0-9_+-]*$/.test(first) || /^(\.{1,2}|~)?\/\S/.test(first);
+}
+
+/**
+ * The command parts of an anchor, whitespace normalized: its code spans that name a command (`` `npm test` ``, namesCommand).
+ * `undefined` when it has none, as for prose and for no anchor: a todo bound to a branch then cannot complete (head-evidence.ts).
  */
 export function anchorParts(anchor: string | undefined): string[] | undefined {
-	const spans = [...(anchor ?? "").matchAll(/`([^`]+)`/g)].map((m) => normalize(m[1])).filter(Boolean);
+	const spans = [...(anchor ?? "").matchAll(/`([^`]+)`/g)].map((m) => normalize(m[1])).filter(namesCommand);
 	return spans.length ? [...new Set(spans)] : undefined;
 }
 

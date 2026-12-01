@@ -442,3 +442,17 @@ test("an unreadable bound repository adds no line to bash results, and a git rea
 	assert.match(first, /could not read/);
 	assert.doesNotMatch(second, /could not read/);
 });
+
+test("a code span that is no command is no part, so it never blocks completion (R3-F004)", async (t) => {
+	assert.deepEqual(anchorParts("the panel shows `feat/x` after `npm test`"), ["npm test"]);
+	assert.deepEqual(anchorParts("`package.json` and `README.md` list `npm run check`"), ["npm run check"]);
+	assert.deepEqual(anchorParts("`metadata.boundBranch` is set"), undefined);
+	assert.deepEqual(anchorParts("`./scripts/check.sh`, `/usr/bin/make check`, `~/bin/verify --all`"), ["./scripts/check.sh", "/usr/bin/make check", "~/bin/verify --all"]);
+	assert.deepEqual(anchorParts("`CI=1 npm test`"), ["CI=1 npm test"]);
+	assert.deepEqual(anchorParts("`npm test | tail`"), undefined, "a span that is no plain run is no part");
+	const r0 = repo(t);
+	const h = await bound(r0.wt, "the panel shows `feat/x` after `npm test`");
+	await bash(h, "npm test");
+	const r = await complete(h, "npm test", r0.head);
+	assert.equal(r.isError, undefined, text(r));
+});
