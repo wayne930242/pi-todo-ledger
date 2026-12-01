@@ -13,23 +13,43 @@ const git = (cwd: string, ...args: string[]) =>
 		env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" },
 	}).trim();
 
-/** A repository on `main` with a linked worktree on `feat/x` two commits ahead: `older`, then `head`. */
-function repo(t: TestContext) {
+/** A repository on `main` with a linked worktree on `feat/x` `commits` commits ahead (by default two: `older`, then `head`). */
+function repo(t: TestContext, commits = 2) {
 	const dir = realpathSync(mkdtempSync(join(tmpdir(), "ledger-head-")));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	const main = join(dir, "main");
 	const wt = join(dir, "wt");
 	execFileSync("git", ["init", "-q", "-b", "main", main]);
 	git(main, "commit", "-q", "--allow-empty", "-m", "base");
+	const base = git(main, "rev-parse", "HEAD");
 	git(main, "worktree", "add", "-q", "-b", "feat/x", wt);
-	git(wt, "commit", "-q", "--allow-empty", "-m", "older");
-	const older = git(wt, "rev-parse", "HEAD");
-	git(wt, "commit", "-q", "--allow-empty", "-m", "head");
-	const head = git(wt, "rev-parse", "HEAD");
-	return { dir, main, wt, older, head, gitDir: join(main, ".git") };
+	const commit = (message: string) => {
+		git(wt, "commit", "-q", "--allow-empty", "-m", message);
+		return git(wt, "rev-parse", "HEAD");
+	};
+	const shas = Array.from({ length: commits }, (_, i) => commit(`work ${i}`));
+	return { dir, main, wt, base, commit, older: shas.at(-2) ?? base, head: shas.at(-1) ?? base, gitDir: join(main, ".git") };
 }
 
 const last = (h: Harness) => snapshots(h.branch).at(-1)!.tasks[0];
+const boundOf = (h: Harness) => (last(h).metadata as { boundBranch: Record<string, unknown> }).boundBranch;
+
+const launch = async (h: Harness, item: string, input: Record<string, unknown>) => {
+	await h.fire("tool_call", { toolName: "subagent", toolCallId: "launch", input: { item, ...input } });
+	await h.fire("tool_result", {
+		toolName: "subagent", toolCallId: "launch", input: { item, ...input },
+		details: { id: "run-1", name: "worker", status: "started", item }, content: [{ type: "text", text: "started" }], isError: false,
+	});
+};
+
+/** A todo created in the main checkout and launched into the worktree, which binds it. */
+async function launched(r0: ReturnType<typeof repo>) {
+	const h = load({ cwd: r0.main });
+	await h.call({ action: "create", subject: "Port the parser", anchor: "npm test" });
+	await launch(h, last(h).uid as string, { cwd: r0.wt });
+	return h;
+}
+
 
 /** One in-progress todo bound to `feat/x` of the repository at `repoPath`. */
 async function bound(repoPath: string, extra: Record<string, unknown> = {}) {
@@ -121,20 +141,45 @@ test("a missing branch refuses with its reason when no tested commit is in the b
 	assert.match(text(r), /main/);
 });
 
-test("a merged branch completes: its head is in the base, or, once deleted, a tested commit is", async (t) => {
+test("a hand-made binding has no merged exemption: a merged head still needs its evidence", async (t) => {
 	const r0 = repo(t);
 	git(r0.main, "merge", "-q", "--ff-only", "feat/x");
-	// Merged but still present: no evidence needed, the base holds its head. The base defaults to `main`.
-	const present = await bound(r0.wt);
-	const r = await present.call({ action: "update", id: 1, status: "completed" });
-	assert.equal(r.isError, undefined, text(r));
+	const h = await bound(r0.wt);
+	const none = await h.call({ action: "update", id: 1, status: "completed" });
+	assert.equal(none.isError, true, text(none));
+	const ok = await h.call({ action: "update", id: 1, status: "completed", evidence: [{ command: "npm test", sha: r0.head, result: "pass" }] });
+	assert.equal(ok.isError, undefined, text(ok));
+});
 
+test("a launch records the head it started on; a branch with no commits since needs evidence even though the base holds it", async (t) => {
+	const r0 = repo(t, 0);
+	const h = await launched(r0);
+	assert.equal(boundOf(h).start, r0.base);
+	const r = await h.call({ action: "update", id: 1, status: "completed" });
+	assert.equal(r.isError, true, text(r));
+	assert.ok(text(r).includes(r0.base), text(r));
+});
+
+test("a launched branch merged into its base completes: its head moved past the start and the base holds it", async (t) => {
+	const r0 = repo(t, 0);
+	const h = await launched(r0);
+	r0.commit("work");
+	git(r0.main, "merge", "-q", "--ff-only", "feat/x");
+	const r = await h.call({ action: "update", id: 1, status: "completed" });
+	assert.equal(r.isError, undefined, text(r));
+});
+
+test("a launched branch deleted after its merge completes when a tested commit of its own work is in the base", async (t) => {
+	const r0 = repo(t, 0);
+	const h = await launched(r0);
+	const older = r0.commit("older");
+	r0.commit("head");
+	git(r0.main, "merge", "-q", "--ff-only", "feat/x");
 	git(r0.main, "worktree", "remove", "--force", r0.wt);
 	git(r0.main, "branch", "-d", "feat/x");
-	const gone = await bound(r0.gitDir);
-	const none = await gone.call({ action: "update", id: 1, status: "completed" });
+	const none = await h.call({ action: "update", id: 1, status: "completed" });
 	assert.equal(none.isError, true, "a deleted branch with no tested commit cannot show it merged");
-	const ok = await gone.call({ action: "update", id: 1, status: "completed", evidence: [{ command: "npm test", sha: r0.older, result: "pass" }] });
+	const ok = await h.call({ action: "update", id: 1, status: "completed", evidence: [{ command: "npm test", sha: older, result: "pass" }] });
 	assert.equal(ok.isError, undefined, text(ok));
 });
 
@@ -163,20 +208,12 @@ test("metadata.boundBranch must name a repository and a branch", async () => {
 	}
 });
 
-const launch = async (h: Harness, item: string, input: Record<string, unknown>) => {
-	await h.fire("tool_call", { toolName: "subagent", toolCallId: "launch", input: { item, ...input } });
-	await h.fire("tool_result", {
-		toolName: "subagent", toolCallId: "launch", input: { item, ...input },
-		details: { id: "run-1", name: "worker", status: "started", item }, content: [{ type: "text", text: "started" }], isError: false,
-	});
-};
-
 test("a launch into a linked worktree binds the todo to that worktree's branch", async (t) => {
 	const r0 = repo(t);
 	const h = load({ cwd: r0.main });
 	await h.call({ action: "create", subject: "Port" });
 	await launch(h, last(h).uid as string, { cwd: r0.wt });
-	assert.deepEqual((last(h).metadata as Record<string, unknown>).boundBranch, { repo: r0.gitDir, ref: "feat/x", worktree: r0.wt });
+	assert.deepEqual(boundOf(h), { repo: r0.gitDir, ref: "feat/x", worktree: r0.wt, start: r0.head });
 	const r = await h.call({ action: "update", id: 1, status: "completed" });
 	assert.equal(r.isError, true, "the launch binding is enforced");
 });

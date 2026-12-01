@@ -23,9 +23,11 @@ export interface BoundBranch {
 	base?: string;
 	/** The worktree the launch ran in, for readers; the check does not need it. */
 	worktree?: string;
+	/** The branch's head when a launch bound it: commits after it are the branch's own work. A binding made by hand has none. */
+	start?: string;
 }
 
-const FIELDS = ["repo", "ref", "base", "worktree"];
+const FIELDS = ["repo", "ref", "base", "worktree", "start"];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -39,13 +41,14 @@ const absolute = (value: unknown): value is string => typeof value === "string" 
 
 /** Why `value` is no `metadata.boundBranch`, or `undefined` when it is one. */
 export function boundBranchError(value: unknown): string | undefined {
-	if (!isRecord(value)) return "must be an object { repo, ref, base?, worktree? }";
+	if (!isRecord(value)) return "must be an object { repo, ref, base?, worktree?, start? }";
 	const extra = Object.keys(value).filter((k) => !FIELDS.includes(k));
 	if (extra.length) return `unknown field ${extra.map((k) => `"${k}"`).join(", ")} (known: ${FIELDS.join(", ")})`;
 	if (!absolute(value.repo)) return "repo must be an absolute path in the repository";
 	if (!revName(value.ref)) return "ref must be a branch name";
 	if (value.base !== undefined && !revName(value.base)) return "base must be a branch name when present";
 	if (value.worktree !== undefined && !absolute(value.worktree)) return "worktree must be an absolute path when present";
+	if (value.start !== undefined && !(typeof value.start === "string" && /^[0-9a-f]{40,64}$/.test(value.start))) return "start must be a full commit sha when present";
 	return undefined;
 }
 
@@ -82,9 +85,10 @@ async function judge(task: Task, binding: BoundBranch): Promise<string | undefin
 	const baseWords = binding.base === undefined ? "no base branch (origin/HEAD, main or master)" : `no base ${binding.base}`;
 	if (head) {
 		if (shas.some((sha) => head.startsWith(sha))) return undefined;
-		if (base && (await contains(binding.repo, head, base.sha))) return undefined;
+		// Merged: the branch moved past where its launch started, and the base holds its head. A hand-made binding has no start.
+		if (binding.start && head !== binding.start && base && (await contains(binding.repo, head, base.sha))) return undefined;
 		const seen = shas.length ? `Its passing evidence names other commits: ${listed(shas)}.` : "It has no passing evidence on that commit.";
-		const merged = base ? ` The branch is not merged into ${base.name}.` : "";
+		const merged = !binding.start || head === binding.start ? "" : base ? ` The branch is not merged into ${base.name}.` : "";
 		const anchor = task.anchor ? `the anchor (${task.anchor})` : "the anchor";
 		return `${who} is bound to ${branch}, whose head is ${head}. ${seen}${merged} Run ${anchor} on ${head} and record it as evidence { sha: "${head}", result: "pass" }, in the update that completes the todo or before it.`;
 	}

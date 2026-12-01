@@ -36,9 +36,9 @@ const real = (path: string) => {
 /**
  * The branch a child launched into `dir` works on: `{ repo, ref, worktree }` when `dir` is in a linked worktree (not a main checkout)
  * on a named branch, and not the launching session's own checkout (`parentCwd`). `repo` is the repository's shared git directory, so
- * the branch stays readable after the worktree is removed.
+ * the branch stays readable after the worktree is removed; `start` is the branch's head at launch.
  */
-export async function launchBranch(dir: string, parentCwd: string): Promise<{ repo: string; ref: string; worktree: string } | undefined> {
+export async function launchBranch(dir: string, parentCwd: string): Promise<{ repo: string; ref: string; worktree: string; start: string } | undefined> {
 	if (!existsSync(dir)) return undefined;
 	const paths = await git(dir, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"]);
 	if (!paths.ok) return undefined;
@@ -48,7 +48,9 @@ export async function launchBranch(dir: string, parentCwd: string): Promise<{ re
 	if (parent?.ok && real(parent.stdout) === real(worktree)) return undefined;
 	const ref = await git(dir, ["symbolic-ref", "--short", "-q", "HEAD"]);
 	if (!ref.ok || !ref.stdout) return undefined;
-	return { repo: commonDir, ref: ref.stdout, worktree };
+	const start = await commitOf(dir, "HEAD");
+	if (!start) return undefined;
+	return { repo: commonDir, ref: ref.stdout, worktree, start };
 }
 
 /** Why `repo` cannot be read as a git repository, or `undefined` when it can. */
