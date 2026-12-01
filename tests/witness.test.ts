@@ -57,7 +57,7 @@ async function bash(h: Harness, command: string, exit = 0, during?: () => void) 
 }
 
 /** One in-progress todo with `anchor`, bound by hand to `feat/x` of `repoPath`, in a session whose cwd is `repoPath`. */
-async function bound(repoPath: string, anchor = "npm test", options: Parameters<typeof load>[0] = {}) {
+async function bound(repoPath: string, anchor = "`npm test`", options: Parameters<typeof load>[0] = {}) {
 	const h = load({ cwd: repoPath, ...options });
 	await h.call({ action: "create", subject: "Port the parser", anchor });
 	const r = await h.call({ action: "update", id: 1, status: "in_progress", metadata: { boundBranch: { repo: repoPath, ref: "feat/x" } } });
@@ -130,7 +130,7 @@ test("a run in another session does not count, even on a branch copied from it",
 
 test("a command that does not run the anchor does not count", async (t) => {
 	const r0 = repo(t);
-	const h = await bound(r0.wt, "npm test -- parser");
+	const h = await bound(r0.wt, "`npm test -- parser`");
 	await bash(h, "npm run lint");
 	const other = await complete(h, "npm run lint", r0.head);
 	assert.equal(other.isError, true, text(other));
@@ -189,42 +189,29 @@ test("an anchor with two commands needs a witnessed run of each on the same head
 	assert.equal(both.isError, undefined, text(both));
 });
 
-test("anchorParts takes code spans, or a whole anchor that is a plain command, and reads no PATH (R2-F005)", () => {
-	const path = process.env.PATH;
-	process.env.PATH = "";
-	try {
-		assert.deepEqual(anchorParts("npm test -- parser"), ["npm test -- parser"]);
-		assert.deepEqual(anchorParts("bun test"), ["bun test"], "no executable lookup");
-		assert.deepEqual(anchorParts("cd x && npm test 2>&1"), ["cd x && npm test 2>&1"]);
-		assert.deepEqual(anchorParts("npm test && npm run check"), ["npm test", "npm run check"]);
-		assert.deepEqual(anchorParts("`npm test` and `npm run check` pass"), ["npm test", "npm run check"]);
-		assert.deepEqual(anchorParts("FOO=1 ./scripts/check.sh"), ["FOO=1 ./scripts/check.sh"]);
-		assert.deepEqual(anchorParts("the panel shows `feat/x`"), ["feat/x"], "every code span is a command");
-		for (const prose of ["make sure tests pass", "test that it works", "git diff is clean", "go test ./... passes", "npm test -- parser passes", "Run npm test", "README describes the rule", "Parser handles nested input", "npm test; then review"]) {
-			assert.equal(anchorParts(prose), undefined, prose);
-		}
-		assert.equal(anchorParts(undefined), undefined);
-	} finally {
-		process.env.PATH = path;
+test("anchorParts takes code spans only (R3-F001)", () => {
+	assert.deepEqual(anchorParts("`npm test` and `npm run check` pass"), ["npm test", "npm run check"]);
+	assert.deepEqual(anchorParts("`FOO=1 ./scripts/check.sh` green"), ["FOO=1 ./scripts/check.sh"]);
+	for (const prose of ["npm test", "npm test passes", "make sure tests pass", "go test ./... green", "Parser handles nested input"]) {
+		assert.equal(anchorParts(prose), undefined, prose);
 	}
+	assert.equal(anchorParts(undefined), undefined);
 });
 
-test("a prose anchor that starts with a command word completes on a plain witnessed run", async (t) => {
-	const r0 = repo(t);
-	const h = await bound(r0.wt, "make sure tests pass");
-	await bash(h, "npm test");
-	const r = await complete(h, "npm test", r0.head);
-	assert.equal(r.isError, undefined, text(r));
-});
+const MUST_NAME = "a branch-bound todo's anchor must name its check as a command in backticks (e.g. `npm test`); put a non-command check (visual check, the boss's acceptance) in a separate todo that is not bound";
 
-test("a prose anchor needs the evidence's command to be a witnessed run", async (t) => {
+test("a bound todo whose anchor names no command in backticks never completes, whatever ran (R3-F001)", async (t) => {
 	const r0 = repo(t);
-	const h = await bound(r0.wt, "Parser handles nested input");
-	const none = await complete(h, "node --test tests/parser.test.ts", r0.head);
-	assert.equal(none.isError, true, text(none));
-	await bash(h, "node --test tests/parser.test.ts");
-	const ok = await complete(h, "node --test tests/parser.test.ts", r0.head);
-	assert.equal(ok.isError, undefined, text(ok));
+	for (const anchor of ["make sure tests pass", "npm test passes", "npm test"]) {
+		const h = await bound(r0.wt, anchor);
+		await bash(h, "npm test");
+		await bash(h, "true");
+		for (const command of ["npm test", "true"]) {
+			const r = await complete(h, command, r0.head);
+			assert.equal(r.isError, true, `${anchor}: ${command}`);
+			assert.ok(text(r).includes(MUST_NAME), text(r));
+		}
+	}
 });
 
 test("metadata.witnessed cannot be written through todo", async (t) => {
@@ -288,7 +275,7 @@ test("a run whose head cannot be read is not witnessed, and its result says so",
 test("a launched branch merged into its base needs a witnessed run of a commit of its own work", async (t) => {
 	const r0 = repo(t);
 	const h = load({ cwd: r0.main });
-	await h.call({ action: "create", subject: "Port", anchor: "npm test" });
+	await h.call({ action: "create", subject: "Port", anchor: "`npm test`" });
 	const item = last(h).uid as string;
 	await h.fire("tool_call", { toolName: "subagent", toolCallId: "launch", input: { item, cwd: r0.wt } });
 	await h.fire("tool_result", {
@@ -325,11 +312,33 @@ test("the completing update cannot swap the anchor of an open bound todo (R2-F00
 	assert.doesNotMatch(text(missing), /backticks/, "the refusal does not invite an anchor edit");
 });
 
-test("an anchor without a command may gain one while the bound todo is open", async (t) => {
+test("a bound anchor without a command may gain one once, then its commands stay (R3-F001)", async (t) => {
 	const r0 = repo(t);
-	const h = await bound(r0.wt, "Parser handles nested input");
+	const h = await bound(r0.wt, "npm test");
 	const r = await h.call({ action: "update", id: 1, anchor: "`npm test`" });
 	assert.equal(r.isError, undefined, text(r));
+	const again = await h.call({ action: "update", id: 1, anchor: "`true`" });
+	assert.equal(again.isError, true, text(again));
+	const prose = await h.call({ action: "update", id: 1, anchor: "reviewed" });
+	assert.equal(prose.isError, true, text(prose));
+	await bash(h, "npm test");
+	const done = await complete(h, "npm test", r0.head);
+	assert.equal(done.isError, undefined, text(done));
+});
+
+test("a launch that binds a todo whose anchor names no command warns the launcher (R3-F001)", async (t) => {
+	const r0 = repo(t);
+	const h = load({ cwd: r0.main });
+	await h.call({ action: "create", subject: "Port", anchor: "tests pass" });
+	const item = last(h).uid as string;
+	await h.fire("tool_call", { toolName: "subagent", toolCallId: "launch", input: { item, cwd: r0.wt } });
+	const result = (await h.fire("tool_result", {
+		toolName: "subagent", toolCallId: "launch", input: { item, cwd: r0.wt },
+		details: { id: "run-1", name: "worker", status: "started", item }, content: [{ type: "text", text: "started" }], isError: false,
+	})) as { content: Array<{ text?: string }> };
+	const said = result.content.map((c) => c.text ?? "").join("\n");
+	assert.match(said, /anchor names no command in backticks/);
+	assert.ok(said.includes("feat/x"), said);
 });
 
 test("a run counts only for the branch checked out where it ran (R2-F001)", async (t) => {
@@ -339,8 +348,8 @@ test("a run counts only for the branch checked out where it ran (R2-F001)", asyn
 	git(wt2, "commit", "-q", "--allow-empty", "-m", "y1");
 	const headY = git(wt2, "rev-parse", "HEAD");
 	const h = load({ cwd: r0.main });
-	await h.call({ action: "create", subject: "X", anchor: "npm test" });
-	await h.call({ action: "create", subject: "Y", anchor: "npm test" });
+	await h.call({ action: "create", subject: "X", anchor: "`npm test`" });
+	await h.call({ action: "create", subject: "Y", anchor: "`npm test`" });
 	await h.call({ action: "update", id: 1, status: "in_progress", metadata: { boundBranch: { repo: r0.wt, ref: "feat/x" } } });
 	await h.call({ action: "update", id: 2, status: "in_progress", metadata: { boundBranch: { repo: wt2, ref: "feat/y" } } });
 	await bash(h, "npm test");

@@ -69,59 +69,12 @@ export function witnessesOn(ctx: { sessionManager: { getSessionId(): string; get
 export const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
 
 /**
- * Words that mark an anchor as prose when any of them follows its first word, compared in lower case. A command line rarely holds
- * them as bare words; a sentence about a check almost always does ("npm test passes", "git diff is clean", "make sure tests pass").
- */
-const PROSE_WORDS = new Set([
-	"a", "an", "the", "and", "or", "but", "if", "then", "than", "so", "is", "are", "was", "were", "be", "been", "being", "it", "its",
-	"this", "that", "these", "those", "there", "here", "now", "when", "after", "before", "while", "with", "without", "on", "in", "of",
-	"for", "to", "from", "at", "by", "as", "every", "each", "both", "no", "not", "still", "again", "also", "only", "should", "must",
-	"will", "can", "sure", "pass", "passes", "passed", "passing", "green", "red", "works", "working", "succeeds", "succeed", "fails",
-	"failing", "returns", "prints", "ok", "okay", "done",
-]);
-
-/**
- * Whether `text` (no code span) is a plain command as an anchor: it parses as one plain run (parseRun), the first word after any
- * `NAME=value` assignments is lower case (letters, digits, `._+-/~`), and no later word is a prose word or ends a clause (a letter
- * followed by `.`, `,`, `:`, `!` or `?`). Nothing is looked up on PATH.
- */
-function isCommand(text: string): boolean {
-	const run = parseRun(text);
-	if (!run) return false;
-	let i = 0;
-	while (i < run.words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(run.words[i])) i++;
-	if (!/^[a-z0-9_.~/-][a-z0-9_.+~/-]*$/.test(run.words[i] ?? "")) return false;
-	return !run.words.slice(i + 1).some((w) => PROSE_WORDS.has(w.toLowerCase()) || /[A-Za-z][.,:!?]$/.test(w));
-}
-
-/** `text` split at its top-level `&&`, one leading `cd <dir>` kept with the command after it; `undefined` when it does not lex. */
-function andSegments(text: string): string[] | undefined {
-	const tokens = lex(text);
-	if (!tokens) return undefined;
-	const segments: string[] = [];
-	let from = 0;
-	for (const token of [...tokens.filter((t) => t.op === "&&"), undefined]) {
-		const to = token ? token.start : text.length;
-		segments.push(text.slice(from, to).trim());
-		if (token) from = token.end;
-	}
-	if (segments.length > 1 && /^cd\s+\S+$/.test(segments[0])) segments.splice(0, 2, `${segments[0]} && ${segments[1]}`);
-	return segments;
-}
-
-/**
- * The command parts of an anchor, whitespace normalized: every code span (`` `npm test` ``), or, with no code span, the anchor itself
- * when it is a plain command (isCommand), or each of its commands when it joins plain commands with `&&`. `undefined` for prose and for
- * no anchor: then any plain witnessed run may stand as the evidence's command.
+ * The command parts of an anchor, whitespace normalized: its code spans (`` `npm test` ``). `undefined` when it has none, as for prose
+ * and for no anchor: a todo bound to a branch then cannot complete (head-evidence.ts).
  */
 export function anchorParts(anchor: string | undefined): string[] | undefined {
-	if (!anchor?.trim()) return undefined;
-	const spans = [...anchor.matchAll(/`([^`]+)`/g)].map((m) => normalize(m[1])).filter(Boolean);
-	if (spans.length) return [...new Set(spans)];
-	const whole = normalize(anchor);
-	if (isCommand(whole)) return [whole];
-	const segments = andSegments(whole);
-	return segments && segments.length > 1 && segments.every(isCommand) ? [...new Set(segments)] : undefined;
+	const spans = [...(anchor ?? "").matchAll(/`([^`]+)`/g)].map((m) => normalize(m[1])).filter(Boolean);
+	return spans.length ? [...new Set(spans)] : undefined;
 }
 
 /** One shell token: an operator, or a word as written (quotes kept). */
@@ -241,7 +194,7 @@ const names = (command: string, run: Witness) => normalize(run.command) === comm
 /**
  * What a todo's passing evidence tested, judged against this session's witnessed runs. An entry stands for a commit when a witnessed
  * run it names was made on a head that starts with its `sha`, and that run's command runs one of the anchor's command parts alone
- * (runsPart), or, for an anchor without one, is a plain run. A commit is tested when every command part has such a run on it.
+ * (runsPart). A commit is tested when every command part has such a run on it; an anchor without one tests nothing.
  */
 export function coverage(evidence: readonly Evidence[], anchor: string | undefined, runs: readonly Witness[]) {
 	const parts = anchorParts(anchor);
@@ -264,7 +217,7 @@ export function coverage(evidence: readonly Evidence[], anchor: string | undefin
 		}
 		let hit = false;
 		for (const { run, head } of onSha) {
-			const found = parts ? parts.flatMap((part, k) => (runsPart(run.command, part) ? [k] : [])) : plainRun(run.command) ? [0] : [];
+			const found = (parts ?? []).flatMap((part, k) => (runsPart(run.command, part) ? [k] : []));
 			if (!found.length) continue;
 			hit = true;
 			const set = covered.get(head.sha) ?? new Set<number>();
@@ -272,15 +225,14 @@ export function coverage(evidence: readonly Evidence[], anchor: string | undefin
 			covered.set(head.sha, set);
 		}
 		if (!hit) {
-			const want = parts ? `the anchor's command ${parts.map((p) => `"${p}"`).join(" or ")}` : "one command";
+			const want = parts ? `the anchor's command ${parts.map((p) => `"${p}"`).join(" or ")}` : "a command of the anchor, which names none";
 			misses.push({ sha, why: `"${command}" does not run ${want} alone: only one leading cd, extra arguments and trailing redirections may come with it` });
 		}
 	}
-	const need = parts?.length ?? 1;
 	return {
 		parts,
 		/** Full shas of the commits every command part was witnessed on. */
-		tested: [...covered].filter(([, set]) => set.size === need).map(([sha]) => sha),
+		tested: parts ? [...covered].filter(([, set]) => set.size === parts.length).map(([sha]) => sha) : [],
 		misses,
 		/** The command parts no witnessed run covers on `sha`, a full sha. */
 		missing: (sha: string) => (parts ?? []).filter((_, k) => !covered.get(sha)?.has(k)),

@@ -113,8 +113,14 @@ export async function launchMayRebind(task: Task, runs: readonly Witness[]): Pro
 	return !!(base && (await contains(binding.repo, head, base.sha)) && (await ownWorkInBase(binding, coverage(task.evidence ?? [], task.anchor, runs).tested, base.sha, head)));
 }
 
+/** Why a bound todo whose anchor has no command part cannot complete; a launch that binds one says it too. */
+export const ANCHOR_MUST_NAME_A_COMMAND =
+	"a branch-bound todo's anchor must name its check as a command in backticks (e.g. `npm test`); put a non-command check (visual check, the boss's acceptance) in a separate todo that is not bound";
+
 /** Why bound `task` may not complete, or `undefined` when it may; a git read that gave no answer refuses. */
 async function judge(task: Task, binding: BoundBranch, runs: readonly Witness[]): Promise<string | undefined> {
+	// Only a run of a command the anchor names can show the check passed; a prose anchor names none.
+	if (!anchorParts(task.anchor)) return `#${task.id} "${task.subject}" cannot complete: ${ANCHOR_MUST_NAME_A_COMMAND}.`;
 	try {
 		return await judgeRead(task, binding, runs);
 	} catch (error) {
@@ -189,8 +195,9 @@ function bindingChange(prev: unknown, next: unknown): string | undefined {
 
 /**
  * Why an open bound todo's anchor may not change from `prev` to `next`: its command parts are what a witnessed run must have run, so they
- * stay as they were. An edit that keeps them (a code span added around the same command) passes, and so does an anchor without a
- * command gaining one.
+ * stay as they were. An edit that keeps them (other text around the same code spans) passes. An anchor without a command part may gain
+ * parts once, so a todo launched with a prose anchor can still name its check; after that they stay. The completing call itself is
+ * judged on the anchor before it, so it cannot do that edit.
  */
 function anchorChange(prev: string | undefined, next: string | undefined): string | undefined {
 	if (prev === next) return undefined;

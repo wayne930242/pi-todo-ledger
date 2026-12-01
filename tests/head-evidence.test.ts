@@ -60,7 +60,7 @@ async function ran(h: Harness, dir: string) {
 /** A todo created in the main checkout and launched into the worktree, which binds it. */
 async function launched(r0: ReturnType<typeof repo>) {
 	const h = load({ cwd: r0.main });
-	await h.call({ action: "create", subject: "Port the parser", anchor: "npm test" });
+	await h.call({ action: "create", subject: "Port the parser", anchor: "`npm test`" });
 	await launch(h, last(h).uid as string, { cwd: r0.wt });
 	return h;
 }
@@ -69,7 +69,7 @@ async function launched(r0: ReturnType<typeof repo>) {
 /** One in-progress todo bound to `feat/x` of the repository at `repoPath`. */
 async function bound(repoPath: string, extra: Record<string, unknown> = {}) {
 	const h = load();
-	await h.call({ action: "create", subject: "Port the parser", anchor: "npm test" });
+	await h.call({ action: "create", subject: "Port the parser", anchor: "`npm test`" });
 	const r = await h.call({ action: "update", id: 1, status: "in_progress", metadata: { boundBranch: { repo: repoPath, ref: "feat/x", ...extra } } });
 	assert.equal(r.isError, undefined, text(r));
 	return h;
@@ -270,7 +270,7 @@ test("a git read that dies is refused as unreadable, not taken for a deleted bra
 test("a launch whose branch read dies still binds the owner and warns that the todo is not bound to the branch", async (t) => {
 	const r0 = repo(t);
 	const h = load({ cwd: r0.main });
-	await h.call({ action: "create", subject: "Port" });
+	await h.call({ action: "create", subject: "Port", anchor: "`npm test`" });
 	const item = last(h).uid as string;
 	await h.fire("tool_call", { toolName: "subagent", toolCallId: "launch", input: { item, cwd: r0.wt } });
 	const result = (await withDyingGit(r0.dir, "symbolic-ref", () => h.fire("tool_result", {
@@ -359,7 +359,7 @@ test("a stale clone cannot take a binding whose repository still reads (repro I)
 	const wt2 = join(r0.dir, "wt2");
 	git(r0.main, "worktree", "add", "-q", "-b", "feat/y", wt2);
 	const h = load({ cwd: r0.main });
-	await h.call({ action: "create", subject: "Port" });
+	await h.call({ action: "create", subject: "Port", anchor: "`npm test`" });
 	await launch(h, last(h).uid as string, { cwd: wt2 });
 	git(wt2, "commit", "-q", "--allow-empty", "-m", "unverified");
 	await h.call({ action: "update", id: 1, evidence: [{ command: "npm test", sha: r0.base, result: "pass" }] });
@@ -375,7 +375,7 @@ test("an exemption needs the start in the repository, and an ancestor of the tes
 	const wt2 = join(r0.dir, "wt2");
 	git(r0.main, "worktree", "add", "-q", "-b", "feat/y", wt2);
 	const h = load({ cwd: r0.main });
-	await h.call({ action: "create", subject: "Port" });
+	await h.call({ action: "create", subject: "Port", anchor: "`npm test`" });
 	await launch(h, last(h).uid as string, { cwd: wt2 });
 	// The clone has work of its own on main, which knows nothing of the launch's start.
 	git(clone, "commit", "-q", "--allow-empty", "-m", "unrelated");
@@ -401,7 +401,7 @@ test("a start is recorded by a launch only, never set by hand", async (t) => {
 	const created = await h.call({ action: "create", subject: "Port", metadata: { boundBranch: { repo: r0.wt, ref: "feat/x", start: r0.older } } });
 	assert.equal(created.isError, true, text(created));
 	assert.match(text(created), /start/);
-	await h.call({ action: "create", subject: "Port" });
+	await h.call({ action: "create", subject: "Port", anchor: "`npm test`" });
 	const added = await h.call({ action: "update", id: 1, metadata: { boundBranch: { repo: r0.wt, ref: "feat/x", start: r0.older } } });
 	assert.equal(added.isError, true, text(added));
 });
@@ -410,7 +410,7 @@ test("a base naming the branch itself, or its remote-tracking ref, is refused", 
 	const r0 = repo(t);
 	for (const base of ["feat/x", "refs/heads/feat/x", "refs/remotes/origin/feat/x", "remotes/origin/feat/x"]) {
 		const h = load();
-		await h.call({ action: "create", subject: "Port" });
+		await h.call({ action: "create", subject: "Port", anchor: "`npm test`" });
 		const r = await h.call({ action: "update", id: 1, metadata: { boundBranch: { repo: r0.wt, ref: "feat/x", base } } });
 		assert.equal(r.isError, true, base);
 	}
@@ -484,7 +484,7 @@ test("metadata.boundBranch must name a repository and a branch", async () => {
 test("a launch into a linked worktree binds the todo to that worktree's branch", async (t) => {
 	const r0 = repo(t);
 	const h = load({ cwd: r0.main });
-	await h.call({ action: "create", subject: "Port" });
+	await h.call({ action: "create", subject: "Port", anchor: "`npm test`" });
 	await launch(h, last(h).uid as string, { cwd: r0.wt });
 	assert.deepEqual(boundOf(h), { repo: r0.gitDir, ref: "feat/x", worktree: r0.wt, start: r0.head });
 	const r = await h.call({ action: "update", id: 1, status: "completed" });

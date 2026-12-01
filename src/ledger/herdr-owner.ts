@@ -7,8 +7,8 @@ import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { FinishCall } from "./finish-call.ts";
 import { commonDirOf, GitReadError, launchBranch } from "./git-branch.ts";
 import { runningGuard } from "./guards.ts";
-import { BOUND_BRANCH, boundBranchOf, launchMayRebind } from "./head-evidence.ts";
-import { witnessesOn } from "./witness.ts";
+import { ANCHOR_MUST_NAME_A_COMMAND, BOUND_BRANCH, boundBranchOf, launchMayRebind } from "./head-evidence.ts";
+import { anchorParts, witnessesOn } from "./witness.ts";
 
 import { bindRun, history, runOfPath } from "./herdr-runs.ts";
 
@@ -101,6 +101,13 @@ export function registerHerdrOwner(pi: ExtensionAPI, finish: FinishCall) {
 				const params = { action: "update", id: task.id, owner: herdr.name, metadata: { herdr, ...(rebind ? { [BOUND_BRANCH]: boundBranch } : {}) } };
 				const result = await finish(session, ctx.cwd, "update", params, before, applyTaskMutation(before, "update", params), undefined, undefined, undefined, "launch");
 				if (result.details.error) return warn(notice ? `${notice}; ${result.details.error}` : result.details.error);
+				// A bound todo completes only on a witnessed run of its anchor's command: say so now, while the anchor can still gain one.
+				const after = getState(session).tasks.find((t) => t.id === task.id);
+				const binding = boundBranchOf(after);
+				if (binding && !anchorParts(after?.anchor)) {
+					const unnamed = `the todo is bound to branch ${binding.ref} but its anchor names no command in backticks: ${ANCHOR_MUST_NAME_A_COMMAND}. Set the anchor's command once with update (anchor: "\`npm test\`"); after that it cannot change while the todo is open`;
+					notice = notice ? `${notice}; ${unnamed}` : unnamed;
+				}
 				if (notice) return warn(notice);
 			});
 		} catch (error) {
