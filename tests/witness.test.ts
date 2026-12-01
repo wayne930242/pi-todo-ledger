@@ -183,13 +183,32 @@ test("an anchor with two commands needs a witnessed run of each on the same head
 	assert.equal(both.isError, undefined, text(both));
 });
 
-test("anchorParts takes code spans or a leading command; prose has none", () => {
-	assert.deepEqual(anchorParts("npm test -- parser"), ["npm test -- parser"]);
-	assert.deepEqual(anchorParts("`npm test` and `npm run check` pass"), ["npm test", "npm run check"]);
-	assert.deepEqual(anchorParts("FOO=1 ./scripts/check.sh"), ["FOO=1 ./scripts/check.sh"]);
-	assert.equal(anchorParts("README describes the rule"), undefined);
-	assert.equal(anchorParts("the panel shows `feat/x`"), undefined);
-	assert.equal(anchorParts(undefined), undefined);
+test("anchorParts takes code spans, or a whole anchor that is a plain command, and reads no PATH (R2-F005)", () => {
+	const path = process.env.PATH;
+	process.env.PATH = "";
+	try {
+		assert.deepEqual(anchorParts("npm test -- parser"), ["npm test -- parser"]);
+		assert.deepEqual(anchorParts("bun test"), ["bun test"], "no executable lookup");
+		assert.deepEqual(anchorParts("cd x && npm test 2>&1"), ["cd x && npm test 2>&1"]);
+		assert.deepEqual(anchorParts("npm test && npm run check"), ["npm test", "npm run check"]);
+		assert.deepEqual(anchorParts("`npm test` and `npm run check` pass"), ["npm test", "npm run check"]);
+		assert.deepEqual(anchorParts("FOO=1 ./scripts/check.sh"), ["FOO=1 ./scripts/check.sh"]);
+		assert.deepEqual(anchorParts("the panel shows `feat/x`"), ["feat/x"], "every code span is a command");
+		for (const prose of ["make sure tests pass", "test that it works", "git diff is clean", "go test ./... passes", "npm test -- parser passes", "Run npm test", "README describes the rule", "Parser handles nested input", "npm test; then review"]) {
+			assert.equal(anchorParts(prose), undefined, prose);
+		}
+		assert.equal(anchorParts(undefined), undefined);
+	} finally {
+		process.env.PATH = path;
+	}
+});
+
+test("a prose anchor that starts with a command word completes on a plain witnessed run", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt, "make sure tests pass");
+	await bash(h, "npm test");
+	const r = await complete(h, "npm test", r0.head);
+	assert.equal(r.isError, undefined, text(r));
 });
 
 test("a prose anchor needs the evidence's command to be a witnessed run", async (t) => {
