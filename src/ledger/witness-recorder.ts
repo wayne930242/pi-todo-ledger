@@ -161,19 +161,27 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 		} catch { /* a stale context: its session is gone with it */ }
 	});
 
-	// pi-loop-monitor emits `monitor:started` inside the MonitorCreate call that starts it, after that call's tool_call: the call of this
-	// session read before it on the same command is the one that started it.
+	// pi-loop-monitor emits `monitor:started` inside the MonitorCreate call that starts it, after that call's tool_call: the one call
+	// of this session pending on the same command is the one that started it.
 	pi.events.on("monitor:started", (raw) => {
 		if (!record(raw) || typeof raw.monitorId !== "string" || typeof raw.command !== "string") return;
+		const candidates: Array<{ calls: Map<string, Capture | Note>; toolCallId: string; read: Capture }> = [];
 		for (const calls of pending.values()) {
 			for (const [toolCallId, read] of calls) {
-				if ("note" in read || !read.monitor || read.monitorId !== undefined || read.command !== raw.command) continue;
-				read.monitorId = raw.monitorId;
-				monitors.set(raw.monitorId, read);
-				calls.delete(toolCallId);
-				return;
+				if (!("note" in read) && read.monitor && read.command === raw.command) candidates.push({ calls, toolCallId, read });
 			}
 		}
+		// The event names no call: with two calls pending on the same command, either could own the monitor, so neither is witnessed.
+		if (candidates.length > 1) {
+			const why: Note = { note: `not witnessed: two MonitorCreate calls ran the same command at once (${raw.command}), so the ledger cannot tell their monitors apart`, once: true };
+			for (const { calls, toolCallId } of candidates) calls.set(toolCallId, why);
+			return;
+		}
+		const [only] = candidates;
+		if (!only) return;
+		only.read.monitorId = raw.monitorId;
+		monitors.set(raw.monitorId, only.read);
+		only.calls.delete(only.toolCallId);
 	});
 	pi.events.on("monitor:finished", async (raw) => {
 		if (!record(raw) || typeof raw.monitorId !== "string") return;

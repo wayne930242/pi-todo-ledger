@@ -483,3 +483,25 @@ test("a run whose checkout changed while it ran is not witnessed (R3-F003)", asy
 	await new Promise((r) => setTimeout(r, 300));
 	assert.equal(witnesses(h).length, 0);
 });
+
+test("two MonitorCreate calls pending on the same command are told apart by nothing, so neither is witnessed (R3-F006)", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt);
+	const command = `cd ${r0.wt} && npm test`;
+	await h.fire("tool_call", { toolName: "MonitorCreate", toolCallId: "m-a", input: { command } });
+	await h.fire("tool_call", { toolName: "MonitorCreate", toolCallId: "m-b", input: { command } });
+	h.emit("monitor:started", { monitorId: "71", command, timeout: 0, timestamp: Date.now() });
+	h.emit("monitor:started", { monitorId: "72", command, timeout: 0, timestamp: Date.now() });
+	const results = [];
+	for (const toolCallId of ["m-a", "m-b"]) {
+		const r = (await h.fire("tool_result", { toolName: "MonitorCreate", toolCallId, input: { command }, content: [{ type: "text", text: "started" }], isError: false })) as
+			| { content: Array<{ text?: string }> }
+			| undefined;
+		results.push(r ? r.content.map((c) => c.text ?? "").join("\n") : "");
+	}
+	assert.equal(results.filter((r) => /same command/.test(r)).length, 1, `said once: ${JSON.stringify(results)}`);
+	h.emit("monitor:finished", { monitorId: "71", status: "completed", exitCode: 0 });
+	h.emit("monitor:finished", { monitorId: "72", status: "completed", exitCode: 0 });
+	await new Promise((r) => setTimeout(r, 300));
+	assert.equal(witnesses(h).length, 0);
+});
