@@ -160,13 +160,28 @@ test("a launch records the head it started on; a branch with no commits since ne
 	assert.ok(text(r).includes(r0.base), text(r));
 });
 
-test("a launched branch merged into its base completes: its head moved past the start and the base holds it", async (t) => {
+test("a launched branch whose head the base holds still needs passing evidence on a commit of its own work there", async (t) => {
 	const r0 = repo(t, 0);
 	const h = await launched(r0);
-	r0.commit("work");
+	const work = r0.commit("work");
 	git(r0.main, "merge", "-q", "--ff-only", "feat/x");
-	const r = await h.call({ action: "update", id: 1, status: "completed" });
-	assert.equal(r.isError, undefined, text(r));
+	const none = await h.call({ action: "update", id: 1, status: "completed" });
+	assert.equal(none.isError, true, "merged with no evidence is refused");
+	git(r0.main, "commit", "-q", "--allow-empty", "-m", "later work on main");
+	git(r0.wt, "merge", "-q", "--ff-only", "main");
+	const ok = await h.call({ action: "update", id: 1, status: "completed", evidence: [{ command: "npm test", sha: work, result: "pass" }] });
+	assert.equal(ok.isError, undefined, text(ok));
+});
+
+test("a branch with no commits of its own, fast-forwarded to a newer base, does not complete on base evidence (repro G)", async (t) => {
+	const r0 = repo(t, 0);
+	const h = await launched(r0);
+	git(r0.main, "commit", "-q", "--allow-empty", "-m", "someone else's work");
+	git(r0.wt, "merge", "-q", "--ff-only", "main");
+	const none = await h.call({ action: "update", id: 1, status: "completed" });
+	assert.equal(none.isError, true, text(none));
+	const forkPoint = await h.call({ action: "update", id: 1, status: "completed", evidence: [{ command: "npm test", sha: r0.base, result: "pass" }] });
+	assert.equal(forkPoint.isError, true, text(forkPoint));
 });
 
 test("a launched branch deleted after its merge completes when a tested commit of its own work is in the base", async (t) => {

@@ -77,6 +77,18 @@ function passingShas(task: Task): string[] {
 const MAX_LISTED = 5;
 const listed = (shas: string[]) => shas.slice(0, MAX_LISTED).join(", ") + (shas.length > MAX_LISTED ? ` and ${shas.length - MAX_LISTED} more` : "");
 
+/**
+ * Whether the base holds a tested commit of the branch's own work: a passing evidence sha in `base` that is not the binding's `start`
+ * nor one of its ancestors. This is the only way a merged branch completes without evidence on its head; a binding without a start has none.
+ */
+async function ownWorkInBase(binding: BoundBranch, shas: string[], base: string): Promise<boolean> {
+	if (!binding.start) return false;
+	for (const sha of shas) {
+		if ((await contains(binding.repo, sha, base)) && !(await contains(binding.repo, sha, binding.start))) return true;
+	}
+	return false;
+}
+
 /** Why bound `task` may not complete, or `undefined` when it may; a git read that gave no answer refuses. */
 async function judge(task: Task, binding: BoundBranch): Promise<string | undefined> {
 	try {
@@ -103,17 +115,16 @@ async function judgeRead(task: Task, binding: BoundBranch): Promise<string | und
 	const baseWords = binding.base === undefined ? "no base branch (origin/HEAD, main or master)" : `no base ${binding.base}`;
 	if (head) {
 		if (shas.some((sha) => head.startsWith(sha))) return undefined;
-		// Merged: the branch moved past where its launch started, and the base holds its head. A hand-made binding has no start.
-		if (binding.start && head !== binding.start && base && (await contains(binding.repo, head, base.sha))) return undefined;
+		// Merged: the base holds the head and a tested commit of the branch's own work. A hand-made binding has no start.
+		const inBase = !!(binding.start && base && (await contains(binding.repo, head, base.sha)));
+		if (inBase && (await ownWorkInBase(binding, shas, base!.sha))) return undefined;
 		const seen = shas.length ? `Its passing evidence names other commits: ${listed(shas)}.` : "It has no passing evidence on that commit.";
-		const merged = !binding.start || head === binding.start ? "" : base ? ` The branch is not merged into ${base.name}.` : "";
+		const merged = !binding.start || !base ? "" : inBase ? ` ${base.name} holds the head, but no tested commit of the branch's own work.` : ` The branch is not merged into ${base.name}.`;
 		const anchor = task.anchor ? `the anchor (${task.anchor})` : "the anchor";
 		return `${who} is bound to ${branch}, whose head is ${head}. ${seen}${merged} Run ${anchor} on ${head} and record it as evidence { sha: "${head}", result: "pass" }, in the update that completes the todo or before it.`;
 	}
 	// Deleted after a merge: a tested commit of the branch's own work (not the start or before it) is in the base.
-	for (const sha of base && binding.start ? shas : []) {
-		if ((await contains(binding.repo, sha, base!.sha)) && !(await contains(binding.repo, sha, binding.start!))) return undefined;
-	}
+	if (base && (await ownWorkInBase(binding, shas, base.sha))) return undefined;
 	const why = !binding.start
 		? "a binding made by hand has no start to tell the branch's own commits from the base's"
 		: !base
