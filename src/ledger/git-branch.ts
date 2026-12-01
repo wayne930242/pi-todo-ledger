@@ -121,6 +121,19 @@ export async function commonDirOf(path: string): Promise<string | undefined> {
 }
 
 /**
+ * The checkout at `dir`: its repository's shared git directory, its HEAD commit, and whether its tracked files match HEAD and the index
+ * (`git status --porcelain --untracked-files=no` prints nothing). `undefined` when `dir` is no git checkout or HEAD names no commit.
+ */
+export async function checkoutAt(dir: string): Promise<{ commonDir: string; head: string; clean: boolean } | undefined> {
+	const commonDir = await commonDirOf(dir);
+	const head = commonDir ? await commitOf(dir, "HEAD") : undefined;
+	if (!commonDir || !head) return undefined;
+	const status = answered(await git(dir, ["status", "--porcelain", "--untracked-files=no"]), `the status of ${dir}`);
+	if (status.kind !== "ok") return undefined;
+	return { commonDir, head, clean: status.stdout === "" };
+}
+
+/**
  * Whether commit `sha` is `base` or one of its ancestors: git's exit 0 or 1. Any other answer, such as 128 for a commit `repo` does
  * not have, and a git that dies, throw a `GitReadError`: an unknown commit is never "not an ancestor".
  */

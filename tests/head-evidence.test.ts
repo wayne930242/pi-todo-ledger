@@ -46,12 +46,16 @@ const launch = async (h: Harness, item: string, input: Record<string, unknown>) 
 };
 
 let bashCalls = 0;
-/** Pi's bash tool finishing `command` with exit 0 in `h`'s session: the ledger witnesses it on each bound branch's head. */
-const ran = (h: Harness, command = "npm test") =>
-	h.fire("tool_result", {
-		toolName: "bash", toolCallId: `bash-${++bashCalls}`, input: { command }, content: [{ type: "text", text: "ok" }],
+/** Pi's bash tool running `npm test` in checkout `dir` from `h`'s session and finishing with exit 0: the ledger witnesses it on `dir`'s head. */
+async function ran(h: Harness, dir: string) {
+	const toolCallId = `bash-${++bashCalls}`;
+	const input = { command: `cd ${dir} && npm test` };
+	await h.fire("tool_call", { toolName: "bash", toolCallId, input });
+	await h.fire("tool_result", {
+		toolName: "bash", toolCallId, input, content: [{ type: "text", text: "ok" }],
 		structuredContent: { output: "ok", truncated: false, exit_code: 0, wall_time_seconds: 0.1 }, isError: false,
 	});
+}
 
 /** A todo created in the main checkout and launched into the worktree, which binds it. */
 async function launched(r0: ReturnType<typeof repo>) {
@@ -107,13 +111,13 @@ test("failing evidence on the head is refused", async (t) => {
 test("passing evidence on the head completes, in the same call or an earlier one, by full or short sha", async (t) => {
 	const r0 = repo(t);
 	const same = await bound(r0.wt);
-	await ran(same);
+	await ran(same, r0.wt);
 	const r = await same.call({ action: "update", id: 1, status: "completed", evidence: [{ command: "npm test", sha: r0.head, result: "pass" }] });
 	assert.equal(r.isError, undefined, text(r));
 	assert.equal(last(same).status, "completed");
 
 	const earlier = await bound(r0.gitDir);
-	await ran(earlier);
+	await ran(earlier, r0.wt);
 	await earlier.call({ action: "update", id: 1, evidence: [{ command: "npm test", sha: r0.head.slice(0, 7).toUpperCase(), result: "pass" }] });
 	const done = await earlier.call({ action: "update", id: 1, status: "completed" });
 	assert.equal(done.isError, undefined, text(done));
@@ -160,7 +164,7 @@ test("a hand-made binding has no merged exemption: a merged head still needs its
 	const h = await bound(r0.wt);
 	const none = await h.call({ action: "update", id: 1, status: "completed" });
 	assert.equal(none.isError, true, text(none));
-	await ran(h);
+	await ran(h, r0.wt);
 	const ok = await h.call({ action: "update", id: 1, status: "completed", evidence: [{ command: "npm test", sha: r0.head, result: "pass" }] });
 	assert.equal(ok.isError, undefined, text(ok));
 });
@@ -178,7 +182,7 @@ test("a launched branch whose head the base holds still needs passing evidence o
 	const r0 = repo(t, 0);
 	const h = await launched(r0);
 	const work = r0.commit("work");
-	await ran(h);
+	await ran(h, r0.wt);
 	git(r0.main, "merge", "-q", "--ff-only", "feat/x");
 	const none = await h.call({ action: "update", id: 1, status: "completed" });
 	assert.equal(none.isError, true, "merged with no evidence is refused");
@@ -203,7 +207,7 @@ test("a launched branch deleted after its merge completes when a tested commit o
 	const r0 = repo(t, 0);
 	const h = await launched(r0);
 	const older = r0.commit("older");
-	await ran(h);
+	await ran(h, r0.wt);
 	r0.commit("head");
 	git(r0.main, "merge", "-q", "--ff-only", "feat/x");
 	git(r0.main, "worktree", "remove", "--force", r0.wt);
@@ -282,9 +286,9 @@ test("a squash-merged, deleted branch is refused with the command that restores 
 	const r0 = repo(t, 0);
 	const h = await launched(r0);
 	const older = r0.commit("older");
-	await ran(h);
+	await ran(h, r0.wt);
 	const head = r0.commit("head");
-	await ran(h);
+	await ran(h, r0.wt);
 	await h.call({ action: "update", id: 1, evidence: [{ command: "npm test", sha: older, result: "pass" }, { command: "npm test", sha: head, result: "pass" }] });
 	git(r0.main, "merge", "-q", "--squash", "feat/x");
 	git(r0.main, "commit", "-q", "--allow-empty", "-m", "squash");
@@ -331,7 +335,7 @@ test("an open todo keeps its binding: no unbinding, no change of ref, base or st
 test("an open todo may point its binding at another clone only when its repository cannot be read", async (t) => {
 	const r0 = repo(t);
 	const h = await launched(r0);
-	await ran(h);
+	await ran(h, r0.wt);
 	const clone = join(r0.dir, "clone");
 	execFileSync("git", ["clone", "-q", r0.main, clone]);
 	git(clone, "branch", "feat/x", "origin/feat/x");
@@ -460,7 +464,7 @@ test("a later launch rebinds a todo whose branch merged with a tested commit of 
 	const kept = await launch(h, last(h).uid as string, { cwd: next });
 	assert.equal(boundOf(h).ref, "feat/x", "hand-written evidence the session never ran does not show the work tested");
 	assert.match(kept, /stays bound to branch feat\/x/);
-	await ran(h);
+	await ran(h, r0.wt);
 	await launch(h, last(h).uid as string, { cwd: next });
 	assert.equal(boundOf(h).ref, "feat/y");
 	assert.equal(boundOf(h).start, work);

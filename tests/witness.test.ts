@@ -21,7 +21,9 @@ function repo(t: TestContext) {
 	const main = join(dir, "main");
 	const wt = join(dir, "wt");
 	execFileSync("git", ["init", "-q", "-b", "main", main]);
-	git(main, "commit", "-q", "--allow-empty", "-m", "base");
+	writeFileSync(join(main, "tracked.txt"), "base\n");
+	git(main, "add", "tracked.txt");
+	git(main, "commit", "-q", "-m", "base");
 	const base = git(main, "rev-parse", "HEAD");
 	git(main, "worktree", "add", "-q", "-b", "feat/x", wt);
 	const commit = (message: string) => {
@@ -37,11 +39,14 @@ const last = (h: Harness) => snapshots(h.branch).at(-1)!.tasks[0];
 const witnesses = (h: Harness) => h.branch.filter((e) => (e as { customType?: string }).customType === "todo/witness");
 
 let calls = 0;
-/** Pi's bash tool finishing `command` in this harness's session with `exit`. */
-async function bash(h: Harness, command: string, exit = 0) {
+/** Pi's bash tool running `command` in this harness's session (its cwd) and finishing with `exit`; `during` runs between call and result. */
+async function bash(h: Harness, command: string, exit = 0, during?: () => void) {
+	const toolCallId = `bash-${++calls}`;
+	await h.fire("tool_call", { toolName: "bash", toolCallId, input: { command } });
+	during?.();
 	const result = (await h.fire("tool_result", {
 		toolName: "bash",
-		toolCallId: `bash-${++calls}`,
+		toolCallId,
 		input: { command },
 		content: [{ type: "text", text: exit === 0 ? "ok" : `Command exited with code ${exit}` }],
 		details: undefined,
@@ -51,9 +56,9 @@ async function bash(h: Harness, command: string, exit = 0) {
 	return result ? result.content.map((c) => c.text ?? "").join("\n") : "";
 }
 
-/** One in-progress todo with `anchor`, bound by hand to `feat/x` of `repoPath`. */
+/** One in-progress todo with `anchor`, bound by hand to `feat/x` of `repoPath`, in a session whose cwd is `repoPath`. */
 async function bound(repoPath: string, anchor = "npm test", options: Parameters<typeof load>[0] = {}) {
-	const h = load(options);
+	const h = load({ cwd: repoPath, ...options });
 	await h.call({ action: "create", subject: "Port the parser", anchor });
 	const r = await h.call({ action: "update", id: 1, status: "in_progress", metadata: { boundBranch: { repo: repoPath, ref: "feat/x" } } });
 	assert.equal(r.isError, undefined, text(r));
@@ -75,11 +80,12 @@ test("hand-written passing evidence on the head, with no run, is refused", async
 test("a witnessed exit-0 run of the anchor on the head completes, whitespace aside", async (t) => {
 	const r0 = repo(t);
 	const h = await bound(r0.wt);
-	await bash(h, "cd /tmp &&  npm   test\n");
+	await bash(h, `cd ${r0.wt} &&  npm   test\n`);
 	const record = witnesses(h).at(-1) as { data: Record<string, unknown> };
 	assert.equal(record.data.session, h.sessionId);
+	assert.equal(record.data.checkout, r0.wt);
 	assert.deepEqual(record.data.heads, [{ repo: r0.wt, ref: "feat/x", sha: r0.head }]);
-	const r = await complete(h, "cd /tmp && npm test", r0.head.slice(0, 9));
+	const r = await complete(h, `cd ${r0.wt} && npm test`, r0.head.slice(0, 9));
 	assert.equal(r.isError, undefined, text(r));
 	assert.equal(last(h).status, "completed");
 });
@@ -272,7 +278,7 @@ async function withDyingGit<T>(dir: string, match: string, body: () => Promise<T
 test("a run whose head cannot be read is not witnessed, and its result says so", async (t) => {
 	const r0 = repo(t);
 	const h = await bound(r0.wt);
-	const note = await withDyingGit(r0.dir, "refs/heads/feat/x^{commit}", () => bash(h, "npm test"));
+	const note = await withDyingGit(r0.dir, "--porcelain", () => bash(h, "npm test"));
 	assert.match(note, /not witnessed/);
 	assert.equal(witnesses(h).length, 0);
 	const r = await complete(h, "npm test", r0.head);
@@ -296,7 +302,7 @@ test("a launched branch merged into its base needs a witnessed run of a commit o
 	const hand = await complete(h, "npm test", work);
 	assert.equal(hand.isError, true, `hand evidence on the merged work: ${text(hand)}`);
 	git(r0.wt, "checkout", "-q", "-B", "feat/x", work);
-	await bash(h, "npm test");
+	await bash(h, `cd ${r0.wt} && npm test`);
 	git(r0.wt, "merge", "-q", "--ff-only", "main");
 	const ok = await complete(h, "npm test", work);
 	assert.equal(ok.isError, undefined, text(ok));
@@ -324,4 +330,42 @@ test("an anchor without a command may gain one while the bound todo is open", as
 	const h = await bound(r0.wt, "Parser handles nested input");
 	const r = await h.call({ action: "update", id: 1, anchor: "`npm test`" });
 	assert.equal(r.isError, undefined, text(r));
+});
+
+test("a run counts only for the branch checked out where it ran (R2-F001)", async (t) => {
+	const r0 = repo(t);
+	const wt2 = join(r0.dir, "wt2");
+	git(r0.main, "worktree", "add", "-q", "-b", "feat/y", wt2);
+	git(wt2, "commit", "-q", "--allow-empty", "-m", "y1");
+	const headY = git(wt2, "rev-parse", "HEAD");
+	const h = load({ cwd: r0.main });
+	await h.call({ action: "create", subject: "X", anchor: "npm test" });
+	await h.call({ action: "create", subject: "Y", anchor: "npm test" });
+	await h.call({ action: "update", id: 1, status: "in_progress", metadata: { boundBranch: { repo: r0.wt, ref: "feat/x" } } });
+	await h.call({ action: "update", id: 2, status: "in_progress", metadata: { boundBranch: { repo: wt2, ref: "feat/y" } } });
+	await bash(h, "npm test");
+	assert.equal(witnesses(h).length, 0, "a run in the main checkout tests main, not a bound branch");
+	await bash(h, `cd ${r0.wt} && npm test`);
+	const y = await h.call({ action: "update", id: 2, status: "completed", evidence: [{ command: "npm test", sha: headY, result: "pass" }] });
+	assert.equal(y.isError, true, `a run in X's worktree does not test Y: ${text(y)}`);
+	const x = await h.call({ action: "update", id: 1, status: "completed", evidence: [{ command: "npm test", sha: r0.head, result: "pass" }] });
+	assert.equal(x.isError, undefined, text(x));
+	assert.deepEqual((witnesses(h).at(-1) as { data: { heads: unknown[] } }).data.heads, [{ repo: r0.wt, ref: "feat/x", sha: r0.head }]);
+});
+
+test("a run on uncommitted changes, or whose head moves while it runs, is not witnessed (R2-F001)", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt);
+	writeFileSync(join(r0.wt, "tracked.txt"), "changed\n");
+	const dirty = await bash(h, "npm test");
+	assert.match(dirty, /uncommitted changes/);
+	git(r0.wt, "checkout", "--", "tracked.txt");
+	writeFileSync(join(r0.wt, "untracked.txt"), "new\n");
+	let newer = "";
+	const moved = await bash(h, "npm test", 0, () => (newer = r0.commit("committed during the run")));
+	assert.match(moved, /moved/);
+	assert.equal(witnesses(h).length, 0);
+	await bash(h, "npm test");
+	const r = await complete(h, "npm test", newer);
+	assert.equal(r.isError, undefined, `untracked files do not make the tree dirty: ${text(r)}`);
 });

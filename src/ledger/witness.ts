@@ -17,7 +17,7 @@ export interface WitnessHead {
 	sha: string;
 }
 
-/** One `bash` run of this session that exited 0 while a bound todo was open. */
+/** One `bash` run of this session that exited 0 on a clean checkout of a bound branch's head, which did not move while it ran. */
 export interface Witness {
 	v: 1;
 	/** The session that ran it; a copy of the entry in another session (a fork) does not count there. */
@@ -27,7 +27,9 @@ export interface Witness {
 	command: string;
 	/** ISO 8601 time the run was recorded. */
 	at: string;
-	/** The head of every open bound todo's branch that could be read. */
+	/** The checkout the command ran in: the session's cwd, or the directory of its leading `cd`. */
+	checkout?: string;
+	/** The head the checkout had before and after the run, once per open bound todo's branch whose head it was. */
 	heads: WitnessHead[];
 }
 
@@ -47,6 +49,7 @@ const SHA = /^[0-9a-f]{7,64}$/;
 function isWitness(data: unknown): data is Witness {
 	return (
 		record(data) && data.v === 1 && typeof data.session === "string" && typeof data.toolCallId === "string" && typeof data.command === "string" && typeof data.at === "string" &&
+		(data.checkout === undefined || typeof data.checkout === "string") &&
 		Array.isArray(data.heads) && data.heads.every((h) => record(h) && typeof h.repo === "string" && typeof h.ref === "string" && typeof h.sha === "string" && FULL_SHA.test(h.sha))
 	);
 }
