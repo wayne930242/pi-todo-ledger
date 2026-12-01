@@ -50,6 +50,19 @@ When a bound run ends, the ledger adds its tokens, cost, wall time, and models t
 Use a name with `/boss send` only if it matches the name Straw Boss shows; a launch named `API worker` may appear there as `api-worker`.
 You can still set `owner` by hand.
 
+A launch whose `cwd` is a linked git worktree on a branch also binds the todo to that branch, in [`metadata.boundBranch`](CONTRACT.md#branch-binding-metadataboundbranch).
+A bound todo completes only when it carries a passing evidence entry whose `sha` names the branch's current head, recorded earlier or in the completing call:
+
+```text
+{ "action": "update", "id": 3, "status": "completed", "evidence": [{ "command": "npm test", "sha": "c986d17a7fc4", "result": "pass" }] }
+```
+
+Otherwise the ledger refuses the completion and names the head to run the anchor on.
+A branch already merged into its base (`origin/HEAD`, else `main` or `master`, or the binding's `base`) completes without it; a repository or branch that cannot be read is refused with the reason.
+There is no force flag; deleting the todo stays allowed.
+To bind a todo by hand, set `metadata.boundBranch` to `{ "repo": "<path in the repository>", "ref": "<branch>" }`.
+Todos without a binding complete as before.
+
 The panel lists each task's live bound runs under it.
 A run that belongs to no task, such as a scout sent out on the side, is listed under an `Other workers` group (`其他 worker` in zh-TW) after the tasks, in the same row format; the panel shows that group even when the list is empty.
 The panel claims every run row it paints, so the host's Subagents box shows only the runs the panel does not.

@@ -282,6 +282,47 @@ A `todo` call of the session that is running or queued holds the list while its 
 Namespace validators judge the write as any `update`; change guards (see [Change guards](#4-change-guards)) are not asked: they are awaited, and the write records a run that already happened (the boss's decision, 2026-11-28: 「不經過關卡」). A guard such as Straw Boss's train guard therefore never sees or refuses a spend write, which changes only `metadata.herdr`. A validator's refusal leaves the list unchanged and appends `Todo spend: <reason>` to the message.
 The figures are an estimate from what pi wrote in the child's transcript, bookkeeping rather than a bill. `get` shows them on a `spend:` line.
 
+### Branch binding (`metadata.boundBranch`)
+
+Since 0.13.0 a todo can be bound to a git branch, and a bound todo completes only on passing evidence for that branch's current head.
+The ledger owns this namespace:
+
+```json
+{ "repo": "/Users/me/projects/app/.git", "ref": "feat/parser", "worktree": "/Users/me/.herdr/worktrees/app/feat-parser" }
+```
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `repo` | absolute path | Where git reads the branch: the repository's git directory, or any checkout of it. |
+| `ref` | branch name | The branch, as `git branch` names it. |
+| `base` | branch name, optional | The branch it merges into. Without one, the base is `origin/HEAD` as last fetched, else `main`, else `master`. |
+| `worktree` | absolute path, optional | The worktree the child was launched in; for readers, the check does not use it. |
+
+The binding is set two ways:
+
+- A `subagent` launch with an `item` (see [`metadata.herdr`](#optional-herdr-launch-identity-metadataherdr)) whose `cwd`, or acknowledged `details.worktree.path`, lies in a linked git worktree on a named branch binds the todo to that branch, with `repo` set to the repository's shared git directory, so the branch stays readable after the worktree is removed.
+  A launch without a `cwd`, into the launching session's own checkout, into a main checkout, or onto a detached head binds nothing and keeps the binding the todo has; a later launch into another worktree replaces it. A resume keeps it.
+- An agent may set it through `metadata` on `create` or `update`, for example when it created the worktree itself or the child works in a checkout the launch did not name.
+
+An `update` that moves a bound todo to `completed` reads the branch, after the namespace validators and before the change guards, and commits only if one of these holds:
+
+1. The branch exists, and a passing evidence entry (`result: "pass"`) names its head: the entry's `sha`, seven to 64 hex digits in any case, is a prefix of the head's full sha. The entry may be recorded by an earlier call or in the completing call's own `evidence`.
+2. The branch exists and its head is in the base (`git merge-base --is-ancestor`): it is merged. A branch with no commits of its own counts as merged, since it holds nothing the base lacks.
+3. The branch no longer exists (deleted after a merge), and a commit a passing evidence entry names is in the base.
+
+Otherwise the call is refused and nothing changes. The refusal names the todo, the branch, its head sha and the evidence shas seen, and says to run the anchor on the head and record it:
+
+```text
+Error: #3 "Port the parser" is bound to branch feat/parser in /Users/me/projects/app/.git, whose head is c986d17a7fc4eac254bba796e7ddf6d2025b50b7. Its passing evidence names other commits: e780e97ac. The branch is not merged into main. Run the anchor (npm test -- parser) on c986d17a7fc4eac254bba796e7ddf6d2025b50b7 and record it as evidence { sha: "c986d17a7fc4eac254bba796e7ddf6d2025b50b7", result: "pass" }, in the update that completes the todo or before it.
+```
+
+A repository that cannot be read (its path is gone or is no git repository) refuses with that reason, and a missing branch with no tested commit in the base refuses with that reason; neither completes silently.
+There is no force flag. `delete`, or an `update` to `deleted`, stays allowed. An open todo cannot drop its binding (`metadata: { boundBranch: null }`); it can be rebound to another branch, and the binding the todo has after the call is the one judged.
+A todo without a binding, an update that does not complete, and a todo already completed are not checked.
+Each git command may take up to five seconds; the check runs inside the session's call queue.
+
+Evidence stays self-reported (see [Task](#task)): the check compares recorded shas with the branch, and runs nothing.
+
 ## 4. Change guards
 
 A namespace validator judges one task's value.
@@ -322,7 +363,7 @@ A valid `update` that changes nothing, such as setting `in_progress` on a task a
 | `cwd` | That session's working directory. |
 | `noop` | `true` on an `update` that changes nothing, where `before` equals `after`; absent otherwise. |
 
-Guards run after the namespace validators and before anything commits, one at a time in registration order, and the extension awaits each.
+Guards run after the namespace validators and the [head-evidence check](#branch-binding-metadataboundbranch), and before anything commits, one at a time in registration order, and the extension awaits each.
 `check` returns, or resolves to, a non-empty string to refuse, or `undefined` to accept.
 The first refusal refuses the whole call as in [Namespaces](#3-namespaces): nothing commits, no entry is written, no event fires, and the tool returns an error result (`isError: true`):
 

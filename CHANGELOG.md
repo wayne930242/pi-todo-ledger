@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.13.0
+
+- A todo can be bound to a git branch in `metadata.boundBranch` (`{ repo, ref, base?, worktree? }`), a namespace the ledger owns.
+  A `subagent` launch with an `item` binds it when its `cwd` is a linked worktree on a named branch and not the launching session's own checkout; an agent can also set it by hand.
+- A bound todo completes only on a passing evidence entry whose `sha` names the branch's current head, recorded earlier or in the completing call.
+  Otherwise the completion is refused, naming the todo, the branch, its head sha and the evidence shas seen, and telling the agent to run the anchor on the head and record it.
+  A branch already merged into its base completes without it; so does a deleted branch when a commit its passing evidence names is in the base.
+  A repository or branch that cannot be read is refused with the reason. There is no force flag; deleting the todo stays allowed, and an open todo cannot drop its binding.
+  See [CONTRACT.md](CONTRACT.md#branch-binding-metadataboundbranch).
+- Behaviour change: a todo launched into a worktree (as `subagent` with `item` and a worktree `cwd`) can no longer be completed on evidence from an older commit or with no evidence. Todos without a binding are unaffected.
+
 ## 0.12.1
 
 - A failed move or move-file import no longer truncates the session journal if it grew during the append: those bytes could belong to another writer.
