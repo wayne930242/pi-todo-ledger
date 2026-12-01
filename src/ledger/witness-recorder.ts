@@ -17,7 +17,7 @@ import { getState, listGeneration, sid } from "../state/store.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import { cleanAt, commitOf, commonDirOf, GitReadError, headAt, statusAt } from "./git-branch.ts";
 import { type BoundBranch, boundBranchOf } from "./head-evidence.ts";
-import { MAX_WITNESSED_COMMAND, plainRun, WITNESS_ENTRY_TYPE, type Witness, type WitnessHead } from "./witness.ts";
+import { anchorParts, MAX_WITNESSED_COMMAND, plainRun, runsPart, WITNESS_ENTRY_TYPE, type Witness, type WitnessHead } from "./witness.ts";
 
 const record = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
 
@@ -46,20 +46,28 @@ interface Note {
 	once?: true;
 }
 
-/** The bindings of the session's open bound todos, one per repository and branch. */
-function openBindings(session: string): BoundBranch[] {
+/** The bindings of the session's open bound todos whose anchor `command` runs a command of, one per repository and branch. */
+function openBindings(session: string, command: string): BoundBranch[] {
 	const bindings = new Map<string, BoundBranch>();
 	for (const task of getState(session).tasks) {
 		const binding = task.status === "pending" || task.status === "in_progress" ? boundBranchOf(task) : undefined;
-		if (binding) bindings.set(`${binding.repo}\0${binding.ref}`, binding);
+		// A run that runs none of the todo's anchor commands can never count for it: it costs no git read.
+		if (binding && anchorParts(task.anchor)?.some((part) => runsPart(command, part))) bindings.set(`${binding.repo}\0${binding.ref}`, binding);
 	}
 	return [...bindings.values()];
 }
 
+/** Common git directories of bound repositories read so far, by `repo` path: a path's repository does not change under it. */
+const commonDirs = new Map<string, string>();
+
 /** The common git directory of `repo`, or `undefined` when it cannot be read: such a binding cannot match, and its refusal says why. */
 async function commonDirOrNone(repo: string): Promise<string | undefined> {
+	const known = commonDirs.get(repo);
+	if (known) return known;
 	try {
-		return await commonDirOf(repo);
+		const dir = await commonDirOf(repo);
+		if (dir) commonDirs.set(repo, dir);
+		return dir;
 	} catch (error) {
 		if (!(error instanceof GitReadError)) throw error;
 		return undefined;
@@ -74,7 +82,7 @@ async function capture(session: string, cwd: string, toolCallId: string, command
 	if (command.length > MAX_WITNESSED_COMMAND) return undefined;
 	const run = plainRun(command);
 	if (!run) return undefined;
-	const bindings = openBindings(session);
+	const bindings = openBindings(session, command);
 	if (!bindings.length) return undefined;
 	const dir = run.cd === undefined ? cwd : resolve(cwd, run.cd.replace(/^~(?=$|\/)/, homedir()));
 	try {
@@ -99,8 +107,8 @@ async function capture(session: string, cwd: string, toolCallId: string, command
 /** The heads a captured run witnessed, read again after it ended, or why none: its HEAD moved, a tracked file changed, or git gave no answer. */
 async function confirm(run: Capture): Promise<WitnessHead[] | Note> {
 	try {
-		const now = await headAt(run.dir);
-		if (now?.head !== run.head) return { note: `not witnessed: HEAD of ${run.dir} moved from ${run.head} to ${now?.head ?? "nothing"} during the run` };
+		const now = await commitOf(run.dir, "HEAD");
+		if (now !== run.head) return { note: `not witnessed: HEAD of ${run.dir} moved from ${run.head} to ${now ?? "nothing"} during the run` };
 		// The checkout was clean when the run started, so an untracked path now is the run's own output (a coverage report); any other
 		// line is a change to what it tested.
 		const changed = (await statusAt(run.dir))?.filter((line) => !line.startsWith("?? ")) ?? ["(git status gave no listing)"];

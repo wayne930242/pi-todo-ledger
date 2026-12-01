@@ -134,7 +134,7 @@ test("a command that does not run the anchor does not count", async (t) => {
 	await bash(h, "npm run lint");
 	const other = await complete(h, "npm run lint", r0.head);
 	assert.equal(other.isError, true, text(other));
-	assert.match(text(other), /does not run the anchor's command/);
+	assert.match(text(other), /witnessed no run of "npm run lint"/, "a run of no anchor command is not even recorded");
 	assert.ok(text(other).includes("npm test -- parser"), text(other));
 	const named = await complete(h, "npm test -- parser", r0.head);
 	assert.equal(named.isError, true, "evidence naming a command that never ran");
@@ -569,4 +569,30 @@ test("a span holding several commands is no part, and the refusal says one comma
 	const r = await complete(h, "npm test", r0.head);
 	assert.equal(r.isError, true, text(r));
 	assert.match(text(r), /one command per code span/);
+});
+
+test("a run that cannot match an open bound todo's command reads no git, and a binding's repository is read once (R4-F005)", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt);
+	const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+	const bin = join(r0.dir, "logging-bin");
+	const log = join(r0.dir, "git.log");
+	mkdirSync(bin, { recursive: true });
+	writeFileSync(join(bin, "git"), `#!/bin/sh\necho "$*" >> '${log}'\nexec '${real}' "$@"\n`);
+	chmodSync(join(bin, "git"), 0o755);
+	const path = process.env.PATH;
+	process.env.PATH = `${bin}:${path}`;
+	try {
+		writeFileSync(log, "");
+		await bash(h, "ls -la");
+		await bash(h, "npm run lint");
+		assert.equal(readFileSync(log, "utf8"), "", "no git for a run of no anchor command");
+		await bash(h, "npm test");
+		await bash(h, "npm test");
+		const commonDirReads = readFileSync(log, "utf8").split("\n").filter((l) => l.includes("--git-common-dir")).length;
+		assert.equal(commonDirReads, 3, `the checkout's twice, the binding's repository once: ${readFileSync(log, "utf8")}`);
+	} finally {
+		process.env.PATH = path;
+	}
+	assert.equal(witnesses(h).length, 2);
 });
