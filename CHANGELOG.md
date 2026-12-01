@@ -3,15 +3,16 @@
 ## 0.14.0
 
 - A todo bound to a branch completes only on evidence the session ran itself.
-  While a bound todo is open, each `bash` call of the session that exits 0 is recorded in a `todo/witness` entry with the command and the head of every bound branch, read right after the call.
-  A passing evidence entry counts only when such a run matches it: the same command (whitespace aside), on the commit its `sha` names.
-  When the anchor reads as a command (a code span that does, or a whole anchor starting with a builtin, a path or an executable on `PATH`), the run must contain it and its exit status must be the anchor's, so `npm test | tail` without `set -o pipefail`, `npm test || true` and `npm test; echo` do not count.
-  A prose anchor needs only the matching run.
+  While a bound todo is open, the ledger records a `todo/witness` entry for each `bash` call, and each `MonitorCreate` monitor (pi-loop-monitor) for long checks, that the session runs in a checkout of a bound branch at its head with no uncommitted change to tracked files, that ends with exit 0, and whose head did not move meanwhile. The checkout is the session's directory (the pi process's for a monitor) or the one a single leading `cd <dir> &&` names. Runs elsewhere record nothing.
+  A passing evidence entry counts only when such a run matches it: the same command (whitespace aside, with or without the leading `cd` and trailing redirections), on the commit its `sha` names.
+  The run must be an anchor command alone, optionally with extra arguments other than `--help`, `-h` and `--version`: no chain, pipe, expansion, comment, function or alias. Each command of an anchor needs its own run on the same commit.
+  An anchor's commands are its code spans or, with none, the anchor itself (or each `&&`-joined command) when it is a plain command with no prose words; nothing is looked up on `PATH`. A prose anchor accepts any plain run.
   See [CONTRACT.md](CONTRACT.md#witnessed-runs-todowitness).
+- While a bound todo is open, its anchor's commands cannot change, and a completion is judged against the anchor as it stood before the completing call.
 - The merged and deleted-branch exemptions, and a launch's rebinding of a merged branch, count only witnessed commits of the branch's own work.
 - The ledger owns `metadata.witnessed`: a `todo` call or import that sets it is refused.
-- A refused completion says to run the anchor in this session on the head, and that relayed results do not count. When evidence on the head exists, it says why it was not witnessed.
-- Behaviour change: hand-written evidence, a failed run, a run on an older head, and a run another session made (a worker's, relayed by its coordinator, or one copied into a fork) no longer complete a bound todo. Todos without a binding are unaffected.
+- A refused completion says to run the anchor in this session on the head, alone and on a clean checkout, that relayed results do not count, and that long checks go under `MonitorCreate`. When evidence on the head exists, it says why it was not witnessed. A launch that keeps a binding says the launching session must have witnessed the tested commit.
+- Behaviour change: hand-written evidence, a failed run, a run on an older head, in another checkout or on uncommitted changes, a piped or chained run, and a run another session made (a worker's, relayed by its coordinator, or one copied into a fork) no longer complete a bound todo. Todos without a binding are unaffected.
 
 ## 0.13.0
 
