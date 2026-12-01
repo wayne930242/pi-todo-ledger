@@ -7,6 +7,7 @@ import type { TaskAction, TaskMutationParams } from "../tool/types.ts";
 import { CHANGED_EVENT, type GuardOp, SNAPSHOT_ENTRY_TYPE, toChangedEvent, toSnapshot } from "./contract.ts";
 import type { TransferJournal } from "./transfer-journal.ts";
 import type { GuardRegistry } from "./guards.ts";
+import { headEvidenceRefusal } from "./head-evidence.ts";
 import { changedTasks, type NamespaceRegistry } from "./namespaces.ts";
 
 // If even the physical snapshot cannot be read back, no writer using this process's live slot may replace it.
@@ -41,7 +42,10 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 			commitState(sessionId, result.state);
 			return buildToolResult(action, input, result.state, result.op);
 		}
-		const refusal = namespaces.check(changedTasks(result.op, input, result.state, before)) ?? (await guards.check(guardChange));
+		const refusal =
+			namespaces.check(changedTasks(result.op, input, result.state, before)) ??
+			(await headEvidenceRefusal(result.op, before, result.state)) ??
+			(await guards.check(guardChange));
 		if (refusal) return refuse(action, input, before, refusal);
 		if (signal?.aborted) return refuse(action, input, before, ABORTED);
 		if (onOriginalBranch && !onOriginalBranch()) return branchRefusal();

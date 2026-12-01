@@ -39,6 +39,7 @@ import { FLOW_TOOL_NAME, registerFlowTool } from "./flow/tool.ts";
 import { makeCommitNow, makeFinishCall } from "./ledger/finish-call.ts";
 import { TransferWriters } from "./ledger/transfer-writers.ts";
 import { GuardRegistry } from "./ledger/guards.ts";
+import { BOUND_BRANCH, validateBoundBranch } from "./ledger/head-evidence.ts";
 import { registerHerdrOwner } from "./ledger/herdr-owner.ts";
 import { registerHerdrSpend } from "./ledger/herdr-spend.ts";
 import { NamespaceRegistry } from "./ledger/namespaces.ts";
@@ -204,6 +205,7 @@ export default function (
 	// `todo:ready` asks the ones that loaded before this extension to register again.
 	const namespaces = new NamespaceRegistry();
 	namespaces.own(FLOW_NAMESPACE, validateFlowMetadata);
+	namespaces.own(BOUND_BRANCH, validateBoundBranch);
 	const guards = new GuardRegistry(options.guardTimeoutMs ?? GUARD_TIMEOUT_MS);
 	pi.events.on(NAMESPACE_EVENT, (payload) => {
 		const ignored = namespaces.register(payload);

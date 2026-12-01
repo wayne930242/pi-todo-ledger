@@ -1,10 +1,13 @@
+import { resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { withSessionLock } from "../state/session-lock.ts";
 import { applyTaskMutation } from "../state/state-reducer.ts";
 import { getState, listGeneration, sid } from "../state/store.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { FinishCall } from "./finish-call.ts";
+import { launchBranch } from "./git-branch.ts";
 import { runningGuard } from "./guards.ts";
+import { BOUND_BRANCH } from "./head-evidence.ts";
 
 import { bindRun, history, runOfPath } from "./herdr-runs.ts";
 
@@ -59,6 +62,9 @@ export function registerHerdrOwner(pi: ExtensionAPI, finish: FinishCall) {
 			structuredContent: event.structuredContent,
 		});
 		if (runningGuard(session)) return warn("cannot update the list from its own change guard");
+		// A launch into a linked worktree binds the todo to that worktree's branch (head-evidence.ts); a resume keeps the binding it has.
+		const dir = resume ? undefined : record(d.worktree) && nonblank(d.worktree.path) ? d.worktree.path : nonblank(event.input.cwd) ? resolve(ctx.cwd, event.input.cwd) : undefined;
+		const boundBranch = dir ? await launchBranch(dir, ctx.cwd) : undefined;
 		try {
 			return await withSessionLock(session, async () => {
 				const before = getState(session);
@@ -70,7 +76,7 @@ export function registerHerdrOwner(pi: ExtensionAPI, finish: FinishCall) {
 					: before.tasks.find(t => t.uid === (pinned?.uid ?? item));
 				if (!task || task.status === "deleted") return;
 				const herdr = bindRun(task.metadata?.herdr, run);
-				const params = { action: "update", id: task.id, owner: herdr.name, metadata: { herdr } };
+				const params = { action: "update", id: task.id, owner: herdr.name, metadata: { herdr, ...(boundBranch ? { [BOUND_BRANCH]: boundBranch } : {}) } };
 				const result = await finish(session, ctx.cwd, "update", params, before, applyTaskMutation(before, "update", params));
 				if (result.details.error) return warn(result.details.error);
 			});

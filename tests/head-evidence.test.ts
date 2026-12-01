@@ -1,0 +1,193 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { load, snapshots, text, type Harness } from "./harness.ts";
+
+const git = (cwd: string, ...args: string[]) =>
+	execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args], {
+		cwd,
+		encoding: "utf8",
+		env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" },
+	}).trim();
+
+/** A repository on `main` with a linked worktree on `feat/x` two commits ahead: `older`, then `head`. */
+function repo(t: TestContext) {
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "ledger-head-")));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const main = join(dir, "main");
+	const wt = join(dir, "wt");
+	execFileSync("git", ["init", "-q", "-b", "main", main]);
+	git(main, "commit", "-q", "--allow-empty", "-m", "base");
+	git(main, "worktree", "add", "-q", "-b", "feat/x", wt);
+	git(wt, "commit", "-q", "--allow-empty", "-m", "older");
+	const older = git(wt, "rev-parse", "HEAD");
+	git(wt, "commit", "-q", "--allow-empty", "-m", "head");
+	const head = git(wt, "rev-parse", "HEAD");
+	return { dir, main, wt, older, head, gitDir: join(main, ".git") };
+}
+
+const last = (h: Harness) => snapshots(h.branch).at(-1)!.tasks[0];
+
+/** One in-progress todo bound to `feat/x` of the repository at `repoPath`. */
+async function bound(repoPath: string, extra: Record<string, unknown> = {}) {
+	const h = load();
+	await h.call({ action: "create", subject: "Port the parser", anchor: "npm test" });
+	const r = await h.call({ action: "update", id: 1, status: "in_progress", metadata: { boundBranch: { repo: repoPath, ref: "feat/x", ...extra } } });
+	assert.equal(r.isError, undefined, text(r));
+	return h;
+}
+
+test("a bound todo with no evidence is refused, and stays open", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt);
+	const r = await h.call({ action: "update", id: 1, status: "completed" });
+	assert.equal(r.isError, true);
+	const message = text(r);
+	assert.match(message, /#1/);
+	assert.match(message, /feat\/x/);
+	assert.ok(message.includes(r0.head), message);
+	assert.match(message, /no passing evidence/i);
+	assert.equal(last(h).status, "in_progress");
+});
+
+test("evidence on an older commit is refused, naming the head and the commits seen", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt);
+	const r = await h.call({ action: "update", id: 1, status: "completed", evidence: [{ command: "npm test", sha: r0.older, result: "pass" }] });
+	assert.equal(r.isError, true);
+	const message = text(r);
+	assert.ok(message.includes(r0.head), message);
+	assert.ok(message.includes(r0.older.slice(0, 12)), message);
+	assert.match(message, /run the anchor/i);
+	assert.equal(last(h).status, "in_progress");
+	assert.equal(last(h).evidence, undefined, "a refused call records nothing");
+});
+
+test("failing evidence on the head is refused", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt);
+	const r = await h.call({ action: "update", id: 1, status: "completed", evidence: [{ command: "npm test", sha: r0.head, result: "fail" }] });
+	assert.equal(r.isError, true, text(r));
+});
+
+test("passing evidence on the head completes, in the same call or an earlier one, by full or short sha", async (t) => {
+	const r0 = repo(t);
+	const same = await bound(r0.wt);
+	const r = await same.call({ action: "update", id: 1, status: "completed", evidence: [{ command: "npm test", sha: r0.head, result: "pass" }] });
+	assert.equal(r.isError, undefined, text(r));
+	assert.equal(last(same).status, "completed");
+
+	const earlier = await bound(r0.gitDir);
+	await earlier.call({ action: "update", id: 1, evidence: [{ command: "npm test", sha: r0.head.slice(0, 7).toUpperCase(), result: "pass" }] });
+	const done = await earlier.call({ action: "update", id: 1, status: "completed" });
+	assert.equal(done.isError, undefined, text(done));
+});
+
+test("a sha prefix shorter than seven characters does not count", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt);
+	const r = await h.call({ action: "update", id: 1, status: "completed", evidence: [{ command: "npm test", sha: r0.head.slice(0, 6), result: "pass" }] });
+	assert.equal(r.isError, true, text(r));
+});
+
+test("a todo bound to no branch completes as before", async () => {
+	const h = load();
+	await h.call({ action: "create", subject: "Plain" });
+	const r = await h.call({ action: "update", id: 1, status: "completed" });
+	assert.equal(r.isError, undefined, text(r));
+	assert.equal(last(h).status, "completed");
+});
+
+test("an unreadable repository refuses with its reason", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(join(r0.dir, "gone"));
+	const r = await h.call({ action: "update", id: 1, status: "completed", evidence: [{ command: "npm test", sha: r0.head, result: "pass" }] });
+	assert.equal(r.isError, true);
+	assert.match(text(r), /cannot be read/);
+	assert.ok(text(r).includes(join(r0.dir, "gone")), text(r));
+});
+
+test("a missing branch refuses with its reason when no tested commit is in the base", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.main, { base: "main" });
+	git(r0.main, "worktree", "remove", "--force", r0.wt);
+	git(r0.main, "branch", "-D", "feat/x");
+	const r = await h.call({ action: "update", id: 1, status: "completed", evidence: [{ command: "npm test", sha: r0.head, result: "pass" }] });
+	assert.equal(r.isError, true);
+	assert.match(text(r), /no longer exists/);
+	assert.match(text(r), /main/);
+});
+
+test("a merged branch completes: its head is in the base, or, once deleted, a tested commit is", async (t) => {
+	const r0 = repo(t);
+	git(r0.main, "merge", "-q", "--ff-only", "feat/x");
+	// Merged but still present: no evidence needed, the base holds its head. The base defaults to `main`.
+	const present = await bound(r0.wt);
+	const r = await present.call({ action: "update", id: 1, status: "completed" });
+	assert.equal(r.isError, undefined, text(r));
+
+	git(r0.main, "worktree", "remove", "--force", r0.wt);
+	git(r0.main, "branch", "-d", "feat/x");
+	const gone = await bound(r0.gitDir);
+	const none = await gone.call({ action: "update", id: 1, status: "completed" });
+	assert.equal(none.isError, true, "a deleted branch with no tested commit cannot show it merged");
+	const ok = await gone.call({ action: "update", id: 1, status: "completed", evidence: [{ command: "npm test", sha: r0.older, result: "pass" }] });
+	assert.equal(ok.isError, undefined, text(ok));
+});
+
+test("an open todo keeps its binding; it may be rebound, deleted, or unbound once closed", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt);
+	const unbind = await h.call({ action: "update", id: 1, status: "completed", metadata: { boundBranch: null } });
+	assert.equal(unbind.isError, true);
+	assert.match(text(unbind), /binding/);
+	const rebind = await h.call({ action: "update", id: 1, metadata: { boundBranch: { repo: r0.main, ref: "main" } } });
+	assert.equal(rebind.isError, undefined, text(rebind));
+	const del = await h.call({ action: "delete", id: 1 });
+	assert.equal(del.isError, undefined, text(del));
+	const cancel = await bound(r0.wt);
+	const tomb = await cancel.call({ action: "update", id: 1, status: "deleted" });
+	assert.equal(tomb.isError, undefined, text(tomb));
+});
+
+test("metadata.boundBranch must name a repository and a branch", async () => {
+	const h = load();
+	await h.call({ action: "create", subject: "Shape" });
+	for (const value of ["feat/x", { ref: "feat/x" }, { repo: "relative/path", ref: "feat/x" }, { repo: "/r", ref: "" }, { repo: "/r", ref: "x", extra: 1 }]) {
+		const r = await h.call({ action: "update", id: 1, metadata: { boundBranch: value } });
+		assert.equal(r.isError, true, JSON.stringify(value));
+		assert.match(text(r), /metadata\.boundBranch refused #1/);
+	}
+});
+
+const launch = async (h: Harness, item: string, input: Record<string, unknown>) => {
+	await h.fire("tool_call", { toolName: "subagent", toolCallId: "launch", input: { item, ...input } });
+	await h.fire("tool_result", {
+		toolName: "subagent", toolCallId: "launch", input: { item, ...input },
+		details: { id: "run-1", name: "worker", status: "started", item }, content: [{ type: "text", text: "started" }], isError: false,
+	});
+};
+
+test("a launch into a linked worktree binds the todo to that worktree's branch", async (t) => {
+	const r0 = repo(t);
+	const h = load({ cwd: r0.main });
+	await h.call({ action: "create", subject: "Port" });
+	await launch(h, last(h).uid as string, { cwd: r0.wt });
+	assert.deepEqual((last(h).metadata as Record<string, unknown>).boundBranch, { repo: r0.gitDir, ref: "feat/x", worktree: r0.wt });
+	const r = await h.call({ action: "update", id: 1, status: "completed" });
+	assert.equal(r.isError, true, "the launch binding is enforced");
+});
+
+test("a launch without a cwd, into the parent's own checkout, or into a main checkout binds no branch", async (t) => {
+	const r0 = repo(t);
+	for (const [cwd, input] of [[r0.main, {}], [r0.wt, { cwd: r0.wt }], [r0.wt, { cwd: r0.main }]] as const) {
+		const h = load({ cwd });
+		await h.call({ action: "create", subject: "Scout" });
+		await launch(h, last(h).uid as string, input);
+		assert.equal(last(h).owner, "worker", "the owner binding still happens");
+		assert.equal((last(h).metadata as Record<string, unknown>).boundBranch, undefined, JSON.stringify(input));
+	}
+});
