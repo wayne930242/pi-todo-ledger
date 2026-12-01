@@ -59,11 +59,12 @@ A bound todo completes only when it carries a passing evidence entry whose `sha`
 
 Since 0.14.0 that entry counts only if the session ran its command itself.
 While a bound todo is open, the ledger watches the session's `bash` calls and `MonitorCreate` monitors (for checks longer than a bash call may run).
-A run is recorded in a [`todo/witness`](CONTRACT.md#witnessed-runs-todowitness) entry when it ran in a checkout of the bound branch at its head, ended with exit 0, and the checkout had no uncommitted change and no untracked file before and after it, with the head unmoved.
+A run is recorded in a [`todo/witness`](CONTRACT.md#witnessed-runs-todowitness) entry when it ran in a checkout of the bound branch at its head with no uncommitted change and no untracked file, ended with exit 0, and left the head and tracked files as they were (new untracked output, such as a coverage report, is allowed).
 It runs in the session's directory, or in the one a single leading `cd <dir> &&` names.
 The evidence's `command` must name that run, with or without its leading `cd` and trailing redirections, and its `sha` the commit it ran on.
 The run must be the anchor's command alone, optionally with extra arguments: `npm test -- parser` counts for `npm test`, but `npm test | tail`, `npm test || true`, `echo npm test` and `npm test --help` do not.
-A bound todo's anchor must name its check as commands in code spans (`` `npm test` and `npm run check` ``); each needs its own run on the head.
+A bound todo's anchor must name its check as commands in code spans, one command with its arguments per span (`` `npm test` and `npm run check` ``); each needs its own run on the head. One-word spans such as `` `main` `` are no command.
+Completing a bound todo lists the witnessed runs that tested it.
 A bound todo whose anchor names no command cannot complete; put a check that is no command, such as a visual check or the boss's acceptance, in a separate todo that is not bound.
 A bound anchor without a command may gain its commands once (a launch into a worktree warns when it binds such a todo); after that they cannot change while the todo is open.
 A run that failed, a run in another checkout or session such as a worker's, and a result an agent relays do not count.

@@ -354,13 +354,14 @@ The ledger watches two kinds of run while any todo of the session is open (`pend
 #### Which runs are recorded
 
 Before the run, in its `tool_call` handler, the ledger reads the checkout the command runs in. For `bash` that is the session's directory (`ctx.cwd`), for a monitor the pi process's directory (where its shell starts), or in either case the directory of one leading `cd <dir> &&` (relative to it, `~` for home).
-It reads the checkout's `HEAD` and shared git directory, then matches the open bindings in parallel: a binding matches when it is the same repository (the same shared git directory) and its branch head is that `HEAD`.
+It considers only the open bound todos whose anchor has a command part the command runs (see [Matching evidence to runs](#matching-evidence-to-runs)); a run of no such command, such as `ls` or `cat`, reads no git.
+It reads the checkout's `HEAD` and shared git directory, then matches those todos' bindings in parallel: a binding matches when it is the same repository (the same shared git directory, read once per `repo` path) and its branch head is that `HEAD`.
 Only for a match does it run `git status --porcelain --untracked-files=normal`, which must print nothing: no uncommitted change and no untracked file (an untracked file may be a new module the head lacks); ignored files do not count.
 
 A `bash` run is recorded when the call ends with exit 0 (no error result, `exit_code` 0).
 A monitor is recorded when pi-loop-monitor's `monitor:finished` event on `pi.events` says status `completed` and exit code 0.
 `monitor:started` names no tool call, so the ledger ties a monitor to the one `MonitorCreate` call of the session pending on the same command; when two calls are pending on the same command, neither monitor is recorded.
-Either way, when the run ends, `HEAD` must still be that head and the checkout must still be clean.
+Either way, when the run ends, `HEAD` must still be that head, and `git status` may list only new untracked paths: output the run wrote itself, such as a coverage report, since the checkout had none when it started. Any other line, a changed, staged or deleted tracked file, refuses.
 A stopped or failed monitor, and a monitor this session did not start, are not recorded.
 The ledger then appends one custom entry to the session branch:
 
@@ -395,7 +396,7 @@ These do not:
 #### Matching evidence to runs
 
 When a bound todo completes, it is judged against its anchor as it stood before the completing call.
-A bound todo whose anchor has no command part cannot complete; the refusal says: "a branch-bound todo's anchor must name its check as a command in backticks (e.g. `npm test`); put a non-command check (visual check, the boss's acceptance) in a separate todo that is not bound".
+A bound todo whose anchor has no command part cannot complete; the refusal, and the notice of a launch that binds such a todo, say: "a branch-bound todo's anchor must name its check as a command in backticks (e.g. `npm test`); put a non-command check (visual check, the boss's acceptance) in a separate todo that is not bound. Write one command per code span, with its arguments (`npm test` and `npm run check`, not `npm test && npm run check`, and not one word such as `main`)".
 Each passing evidence entry on a commit counts only when one of the session's witnessed runs matches it:
 
 - the entry's `command`, with every run of whitespace made one space, is the run's command, or the run's plain command without its leading `cd` and redirections;
@@ -404,15 +405,16 @@ Each passing evidence entry on a commit counts only when one of the session's wi
 
 A commit is tested when every command part of the anchor has such a run on it, each part its own run.
 Extra arguments can narrow a check (`npm test -- --test-name-pattern=zzz` runs no test); the ledger accepts them, and they stay visible in the evidence's `command` for whoever reads it.
+A completing update's result lists the witnessed runs that tested the todo's commits (`#3 completed on runs this session witnessed: "npm test" on c986d17a7fc4 in /Users/me/.herdr/worktrees/app/feat-parser.`), so a coordinator or reviewer sees the check used.
 
 #### Anchor command parts
 
-An anchor's command parts are its code spans that name a command: the span is a plain run, and its first word, after any `NAME=value` assignments, is a lower-case name (letters, digits, `_`, `+`, `-`) or a path starting with `./`, `../`, `/` or `~/`.
-So `` `npm test` ``, `` `./scripts/check.sh` `` and `` `CI=1 npm test` `` are parts, while `` `feat/x` ``, `` `package.json` `` and `` `metadata.boundBranch` `` are not and never block completion.
+An anchor's command parts are its code spans that name a command: the span is a plain run, and after any `NAME=value` assignments it starts with a path (`./`, `../`, `/` or `~/`), or with a lower-case name (letters, digits, `_`, `+`, `-`) followed by at least one argument.
+So `` `npm test` ``, `` `make check` ``, `` `./scripts/check.sh` `` and `` `CI=1 npm test` `` are parts. `` `feat/x` ``, `` `package.json` ``, `` `metadata.boundBranch` `` and one-word spans such as `` `main` ``, `` `src` `` or `` `true` `` are not, so they neither lock the anchor nor need a run. A span that holds several commands (`` `npm test && npm run check` ``) is no part either: write one command per code span.
 Text outside code spans is never a command: `npm test passes` written without backticks has no part.
 Nothing is looked up on `PATH`, so the same anchor reads the same on every machine.
 
-While a bound todo is open, a `todo` call cannot change its anchor's command parts. Text around the same spans may change. An anchor with no part may gain parts once, so a todo bound with a prose anchor can still name its check; after that the parts stay.
+While a bound todo is open, a `todo` call cannot change its anchor's command parts. Text around the same spans may change. An anchor with no part may gain parts once, so a todo bound with a prose anchor can still name its check; after that the parts stay. The update that does so says on its result that the anchor's command was set after binding.
 A launch that binds a todo whose anchor has no part says so on its result, so the launcher can set the command before the worker finishes.
 That one edit is no weaker than the alternative: a todo that could not gain a command would be deleted and redone unbound, with no check at all. The anchor stays visible on the todo.
 
