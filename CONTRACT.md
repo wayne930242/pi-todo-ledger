@@ -329,7 +329,7 @@ Evidence shas the repository does not know are skipped; when `git merge-base --i
 Otherwise the call is refused and nothing changes. The refusal names the todo, the branch, its head sha and the evidence shas seen, or why the evidence on the head was not witnessed, and says to run the anchor on the head in this session and record it:
 
 ```text
-Error: #3 "Port the parser" is bound to branch feat/parser in /Users/me/projects/app/.git, whose head is c986d17a7fc4eac254bba796e7ddf6d2025b50b7. Its passing evidence names other commits: e780e97ac. The branch is not merged into main. Run the anchor (npm test -- parser) yourself in this session on the head c986d17a7fc4eac254bba796e7ddf6d2025b50b7; relayed results do not count. Then record the command you ran as evidence { command, sha: "c986d17a7fc4eac254bba796e7ddf6d2025b50b7", result: "pass" }, in the update that completes the todo or before it. Run it alone on a clean checkout of the branch; a check longer than a bash call may take goes under MonitorCreate in this session, whose exit-0 finish counts the same.
+Error: #3 "Port the parser" is bound to branch feat/parser in /Users/me/projects/app/.git, whose head is c986d17a7fc4eac254bba796e7ddf6d2025b50b7. Its passing evidence names other commits: e780e97ac. The branch is not merged into main. Run the anchor (`npm test -- parser`) yourself in this session on the head c986d17a7fc4eac254bba796e7ddf6d2025b50b7; relayed results do not count. Then record the command you ran as evidence { command, sha: "c986d17a7fc4eac254bba796e7ddf6d2025b50b7", result: "pass" }, in the update that completes the todo or before it. Run it alone on a clean checkout of the branch; a check longer than a bash call may take goes under MonitorCreate in this session, whose exit-0 finish counts the same.
 ```
 
 A squash or rebase merge leaves the branch's own commits out of the base, so a branch merged that way and then deleted meets none of the rules.
@@ -351,9 +351,16 @@ The ledger watches two kinds of run while any todo of the session is open (`pend
 - a call of pi's `bash` tool, including nested calls a tool makes through `ctx.executeTool`;
 - a `MonitorCreate` call of pi-loop-monitor, for a check longer than a bash call may run.
 
+#### Which runs are recorded
+
 Before the run, in its `tool_call` handler, the ledger reads the checkout the command runs in. For `bash` that is the session's directory (`ctx.cwd`), for a monitor the pi process's directory (where its shell starts), or in either case the directory of one leading `cd <dir> &&` (relative to it, `~` for home).
-The run is a candidate when that checkout belongs to the bound repository (the same shared git directory), has the head of a bound todo's branch as its `HEAD`, and has no change to tracked files (`git status --porcelain --untracked-files=no` prints nothing; untracked files do not matter).
-A `bash` run is recorded when the call ends with exit 0 (no error result, `exit_code` 0). A monitor is recorded when pi-loop-monitor's `monitor:finished` event on `pi.events` says status `completed` and exit code 0. The `MonitorCreate` call of this session is tied to its monitor by the `monitor:started` event that call emits for the same command. Either way the run counts only if `HEAD` is still that head when it ends.
+It reads the checkout's `HEAD` and shared git directory, then matches the open bindings in parallel: a binding matches when it is the same repository (the same shared git directory) and its branch head is that `HEAD`.
+Only for a match does it run `git status --porcelain --untracked-files=normal`, which must print nothing: no uncommitted change and no untracked file (an untracked file may be a new module the head lacks); ignored files do not count.
+
+A `bash` run is recorded when the call ends with exit 0 (no error result, `exit_code` 0).
+A monitor is recorded when pi-loop-monitor's `monitor:finished` event on `pi.events` says status `completed` and exit code 0.
+`monitor:started` names no tool call, so the ledger ties a monitor to the one `MonitorCreate` call of the session pending on the same command; when two calls are pending on the same command, neither monitor is recorded.
+Either way, when the run ends, `HEAD` must still be that head and the checkout must still be clean.
 A stopped or failed monitor, and a monitor this session did not start, are not recorded.
 The ledger then appends one custom entry to the session branch:
 
@@ -362,28 +369,54 @@ The ledger then appends one custom entry to the session branch:
 ```
 
 `heads` names each open binding whose branch head the checkout had, all with that one sha. Bindings of other branches and repositories are left out.
-A run on a dirty checkout, or whose `HEAD` moved while it ran, is not recorded, and a `bash` result (or the `MonitorCreate` result, for a dirty checkout) gets a `Todo witness:` line saying why. A git read that gives no answer is said the same way, once per session.
+A run on a dirty checkout, one whose checkout changed or whose `HEAD` moved while it ran, and two monitors told apart by nothing are not recorded; a `bash` result (or the `MonitorCreate` result, where the reason is known at the start) gets a `Todo witness:` line saying why. A git read that gives no answer is said the same way, once per session.
 A command that is no plain run (below), a command over 8192 characters, a run in a checkout of no bound branch, and every call of a session with no open bound todo record nothing; a session with no open bound todo reads no git.
 
-A plain run is one command: after one leading `cd <dir> &&` and trailing redirections (`2>&1`, `> log`, `>>log`, `< in`) are set aside, what remains must be words only.
-No other operator (`;`, `|`, `&&`, `||`, `&`, `(`, a newline), no `$` or backtick (also inside double quotes), no comment, and no `{`, `}` or `!` word; so no chain, pipe, function, alias or trap can stand in for the command or hide its exit status.
+#### Which run forms count
 
-When a bound todo completes, it is judged against its anchor as it stood before the completing call. Each passing evidence entry on a commit counts only when one of the session's witnessed runs matches it:
+A plain run is one command: after one leading `cd <dir> &&` and trailing redirections are set aside, what remains must be words only.
+
+These count, under `bash` or `MonitorCreate` alike, for the anchor command `npm test`:
+
+- `npm test`, and with extra arguments: `npm test -- parser`;
+- one leading `cd`: `cd /path/to/worktree && npm test`;
+- trailing redirections: `npm test > /tmp/log 2>&1`, `npm test >>log`, `npm test 2>/dev/null`, `npm test < in`.
+
+These do not:
+
+- a pipe, even with `set -o pipefail`: `npm test 2>&1 | tail`, `npm test | tee log`;
+- a chain or list: `npm test; echo done`, `npm test || true`, `npm test && npm run check` (it counts for neither part), `wrapper.sh && cd <dir> && npm test`, a background `&`, a newline;
+- a wrapper or prefix the anchor does not have: `timeout 600 npm test`, `env CI=1 npm test`, `CI=1 npm test`, `time npm test`, `npx npm test` (they count only when the anchor is written that way, such as `` `CI=1 npm test` ``);
+- an expansion anywhere, also inside double quotes: `cd $WT && npm test`, `npm test "$(date)"`, a backtick;
+- a comment, group, negation, subshell, function, alias or trap: `true # npm test`, `{ npm test; }`, `! npm test`, `(npm test)`, `npm() { :; }; npm test`;
+- a help or version request: `npm test --help`, `-h`, `--version`;
+- another command: `pnpm test`, `npm test-not-really`, `echo npm test`.
+
+#### Matching evidence to runs
+
+When a bound todo completes, it is judged against its anchor as it stood before the completing call.
+A bound todo whose anchor has no command part cannot complete; the refusal says: "a branch-bound todo's anchor must name its check as a command in backticks (e.g. `npm test`); put a non-command check (visual check, the boss's acceptance) in a separate todo that is not bound".
+Each passing evidence entry on a commit counts only when one of the session's witnessed runs matches it:
 
 - the entry's `command`, with every run of whitespace made one space, is the run's command, or the run's plain command without its leading `cd` and redirections;
 - a head in the run's `heads` starts with the entry's `sha`, which is then the commit it tested; a head is matched by its sha alone, so a binding whose `repo` moved to another clone keeps its runs;
-- the run runs one of the anchor's command parts alone: as plain runs, its words start with the part's words (a part's own leading `cd` and redirections set aside), and any words after them are extra arguments other than `--help`, `-h` and `--version`. For an anchor with no command part, any plain run without those three words counts.
+- the run runs one of the anchor's command parts alone: as plain runs, its words start with the part's words (a part's own leading `cd` and redirections set aside), and any words after them are extra arguments other than `--help`, `-h` and `--version`.
 
-A commit is tested when every command part of the anchor has such a run on it, each part its own run: `npm test && npm run check` run as one command counts for neither part.
+A commit is tested when every command part of the anchor has such a run on it, each part its own run.
+Extra arguments can narrow a check (`npm test -- --test-name-pattern=zzz` runs no test); the ledger accepts them, and they stay visible in the evidence's `command` for whoever reads it.
 
-An anchor's command parts are all its code spans (`` `npm test` ``).
-With no code span, the whole anchor is one part when it is a plain command as an anchor: it parses as a plain run, its first word after any `NAME=value` assignments is in lower case (letters, digits and `._+-/~`), and no later word is one of these prose words, in any case, or ends a clause (a letter followed by `.`, `,`, `:`, `!` or `?`):
-a, an, the, and, or, but, if, then, than, so, is, are, was, were, be, been, being, it, its, this, that, these, those, there, here, now, when, after, before, while, with, without, on, in, of, for, to, from, at, by, as, every, each, both, no, not, still, again, also, only, should, must, will, can, sure, pass, passes, passed, passing, green, red, works, working, succeeds, succeed, fails, failing, returns, prints, ok, okay, done.
-An anchor that joins such commands with `&&` (`npm test && npm run check`, one leading `cd <dir>` kept with the command after it) gives one part per command.
-Anything else is prose ("make sure tests pass", "git diff is clean", "Run npm test"), and so is a todo without an anchor.
+#### Anchor command parts
+
+An anchor's command parts are its code spans that name a command: the span is a plain run, and its first word, after any `NAME=value` assignments, is a lower-case name (letters, digits, `_`, `+`, `-`) or a path starting with `./`, `../`, `/` or `~/`.
+So `` `npm test` ``, `` `./scripts/check.sh` `` and `` `CI=1 npm test` `` are parts, while `` `feat/x` ``, `` `package.json` `` and `` `metadata.boundBranch` `` are not and never block completion.
+Text outside code spans is never a command: `npm test passes` written without backticks has no part.
 Nothing is looked up on `PATH`, so the same anchor reads the same on every machine.
 
-While a bound todo is open, a `todo` call cannot change its anchor's command parts: an anchor with command parts may change only to text with the same parts (for example the same command put in a code span), and an anchor with none may gain some.
+While a bound todo is open, a `todo` call cannot change its anchor's command parts. Text around the same spans may change. An anchor with no part may gain parts once, so a todo bound with a prose anchor can still name its check; after that the parts stay.
+A launch that binds a todo whose anchor has no part says so on its result, so the launcher can set the command before the worker finishes.
+That one edit is no weaker than the alternative: a todo that could not gain a command would be deleted and redone unbound, with no check at all. The anchor stays visible on the todo.
+
+#### Sessions and persistence
 
 Only the session that ran the command counts it: the ledger skips an entry whose `data.session` is not the session's id, so the entries a fork copies from its parent count for the parent, not the fork, and a subagent's runs never count for its launcher.
 Only entries on the session's current branch count. They persist with the session: replay and `/reload` read them and judge nothing again.

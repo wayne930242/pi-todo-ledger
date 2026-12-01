@@ -59,13 +59,13 @@ A bound todo completes only when it carries a passing evidence entry whose `sha`
 
 Since 0.14.0 that entry counts only if the session ran its command itself.
 While a bound todo is open, the ledger watches the session's `bash` calls and `MonitorCreate` monitors (for checks longer than a bash call may run).
-A run is recorded in a [`todo/witness`](CONTRACT.md#witnessed-runs-todowitness) entry when it ran in a checkout of the bound branch at its head, with no uncommitted change to tracked files, ended with exit 0, and the head did not move meanwhile.
+A run is recorded in a [`todo/witness`](CONTRACT.md#witnessed-runs-todowitness) entry when it ran in a checkout of the bound branch at its head, ended with exit 0, and the checkout had no uncommitted change and no untracked file before and after it, with the head unmoved.
 It runs in the session's directory, or in the one a single leading `cd <dir> &&` names.
 The evidence's `command` must name that run, with or without its leading `cd` and trailing redirections, and its `sha` the commit it ran on.
 The run must be the anchor's command alone, optionally with extra arguments: `npm test -- parser` counts for `npm test`, but `npm test | tail`, `npm test || true`, `echo npm test` and `npm test --help` do not.
-Write an anchor's commands in code spans (`` `npm test` and `npm run check` ``); each needs its own run on the head.
-An anchor that is a sentence ("parser handles nested input") accepts any plain run.
-While the todo is open, its anchor's commands cannot change.
+A bound todo's anchor must name its check as commands in code spans (`` `npm test` and `npm run check` ``); each needs its own run on the head.
+A bound todo whose anchor names no command cannot complete; put a check that is no command, such as a visual check or the boss's acceptance, in a separate todo that is not bound.
+A bound anchor without a command may gain its commands once (a launch into a worktree warns when it binds such a todo); after that they cannot change while the todo is open.
 A run that failed, a run in another checkout or session such as a worker's, and a result an agent relays do not count.
 Otherwise the ledger refuses the completion, names the head, and asks the agent to run the anchor itself on it.
 A launched branch merged into its base (`origin/HEAD`, else `main` or `master`) completes without evidence on its head only when the base also holds a tested commit of the branch's own work, made after the launch and tested by a recorded run.
