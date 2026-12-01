@@ -338,6 +338,7 @@ test("a launch that binds a todo whose anchor names no command warns the launche
 	})) as { content: Array<{ text?: string }> };
 	const said = result.content.map((c) => c.text ?? "").join("\n");
 	assert.match(said, /anchor names no command in backticks/);
+	assert.match(said, /one command per code span/);
 	assert.ok(said.includes("feat/x"), said);
 });
 
@@ -557,4 +558,13 @@ test("untracked output the run writes itself does not block witnessing; a tracke
 	rmSync(join(r0.wt, "report.txt"));
 	const edited = await bash(g, "npm test", 0, () => writeFileSync(join(r0.wt, "tracked.txt"), "edited\n"));
 	assert.match(edited, /changed while it ran/);
+});
+
+test("a span holding several commands is no part, and the refusal says one command per code span (R4-F004)", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt, "`npm test && npm run check`");
+	await bash(h, "npm test");
+	const r = await complete(h, "npm test", r0.head);
+	assert.equal(r.isError, true, text(r));
+	assert.match(text(r), /one command per code span/);
 });

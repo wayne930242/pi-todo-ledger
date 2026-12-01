@@ -115,7 +115,7 @@ export async function launchMayRebind(task: Task, runs: readonly Witness[]): Pro
 
 /** Why a bound todo whose anchor has no command part cannot complete; a launch that binds one says it too. */
 export const ANCHOR_MUST_NAME_A_COMMAND =
-	"a branch-bound todo's anchor must name its check as a command in backticks (e.g. `npm test`); put a non-command check (visual check, the boss's acceptance) in a separate todo that is not bound";
+	"a branch-bound todo's anchor must name its check as a command in backticks (e.g. `npm test`); put a non-command check (visual check, the boss's acceptance) in a separate todo that is not bound. Write one command per code span, with its arguments (`npm test` and `npm run check`, not `npm test && npm run check`, and not one word such as `main`)";
 
 /** Why bound `task` may not complete, or `undefined` when it may; a git read that gave no answer refuses. */
 async function judge(task: Task, binding: BoundBranch, runs: readonly Witness[]): Promise<string | undefined> {
