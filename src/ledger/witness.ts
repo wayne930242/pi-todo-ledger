@@ -214,6 +214,7 @@ const names = (command: string, run: Witness) => normalize(run.command) === comm
 export function coverage(evidence: readonly Evidence[], anchor: string | undefined, runs: readonly Witness[]) {
 	const parts = anchorParts(anchor);
 	const covered = new Map<string, Set<number>>();
+	const used = new Map<string, Array<{ command: string; checkout?: string }>>();
 	const misses: Array<{ sha: string; why: string }> = [];
 	for (const entry of evidence) {
 		const sha = (entry.sha ?? "").trim().toLowerCase();
@@ -238,6 +239,9 @@ export function coverage(evidence: readonly Evidence[], anchor: string | undefin
 			const set = covered.get(head.sha) ?? new Set<number>();
 			for (const k of found) set.add(k);
 			covered.set(head.sha, set);
+			const runs = used.get(head.sha) ?? [];
+			if (!runs.some((r) => r.command === run.command && r.checkout === run.checkout)) runs.push({ command: run.command, ...(run.checkout ? { checkout: run.checkout } : {}) });
+			used.set(head.sha, runs);
 		}
 		if (!hit) {
 			const want = parts ? `the anchor's command ${parts.map((p) => `"${p}"`).join(" or ")}` : "a command of the anchor, which names none";
@@ -249,6 +253,8 @@ export function coverage(evidence: readonly Evidence[], anchor: string | undefin
 		/** Full shas of the commits every command part was witnessed on. */
 		tested: parts ? [...covered].filter(([, set]) => set.size === parts.length).map(([sha]) => sha) : [],
 		misses,
+		/** The witnessed runs that tested `sha`, a full sha: their commands and checkouts. */
+		used: (sha: string) => used.get(sha) ?? [],
 		/** The command parts no witnessed run covers on `sha`, a full sha. */
 		missing: (sha: string) => (parts ?? []).filter((_, k) => !covered.get(sha)?.has(k)),
 	};

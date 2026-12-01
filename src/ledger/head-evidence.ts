@@ -178,6 +178,26 @@ async function judgeRead(task: Task, binding: BoundBranch, runs: readonly Witnes
 	return `${who} cannot complete: its bound ${branch} no longer exists, and ${why}. If it was merged by squash or rebase, or deleted by mistake, ${restore}.`;
 }
 
+/**
+ * What a successful `update` of a bound todo should show its caller, or `undefined`: that the anchor's command was set after binding (the
+ * one edit anchorChange allows), and, on completion, the witnessed runs that tested its commits, so whoever reads the result sees the
+ * check that was used. `runs` is read only on completion.
+ */
+export function witnessNote(prev: Task | undefined, next: Task | undefined, runs: () => readonly Witness[]): string | undefined {
+	if (!prev || !next || !boundBranchOf(prev)) return undefined;
+	const notes: string[] = [];
+	const gained = !anchorParts(prev.anchor) && anchorParts(next.anchor);
+	if (gained) {
+		notes.push(`#${next.id}: its anchor's command was set after binding: ${gained.map((p) => `"${p}"`).join(" and ")}. It cannot change while the todo is open, and only witnessed runs of it complete the todo.`);
+	}
+	if (next.status === "completed" && prev.status !== "completed") {
+		const cov = coverage(next.evidence ?? [], prev.anchor, runs());
+		const checks = cov.tested.flatMap((sha) => cov.used(sha).map((r) => `"${r.command}" on ${sha.slice(0, 12)}${r.checkout ? ` in ${r.checkout}` : ""}`));
+		if (checks.length) notes.push(`#${next.id} completed on runs this session witnessed: ${checks.slice(0, MAX_LISTED).join("; ")}${checks.length > MAX_LISTED ? ` and ${checks.length - MAX_LISTED} more` : ""}.`);
+	}
+	return notes.length ? sanitizeTerminalText(notes.join("\n")) : undefined;
+}
+
 /** The fields of a binding that stay as they were made while its todo is open. `repo` may move to another clone once it cannot be read (repoChange); `worktree` may change. */
 const FROZEN = ["ref", "base", "start"] as const;
 

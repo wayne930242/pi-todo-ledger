@@ -317,6 +317,7 @@ test("a bound anchor without a command may gain one once, then its commands stay
 	const h = await bound(r0.wt, "npm test");
 	const r = await h.call({ action: "update", id: 1, anchor: "`npm test`" });
 	assert.equal(r.isError, undefined, text(r));
+	assert.match(text(r), /anchor's command was set after binding: "npm test"/, "the gain shows on the update result (R4-F002)");
 	const again = await h.call({ action: "update", id: 1, anchor: "`true`" });
 	assert.equal(again.isError, true, text(again));
 	const prose = await h.call({ action: "update", id: 1, anchor: "reviewed" });
@@ -324,6 +325,7 @@ test("a bound anchor without a command may gain one once, then its commands stay
 	await bash(h, "npm test");
 	const done = await complete(h, "npm test", r0.head);
 	assert.equal(done.isError, undefined, text(done));
+	assert.ok(text(done).includes(`witnessed: "npm test" on ${r0.head.slice(0, 12)} in ${r0.wt}`), `the completion echoes the check used (R4-F002): ${text(done)}`);
 });
 
 test("a launch that binds a todo whose anchor names no command warns the launcher (R3-F001)", async (t) => {
