@@ -15,7 +15,7 @@ import { baseOf, commitOf, contains, GitReadError, isBranchItself, unreadableRep
 export const BOUND_BRANCH = "boundBranch";
 
 export interface BoundBranch {
-	/** A path in the repository: its git directory (what a launch records) or any checkout of it. */
+	/** A path in the repository: its git directory (what a launch records) or any checkout of it. May move to another clone while the todo is open. */
 	repo: string;
 	/** The branch name, as `git branch` shows it. */
 	ref: string;
@@ -92,7 +92,7 @@ async function judgeRead(task: Task, binding: BoundBranch): Promise<string | und
 	const branch = `branch ${binding.ref} in ${binding.repo}`;
 	const unreadable = await unreadableRepo(binding.repo);
 	if (unreadable) {
-		return `${who} cannot complete: its bound ${branch} cannot be read: ${unreadable}. Restore the repository.`;
+		return `${who} cannot complete: its bound ${branch} cannot be read: ${unreadable}. Restore the repository, or point metadata.boundBranch.repo at a clone that holds ${binding.ref}.`;
 	}
 	if (binding.base !== undefined && (await isBranchItself(binding.repo, binding.base, binding.ref))) {
 		return `${who} cannot complete: base ${binding.base} is the branch itself, so it cannot show ${binding.ref} merged. Delete the todo if its binding is wrong.`;
@@ -130,8 +130,8 @@ async function judgeRead(task: Task, binding: BoundBranch): Promise<string | und
 	return `${who} cannot complete: its bound ${branch} no longer exists, and ${why}. If it was merged by squash or rebase, or deleted by mistake, ${restore}.`;
 }
 
-/** The fields of a binding that stay as they were made while its todo is open; `worktree` may change. */
-const FROZEN = ["repo", "ref", "base", "start"] as const;
+/** The fields of a binding that stay as they were made while its todo is open. `repo` may move to another clone and `worktree` may change. */
+const FROZEN = ["ref", "base", "start"] as const;
 
 /** Why `next` may not replace binding `prev` of an open todo through the `todo` tool, or `undefined`. */
 function bindingChange(prev: unknown, next: unknown): string | undefined {
@@ -150,8 +150,8 @@ export type BindingWriter = "tool" | "launch";
 
 /**
  * Why a call may not commit under the head-evidence rule, or `undefined`. A `todo` call may not set a binding's `start`, nor change
- * the binding of an open todo other than its `worktree` (deleting the todo stays allowed); a launch may. An `update` that completes a
- * bound todo is judged against its branch.
+ * the binding of an open todo other than its `repo` (a moved clone) and `worktree` (deleting the todo stays allowed); a launch may.
+ * An `update` that completes a bound todo is judged against its branch.
  */
 export async function headEvidenceRefusal(op: Op, before: TaskState, after: TaskState, writer: BindingWriter = "tool"): Promise<string | undefined> {
 	if (op.kind === "create" && writer === "tool") {

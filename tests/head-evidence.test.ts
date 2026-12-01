@@ -292,6 +292,22 @@ test("an open todo keeps its binding: no unbinding, no change of ref, base or st
 	assert.equal(tomb.isError, undefined, text(tomb));
 });
 
+test("an open todo may point its binding at another clone while the branch stays the same", async (t) => {
+	const r0 = repo(t);
+	const h = await launched(r0);
+	const clone = join(r0.dir, "clone");
+	execFileSync("git", ["clone", "-q", r0.main, clone]);
+	git(clone, "branch", "feat/x", "origin/feat/x");
+	git(r0.main, "worktree", "remove", "--force", r0.wt);
+	git(r0.main, "branch", "-D", "feat/x");
+	const moved = await h.call({ action: "update", id: 1, metadata: { boundBranch: { ...boundOf(h), repo: clone } } });
+	assert.equal(moved.isError, undefined, text(moved));
+	const both = await h.call({ action: "update", id: 1, metadata: { boundBranch: { ...boundOf(h), repo: r0.main, ref: "main" } } });
+	assert.equal(both.isError, true, "the ref still cannot change");
+	const done = await h.call({ action: "update", id: 1, status: "completed", evidence: [{ command: "npm test", sha: r0.head, result: "pass" }] });
+	assert.equal(done.isError, undefined, text(done));
+});
+
 test("a start is recorded by a launch only, never set by hand", async (t) => {
 	const r0 = repo(t);
 	const h = load();
