@@ -288,36 +288,49 @@ Since 0.13.0 a todo can be bound to a git branch, and a bound todo completes onl
 The ledger owns this namespace:
 
 ```json
-{ "repo": "/Users/me/projects/app/.git", "ref": "feat/parser", "worktree": "/Users/me/.herdr/worktrees/app/feat-parser" }
+{ "repo": "/Users/me/projects/app/.git", "ref": "feat/parser", "worktree": "/Users/me/.herdr/worktrees/app/feat-parser", "start": "5f0c2a9e41b7d3c8a6e2f1b0c9d8e7f6a5b4c3d2" }
 ```
 
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `repo` | absolute path | Where git reads the branch: the repository's git directory, or any checkout of it. |
 | `ref` | branch name | The branch, as `git branch` names it. |
-| `base` | branch name, optional | The branch it merges into. Without one, the base is `origin/HEAD` as last fetched, else `main`, else `master`. |
+| `base` | branch name, optional | The branch it merges into. Without one, the base is `origin/HEAD` as last fetched, else `main`, else `master`. It may not be the branch itself or one of its remote-tracking refs. |
 | `worktree` | absolute path, optional | The worktree the child was launched in; for readers, the check does not use it. |
+| `start` | full commit sha, optional | The branch's head when a launch bound it. Commits after it are the branch's own work. Only a launch records it. |
 
 The binding is set two ways:
 
-- A `subagent` launch with an `item` (see [`metadata.herdr`](#optional-herdr-launch-identity-metadataherdr)) whose `cwd`, or acknowledged `details.worktree.path`, lies in a linked git worktree on a named branch binds the todo to that branch, with `repo` set to the repository's shared git directory, so the branch stays readable after the worktree is removed.
-  A launch without a `cwd`, into the launching session's own checkout, into a main checkout, or onto a detached head binds nothing and keeps the binding the todo has; a later launch into another worktree replaces it. A resume keeps it.
-- An agent may set it through `metadata` on `create` or `update`, for example when it created the worktree itself or the child works in a checkout the launch did not name.
+- A `subagent` launch with an `item` (see [`metadata.herdr`](#optional-herdr-launch-identity-metadataherdr)) whose `cwd`, or acknowledged `details.worktree.path`, lies in a linked git worktree on a named branch binds the todo to that branch.
+  It sets `repo` to the repository's shared git directory, so the branch stays readable after the worktree is removed, and `start` to the branch's head.
+  A launch without a `cwd`, into the launching session's own checkout, into a main checkout, or onto a detached head binds nothing and keeps the binding the todo has.
+  A later launch onto the branch the todo is already bound to keeps the binding and its `start`; a later launch onto another branch, such as a reviewer's own worktree, replaces it with that branch and a new `start`. A resume keeps it.
+  If git does not answer while the launch is read (a timeout, a signal), the owner is still bound and the launch's result carries a warning that the todo is not bound to a branch.
+- An agent may set it through `metadata` on `create` or `update`, for example when it created the worktree itself. A binding made by hand has no `start`: an agent cannot set one.
+
+While the todo is open, a `todo` call cannot remove the binding or change its `ref`, `base` or `start`; only a launch can rebind.
+`repo` may change, while the branch stays the same, to follow a clone that moved, and `worktree` may change.
+Deleting the todo, with `delete` or an `update` to `deleted`, stays allowed.
 
 An `update` that moves a bound todo to `completed` reads the branch, after the namespace validators and before the change guards, and commits only if one of these holds:
 
 1. The branch exists, and a passing evidence entry (`result: "pass"`) names its head: the entry's `sha`, seven to 64 hex digits in any case, is a prefix of the head's full sha. The entry may be recorded by an earlier call or in the completing call's own `evidence`.
-2. The branch exists and its head is in the base (`git merge-base --is-ancestor`): it is merged. A branch with no commits of its own counts as merged, since it holds nothing the base lacks.
-3. The branch no longer exists (deleted after a merge), and a commit a passing evidence entry names is in the base.
+2. The binding has a `start`, the branch exists, its head is not the `start`, and the base holds its head (`git merge-base --is-ancestor`): it is merged.
+3. The binding has a `start`, the branch no longer exists (deleted after a merge), and the base holds a commit that a passing evidence entry names and that is not the `start` or one of its ancestors: a commit of the branch's own work.
 
+A binding made by hand, without a `start`, completes only by the first rule.
 Otherwise the call is refused and nothing changes. The refusal names the todo, the branch, its head sha and the evidence shas seen, and says to run the anchor on the head and record it:
 
 ```text
 Error: #3 "Port the parser" is bound to branch feat/parser in /Users/me/projects/app/.git, whose head is c986d17a7fc4eac254bba796e7ddf6d2025b50b7. Its passing evidence names other commits: e780e97ac. The branch is not merged into main. Run the anchor (npm test -- parser) on c986d17a7fc4eac254bba796e7ddf6d2025b50b7 and record it as evidence { sha: "c986d17a7fc4eac254bba796e7ddf6d2025b50b7", result: "pass" }, in the update that completes the todo or before it.
 ```
 
-A repository that cannot be read (its path is gone or is no git repository) refuses with that reason, and a missing branch with no tested commit in the base refuses with that reason; neither completes silently.
-There is no force flag. `delete`, or an `update` to `deleted`, stays allowed. An open todo cannot drop its binding (`metadata: { boundBranch: null }`); it can be rebound to another branch, and the binding the todo has after the call is the one judged.
+A squash or rebase merge leaves the branch's own commits out of the base, so a branch merged that way and then deleted meets none of the rules.
+Its refusal gives the command that restores the branch at its last tested commit, `git -C <repo> branch <ref> <sha>`; after that the first rule completes the todo.
+
+A repository that cannot be read (its path is gone or is no git repository), a git command that gives no answer (`could not read … (timeout after 5000 ms)`, or killed by a signal), and a missing branch that meets no rule each refuse with that reason; none completes silently.
+Only git's own "no such ref" (exit 1 with nothing on stderr) counts as a missing branch.
+There is no force flag.
 A todo without a binding, an update that does not complete, and a todo already completed are not checked.
 Each git command may take up to five seconds; the check runs inside the session's call queue.
 

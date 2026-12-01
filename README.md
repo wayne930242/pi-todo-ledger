@@ -50,7 +50,7 @@ When a bound run ends, the ledger adds its tokens, cost, wall time, and models t
 Use a name with `/boss send` only if it matches the name Straw Boss shows; a launch named `API worker` may appear there as `api-worker`.
 You can still set `owner` by hand.
 
-A launch whose `cwd` is a linked git worktree on a branch also binds the todo to that branch, in [`metadata.boundBranch`](CONTRACT.md#branch-binding-metadataboundbranch).
+A launch whose `cwd` is a linked git worktree on a branch also binds the todo to that branch, in [`metadata.boundBranch`](CONTRACT.md#branch-binding-metadataboundbranch), with the head it started on.
 A bound todo completes only when it carries a passing evidence entry whose `sha` names the branch's current head, recorded earlier or in the completing call:
 
 ```text
@@ -58,9 +58,12 @@ A bound todo completes only when it carries a passing evidence entry whose `sha`
 ```
 
 Otherwise the ledger refuses the completion and names the head to run the anchor on.
-A branch already merged into its base (`origin/HEAD`, else `main` or `master`, or the binding's `base`) completes without it; a repository or branch that cannot be read is refused with the reason.
+A launched branch that has moved past its start and is merged into its base (`origin/HEAD`, else `main` or `master`) completes without it.
+A branch deleted after a squash or rebase merge is refused with the `git branch` command that restores it at its last tested commit.
+A repository or branch that cannot be read, or a git command that times out, is refused with the reason.
+While the todo is open its binding stays: only a later launch onto another branch rebinds it, and `repo` may follow a moved clone.
 There is no force flag; deleting the todo stays allowed.
-To bind a todo by hand, set `metadata.boundBranch` to `{ "repo": "<path in the repository>", "ref": "<branch>" }`.
+To bind a todo by hand, set `metadata.boundBranch` to `{ "repo": "<path in the repository>", "ref": "<branch>" }`; such a binding completes only on evidence for the head.
 Todos without a binding complete as before.
 
 The panel lists each task's live bound runs under it.

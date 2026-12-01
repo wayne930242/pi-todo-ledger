@@ -2,12 +2,15 @@
 
 ## 0.13.0
 
-- A todo can be bound to a git branch in `metadata.boundBranch` (`{ repo, ref, base?, worktree? }`), a namespace the ledger owns.
-  A `subagent` launch with an `item` binds it when its `cwd` is a linked worktree on a named branch and not the launching session's own checkout; an agent can also set it by hand.
+- A todo can be bound to a git branch in `metadata.boundBranch` (`{ repo, ref, base?, worktree?, start? }`), a namespace the ledger owns.
+  A `subagent` launch with an `item` binds it when its `cwd` is a linked worktree on a named branch and not the launching session's own checkout, and records the branch's head as `start`; an agent can also bind a todo by hand, without a `start`.
+  A later launch onto another branch rebinds the todo with a new `start`; one onto the same branch keeps the binding.
 - A bound todo completes only on a passing evidence entry whose `sha` names the branch's current head, recorded earlier or in the completing call.
   Otherwise the completion is refused, naming the todo, the branch, its head sha and the evidence shas seen, and telling the agent to run the anchor on the head and record it.
-  A branch already merged into its base completes without it; so does a deleted branch when a commit its passing evidence names is in the base.
-  A repository or branch that cannot be read is refused with the reason. There is no force flag; deleting the todo stays allowed, and an open todo cannot drop its binding.
+  A launched branch merged into its base completes without it once its head has moved past `start`; so does a deleted branch when the base holds a tested commit of its own work (after `start`). A binding made by hand gets neither exemption.
+  A branch deleted after a squash or rebase merge is refused with the `git branch` command that restores it at its last tested commit.
+  A repository that cannot be read, a git command that times out or is killed, and a missing branch are refused with the reason. There is no force flag, and deleting the todo stays allowed.
+- While a bound todo is open, a `todo` call cannot remove its binding or change its `ref`, `base` or `start`; `repo` may follow a moved clone. A `base` naming the branch itself or its remote-tracking ref is refused.
   See [CONTRACT.md](CONTRACT.md#branch-binding-metadataboundbranch).
 - Behaviour change: a todo launched into a worktree (as `subagent` with `item` and a worktree `cwd`) can no longer be completed on evidence from an older commit or with no evidence. Todos without a binding are unaffected.
 
