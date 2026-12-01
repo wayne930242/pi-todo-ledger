@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.14.0
+
+- A todo bound to a branch completes only on evidence the session ran itself.
+  While a bound todo is open, each `bash` call of the session that exits 0 is recorded in a `todo/witness` entry with the command and the head of every bound branch, read right after the call.
+  A passing evidence entry counts only when such a run matches it: the same command (whitespace aside), on the commit its `sha` names.
+  When the anchor reads as a command (a code span that does, or a whole anchor starting with a builtin, a path or an executable on `PATH`), the run must contain it and its exit status must be the anchor's, so `npm test | tail` without `set -o pipefail`, `npm test || true` and `npm test; echo` do not count.
+  A prose anchor needs only the matching run.
+  See [CONTRACT.md](CONTRACT.md#witnessed-runs-todowitness).
+- The merged and deleted-branch exemptions, and a launch's rebinding of a merged branch, count only witnessed commits of the branch's own work.
+- The ledger owns `metadata.witnessed`: a `todo` call or import that sets it is refused.
+- A refused completion says to run the anchor in this session on the head, and that relayed results do not count. When evidence on the head exists, it says why it was not witnessed.
+- Behaviour change: hand-written evidence, a failed run, a run on an older head, and a run another session made (a worker's, relayed by its coordinator, or one copied into a fork) no longer complete a bound todo. Todos without a binding are unaffected.
+
 ## 0.13.0
 
 - A todo can be bound to a git branch in `metadata.boundBranch` (`{ repo, ref, base?, worktree?, start? }`), a namespace the ledger owns.

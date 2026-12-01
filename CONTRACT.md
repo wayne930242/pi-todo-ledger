@@ -48,6 +48,7 @@ A `todo` `update` call adds its `evidence` items after the existing ones, and no
 > Evidence is self-reported bookkeeping, not proof.
 > When recording new evidence, the extension checks its shape and time; when importing or replaying a snapshot, it preserves the recorded time.
 > It runs nothing and cannot tell whether the command ran or how it ended.
+> The one exception is a todo bound to a branch: since 0.14.0 its completion counts only evidence that matches a run the session's own `bash` tool finished (see [Witnessed runs](#witnessed-runs-todowitness)).
 > Use it to find which checks were run and on which revision, so the next round can reuse a green run.
 > A consumer that judges whether a check passed after the last change, such as a guard that blocks closing a task, keeps the session's real tool results (the command's own output on the branch) as the source of truth and treats evidence only as a pointer to them.
 
@@ -285,6 +286,7 @@ The figures are an estimate from what pi wrote in the child's transcript, bookke
 ### Branch binding (`metadata.boundBranch`)
 
 Since 0.13.0 a todo can be bound to a git branch, and a bound todo completes only on passing evidence for that branch's current head.
+Since 0.14.0 that evidence counts only when the session witnessed the run it names (see [Witnessed runs](#witnessed-runs-todowitness)).
 The ledger owns this namespace:
 
 ```json
@@ -316,22 +318,22 @@ Deleting the todo, with `delete` or an `update` to `deleted`, stays allowed.
 
 An `update` that moves a bound todo to `completed` reads the branch, after the namespace validators and before the change guards, and commits only if one of these holds:
 
-1. The branch exists, and a passing evidence entry (`result: "pass"`) names its head: the entry's `sha`, seven to 64 hex digits in any case, is a prefix of the head's full sha. The entry may be recorded by an earlier call or in the completing call's own `evidence`.
+1. The branch exists, and a witnessed passing evidence entry (`result: "pass"`) names its head: the entry's `sha`, seven to 64 hex digits in any case, is a prefix of the head's full sha, and the session witnessed the entry's run on that head. The entry may be recorded by an earlier call or in the completing call's own `evidence`.
 2. The branch exists, the base holds its head (`git merge-base --is-ancestor`), and the base holds a tested commit of the branch's own work, defined below.
 3. The branch no longer exists (deleted after a merge), and the base holds a tested commit of the branch's own work.
 
-A tested commit of the branch's own work is a commit that a passing evidence entry names, that the repository knows, and that descends from the binding's `start` without being it.
+A tested commit of the branch's own work is a commit that a witnessed passing evidence entry names, that the repository knows, and that descends from the binding's `start` without being it.
 The `start` must resolve in `repo`, and in rule 2 it must also be an ancestor of the head.
 A binding made by hand, without a `start`, completes only by the first rule. A merged branch never completes without evidence: a branch with no commits of its own, fast-forwarded to a newer base, has none to show.
 Evidence shas the repository does not know are skipped; when `git merge-base --is-ancestor` gives any answer other than yes or no, such as 128 for an unknown commit, the call is refused as a read error.
-Otherwise the call is refused and nothing changes. The refusal names the todo, the branch, its head sha and the evidence shas seen, and says to run the anchor on the head and record it:
+Otherwise the call is refused and nothing changes. The refusal names the todo, the branch, its head sha and the evidence shas seen, or why the evidence on the head was not witnessed, and says to run the anchor on the head in this session and record it:
 
 ```text
-Error: #3 "Port the parser" is bound to branch feat/parser in /Users/me/projects/app/.git, whose head is c986d17a7fc4eac254bba796e7ddf6d2025b50b7. Its passing evidence names other commits: e780e97ac. The branch is not merged into main. Run the anchor (npm test -- parser) on c986d17a7fc4eac254bba796e7ddf6d2025b50b7 and record it as evidence { sha: "c986d17a7fc4eac254bba796e7ddf6d2025b50b7", result: "pass" }, in the update that completes the todo or before it.
+Error: #3 "Port the parser" is bound to branch feat/parser in /Users/me/projects/app/.git, whose head is c986d17a7fc4eac254bba796e7ddf6d2025b50b7. Its passing evidence names other commits: e780e97ac. The branch is not merged into main. Run the anchor (npm test -- parser) yourself in this session on the head c986d17a7fc4eac254bba796e7ddf6d2025b50b7; relayed results do not count. Then record the command you ran as evidence { command, sha: "c986d17a7fc4eac254bba796e7ddf6d2025b50b7", result: "pass" }, in the update that completes the todo or before it.
 ```
 
 A squash or rebase merge leaves the branch's own commits out of the base, so a branch merged that way and then deleted meets none of the rules.
-Its refusal tells the agent to restore the branch at its last head (the merged commit), with `git -C '<repo>' branch <ref> <last head>`, and to record passing evidence on that commit if it is not the last tested one; after that the first rule completes the todo.
+Its refusal tells the agent to restore the branch at its last head (the merged commit), with `git -C '<repo>' branch <ref> <last head>`, and to run the anchor on that commit in the session and record it if it is not the last witnessed one; after that the first rule completes the todo.
 
 A repository that cannot be read (its path is gone or is no git repository), a git command that gives no answer (`could not read … (timeout after 5000 ms)`, or killed by a signal), and a missing branch that meets no rule each refuse with that reason; none completes silently.
 Only git's own "no such ref" (exit 1 with nothing on stderr) counts as a missing branch.
@@ -339,7 +341,40 @@ There is no force flag.
 A todo without a binding, an update that does not complete, and a todo already completed are not checked.
 Each git command may take up to five seconds; the check runs inside the session's call queue.
 
-Evidence stays self-reported (see [Task](#task)): the check compares recorded shas with the branch, and runs nothing.
+The check runs nothing: it compares recorded shas with the branch and with the session's witnessed runs.
+
+### Witnessed runs (`todo/witness`)
+
+Since 0.14.0 a passing evidence entry counts for a bound todo only when the session witnessed the run it names.
+While any todo of the session is open (`pending` or `in_progress`) and bound, each call of pi's `bash` tool in that session that ends with exit 0 (no error result, `exit_code` 0) makes the ledger read the head of every open bound todo's branch (`git rev-parse refs/heads/<ref>` in its `repo`), right after the call ends, in its `tool_result` handler.
+It appends one custom entry to the session branch:
+
+```json
+{ "type": "custom", "customType": "todo/witness", "data": { "v": 1, "session": "<session id>", "toolCallId": "<bash call id>", "command": "npm test -- parser", "at": "2026-12-01T05:12:09.411Z", "heads": [{ "repo": "/Users/me/projects/app/.git", "ref": "feat/parser", "sha": "c986d17a7fc4eac254bba796e7ddf6d2025b50b7" }] } }
+```
+
+`heads` lists the heads that could be read. A head whose read gives no answer, or whose repository cannot be read, is left out, and the bash result gets a `Todo witness:` line saying the run is not witnessed there; with no head, nothing is recorded. A branch that no longer exists is left out silently.
+A failed run, a call of any other tool, a command over 8192 characters, and every call of a session with no open bound todo record nothing; such a session reads no git.
+Nested calls (a tool that runs `bash` through `ctx.executeTool`) are the session's own calls and count.
+
+When a bound todo completes, each passing evidence entry on a commit counts only when one of the session's witnessed runs matches it:
+
+- the run's `command` equals the entry's `command` once every run of whitespace is one space;
+- a head in the run's `heads` starts with the entry's `sha`, which is then the commit it tested; a head is matched by its sha alone, so a binding whose `repo` moved to another clone keeps its runs;
+- when the anchor reads as a command, the command contains each of its command parts, and its exit status is theirs.
+
+An anchor's command parts are its code spans (`` `npm test` ``) that read as commands, or, with no code span, the whole anchor when it reads as one.
+Text reads as a command when, after any `NAME=value` assignments, its first word is a shell builtin (`cd`, `set`, `source`, `.`, `export`, `exec`, `time`, `command`, `builtin`, `eval`), a path (`./x`, `../x`, `/x`, `~/x`), or a lower-case name of an executable file on the pi process's `PATH`.
+A prose anchor ("Parser handles nested input"), or a todo without one, has no command part: any witnessed run may stand as the entry's command.
+An anchor that starts with a command word but goes on in prose ("make sure tests pass") is taken whole and no run contains it; name the command in a code span instead ("make sure `npm test` passes").
+
+The last unquoted occurrence of a command part is the run judged, and its exit status is not the command's when it runs under `!` or as an `if`, `elif`, `while` or `until` condition, or when after it comes `||`, a background `&`, a pipe (unless `set -o pipefail` comes before it), or another command after `;` or a newline (unless `set -e` comes before it).
+Redirections such as `2>&1` and `&&` keep it.
+
+Only the session that ran the command counts it: the ledger skips an entry whose `data.session` is not the session's id, so the entries a fork copies from its parent count for the parent, not the fork, and a subagent's runs never count for its launcher.
+Only entries on the session's current branch count. They persist with the session: replay and `/reload` read them and judge nothing again.
+The ledger owns `metadata.witnessed`: a `todo` call or import that sets it is refused (`metadata.witnessed refused #<id>: …`), and no `todo:namespace` registration replaces that validator.
+Todos without a binding ignore all of this; their evidence stays as described in [Task](#task).
 
 ## 4. Change guards
 

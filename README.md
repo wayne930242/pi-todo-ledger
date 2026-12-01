@@ -57,8 +57,13 @@ A bound todo completes only when it carries a passing evidence entry whose `sha`
 { "action": "update", "id": 3, "status": "completed", "evidence": [{ "command": "npm test", "sha": "c986d17a7fc4", "result": "pass" }] }
 ```
 
-Otherwise the ledger refuses the completion and names the head to run the anchor on.
-A launched branch merged into its base (`origin/HEAD`, else `main` or `master`) completes without evidence on its head only when the base also holds a tested commit of the branch's own work, made after the launch.
+Since 0.14.0 that entry counts only if the session ran its command itself.
+While a bound todo is open, each `bash` call of the session that exits 0 is recorded with the head of every bound branch, read right after the call ends, in a [`todo/witness`](CONTRACT.md#witnessed-runs-todowitness) entry.
+The evidence's `command` must equal a recorded run, ignoring whitespace, made on the commit its `sha` names.
+When the anchor reads as a command, the run must also contain it, and its exit status must be the anchor's: `npm test | tail` without `set -o pipefail`, `npm test || true`, and `npm test; echo done` do not count.
+A run that failed, a run in another session such as a worker's, and a result an agent relays do not count.
+Otherwise the ledger refuses the completion, names the head, and asks the agent to run the anchor itself on it.
+A launched branch merged into its base (`origin/HEAD`, else `main` or `master`) completes without evidence on its head only when the base also holds a tested commit of the branch's own work, made after the launch and tested by a recorded run.
 A branch deleted after a squash or rebase merge is refused with the `git branch` command that restores it at its last head.
 A repository or branch that cannot be read, or a git command that times out, is refused with the reason.
 While the todo is open its binding stays. A later launch onto another branch, such as a reviewer's worktree, rebinds it only once the bound branch is deleted or merged; `repo` may move to another clone only when the bound one cannot be read.
