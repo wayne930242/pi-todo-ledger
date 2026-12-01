@@ -8,6 +8,7 @@ import type { FinishCall } from "./finish-call.ts";
 import { commonDirOf, GitReadError, launchBranch } from "./git-branch.ts";
 import { runningGuard } from "./guards.ts";
 import { BOUND_BRANCH, boundBranchOf, launchMayRebind } from "./head-evidence.ts";
+import { witnessesOn } from "./witness.ts";
 
 import { bindRun, history, runOfPath } from "./herdr-runs.ts";
 
@@ -89,7 +90,7 @@ export function registerHerdrOwner(pi: ExtensionAPI, finish: FinishCall) {
 				let rebind = false;
 				try {
 					const same = !!boundBranch && !!current && current.ref === boundBranch.ref && (await commonDirOf(current.repo)) === (await commonDirOf(boundBranch.repo));
-					rebind = !!boundBranch && !same && (await launchMayRebind(task));
+					rebind = !!boundBranch && !same && (await launchMayRebind(task, witnessesOn(ctx)));
 					if (boundBranch && !same && !rebind && current) {
 						notice = `the todo stays bound to branch ${current.ref} in ${current.repo}, not ${boundBranch.ref}; a launch rebinds it only once that branch is deleted or merged with a tested commit of its own work`;
 					}

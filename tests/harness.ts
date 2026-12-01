@@ -128,7 +128,8 @@ export function load(
 		},
 		async fire(event, fields) {
 			let result: unknown;
-			for (const handler of handlers.get(event) ?? []) result = await handler({ type: event, ...fields }, ctx);
+			// Like pi, a handler that returns nothing leaves the result an earlier one gave.
+			for (const handler of handlers.get(event) ?? []) result = (await handler({ type: event, ...fields }, ctx)) ?? result;
 			return result;
 		},
 		emit(channel, data) {

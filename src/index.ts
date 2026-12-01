@@ -43,6 +43,8 @@ import { BOUND_BRANCH, validateBoundBranch } from "./ledger/head-evidence.ts";
 import { registerHerdrOwner } from "./ledger/herdr-owner.ts";
 import { registerHerdrSpend } from "./ledger/herdr-spend.ts";
 import { NamespaceRegistry } from "./ledger/namespaces.ts";
+import { refuseWitnessed, WITNESSED } from "./ledger/witness.ts";
+import { registerWitnessRecorder } from "./ledger/witness-recorder.ts";
 import { I18N_NAMESPACE } from "./state/i18n-bridge.ts";
 import { replayFromBranch } from "./state/replay.ts";
 import {
@@ -206,6 +208,7 @@ export default function (
 	const namespaces = new NamespaceRegistry();
 	namespaces.own(FLOW_NAMESPACE, validateFlowMetadata);
 	namespaces.own(BOUND_BRANCH, validateBoundBranch);
+	namespaces.own(WITNESSED, refuseWitnessed);
 	const guards = new GuardRegistry(options.guardTimeoutMs ?? GUARD_TIMEOUT_MS);
 	pi.events.on(NAMESPACE_EVENT, (payload) => {
 		const ignored = namespaces.register(payload);
@@ -222,6 +225,7 @@ export default function (
 	registerFlowTool(pi, finish);
 	registerHerdrOwner(pi, finish);
 	registerHerdrSpend(pi, makeCommitNow(pi, namespaces));
+	registerWitnessRecorder(pi);
 	registerTodosCommand(pi);
 	pi.events.emit(READY_EVENT, { v: CONTRACT_VERSION });
 

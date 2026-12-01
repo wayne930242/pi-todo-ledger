@@ -1,0 +1,262 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { anchorParts, exitMasked } from "../src/ledger/witness.ts";
+import { load, snapshots, text, type Harness } from "./harness.ts";
+
+const git = (cwd: string, ...args: string[]) =>
+	execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args], {
+		cwd,
+		encoding: "utf8",
+		env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" },
+	}).trim();
+
+/** A repository on `main` with a linked worktree on `feat/x` two commits ahead. */
+function repo(t: TestContext) {
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "ledger-witness-")));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const main = join(dir, "main");
+	const wt = join(dir, "wt");
+	execFileSync("git", ["init", "-q", "-b", "main", main]);
+	git(main, "commit", "-q", "--allow-empty", "-m", "base");
+	const base = git(main, "rev-parse", "HEAD");
+	git(main, "worktree", "add", "-q", "-b", "feat/x", wt);
+	const commit = (message: string) => {
+		git(wt, "commit", "-q", "--allow-empty", "-m", message);
+		return git(wt, "rev-parse", "HEAD");
+	};
+	commit("work 0");
+	const head = commit("work 1");
+	return { dir, main, wt, base, commit, head, gitDir: join(main, ".git") };
+}
+
+const last = (h: Harness) => snapshots(h.branch).at(-1)!.tasks[0];
+const witnesses = (h: Harness) => h.branch.filter((e) => (e as { customType?: string }).customType === "todo/witness");
+
+let calls = 0;
+/** Pi's bash tool finishing `command` in this harness's session with `exit`. */
+async function bash(h: Harness, command: string, exit = 0) {
+	const result = (await h.fire("tool_result", {
+		toolName: "bash",
+		toolCallId: `bash-${++calls}`,
+		input: { command },
+		content: [{ type: "text", text: exit === 0 ? "ok" : `Command exited with code ${exit}` }],
+		details: undefined,
+		structuredContent: { output: "ok", truncated: false, exit_code: exit, wall_time_seconds: 0.1 },
+		isError: exit !== 0,
+	})) as { content: Array<{ text?: string }> } | undefined;
+	return result ? result.content.map((c) => c.text ?? "").join("\n") : "";
+}
+
+/** One in-progress todo with `anchor`, bound by hand to `feat/x` of `repoPath`. */
+async function bound(repoPath: string, anchor = "npm test", options: Parameters<typeof load>[0] = {}) {
+	const h = load(options);
+	await h.call({ action: "create", subject: "Port the parser", anchor });
+	const r = await h.call({ action: "update", id: 1, status: "in_progress", metadata: { boundBranch: { repo: repoPath, ref: "feat/x" } } });
+	assert.equal(r.isError, undefined, text(r));
+	return h;
+}
+
+const complete = (h: Harness, command: string, sha: string) =>
+	h.call({ action: "update", id: 1, status: "completed", evidence: [{ command, sha, result: "pass" }] });
+
+test("hand-written passing evidence on the head, with no run, is refused", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt);
+	const r = await complete(h, "npm test", r0.head);
+	assert.equal(r.isError, true, text(r));
+	assert.ok(text(r).includes(`yourself in this session on the head ${r0.head}; relayed results do not count`), text(r));
+	assert.equal(last(h).status, "in_progress");
+});
+
+test("a witnessed exit-0 run of the anchor on the head completes, whitespace aside", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt);
+	await bash(h, "cd /tmp &&  npm   test\n");
+	const record = witnesses(h).at(-1) as { data: Record<string, unknown> };
+	assert.equal(record.data.session, h.sessionId);
+	assert.deepEqual(record.data.heads, [{ repo: r0.wt, ref: "feat/x", sha: r0.head }]);
+	const r = await complete(h, "cd /tmp && npm test", r0.head.slice(0, 9));
+	assert.equal(r.isError, undefined, text(r));
+	assert.equal(last(h).status, "completed");
+});
+
+test("a failing run does not count", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt);
+	await bash(h, "npm test", 1);
+	assert.equal(witnesses(h).length, 0, "a failed run is not recorded");
+	const r = await complete(h, "npm test", r0.head);
+	assert.equal(r.isError, true, text(r));
+});
+
+test("a run on an older head does not count after a new commit", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt);
+	await bash(h, "npm test");
+	const newer = r0.commit("unverified fix");
+	const old = await complete(h, "npm test", r0.head);
+	assert.equal(old.isError, true, text(old));
+	assert.ok(text(old).includes(newer), text(old));
+	const claimed = await complete(h, "npm test", newer);
+	assert.equal(claimed.isError, true, text(claimed));
+	assert.match(text(claimed), /relayed results do not count/);
+	await bash(h, "npm test");
+	const done = await complete(h, "npm test", newer);
+	assert.equal(done.isError, undefined, text(done));
+});
+
+test("a run in another session does not count, even on a branch copied from it", async (t) => {
+	const r0 = repo(t);
+	const worker = await bound(r0.wt);
+	await bash(worker, "npm test");
+	const main = await bound(r0.wt);
+	const relayed = await complete(main, "npm test", r0.head);
+	assert.equal(relayed.isError, true, "the worker's run is not the main's");
+	const fork = load({ branch: [...worker.branch] });
+	await fork.fire("session_start", {});
+	const copied = await complete(fork, "npm test", r0.head);
+	assert.equal(copied.isError, true, `a copied record names the session that ran it: ${text(copied)}`);
+});
+
+test("a command that does not contain the anchor does not count", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt, "npm test -- parser");
+	await bash(h, "npm run lint");
+	const other = await complete(h, "npm run lint", r0.head);
+	assert.equal(other.isError, true, text(other));
+	assert.match(text(other), /does not contain/);
+	assert.ok(text(other).includes("npm test -- parser"), text(other));
+	const named = await complete(h, "npm test -- parser", r0.head);
+	assert.equal(named.isError, true, "evidence naming a command that never ran");
+	await bash(h, "npm test -- parser --reporter dot");
+	const ran = await complete(h, "npm test -- parser --reporter dot", r0.head);
+	assert.equal(ran.isError, undefined, text(ran));
+});
+
+test("a run whose exit status another command decides does not count", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt);
+	for (const command of ["npm test 2>&1 | tail -5", "npm test || true", "npm test; echo done", "npm test &", "! npm test"]) {
+		await bash(h, command);
+		const r = await complete(h, command, r0.head);
+		assert.equal(r.isError, true, command);
+		assert.match(text(r), /exit status/, command);
+	}
+	await bash(h, "set -o pipefail; npm test 2>&1 | tail -5");
+	const ok = await complete(h, "set -o pipefail; npm test 2>&1 | tail -5", r0.head);
+	assert.equal(ok.isError, undefined, text(ok));
+});
+
+test("exitMasked reads quotes, redirections and set flags", () => {
+	assert.equal(exitMasked("npm test 2>&1 >log && git status", "npm test"), undefined);
+	assert.equal(exitMasked("npm test && git commit -m 'a; b | c'", "npm test"), undefined);
+	assert.equal(exitMasked("set -e\nnpm test\necho ok", "npm test"), undefined);
+	assert.equal(exitMasked("cd x && npm test", "npm test"), undefined);
+	assert.notEqual(exitMasked("echo 'npm test'", "npm test"), undefined, "a quoted mention is no run");
+	assert.notEqual(exitMasked("npm test\necho ok", "npm test"), undefined);
+	assert.notEqual(exitMasked("if npm test; then echo; fi", "npm test"), undefined);
+});
+
+test("anchorParts takes code spans or a leading command; prose has none", () => {
+	assert.deepEqual(anchorParts("npm test -- parser"), ["npm test -- parser"]);
+	assert.deepEqual(anchorParts("`npm test` and `npm run check` pass"), ["npm test", "npm run check"]);
+	assert.deepEqual(anchorParts("FOO=1 ./scripts/check.sh"), ["FOO=1 ./scripts/check.sh"]);
+	assert.equal(anchorParts("README describes the rule"), undefined);
+	assert.equal(anchorParts("the panel shows `feat/x`"), undefined);
+	assert.equal(anchorParts(undefined), undefined);
+});
+
+test("a prose anchor needs the evidence's command to be a witnessed run", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt, "Parser handles nested input");
+	const none = await complete(h, "node --test tests/parser.test.ts", r0.head);
+	assert.equal(none.isError, true, text(none));
+	await bash(h, "node --test tests/parser.test.ts");
+	const ok = await complete(h, "node --test tests/parser.test.ts", r0.head);
+	assert.equal(ok.isError, undefined, text(ok));
+});
+
+test("metadata.witnessed cannot be written through todo", async (t) => {
+	const r0 = repo(t);
+	const forged = { session: "x", heads: [{ repo: r0.wt, ref: "feat/x", sha: r0.head }] };
+	const h = load();
+	const created = await h.call({ action: "create", subject: "Forge", metadata: { witnessed: [forged] } });
+	assert.equal(created.isError, true, text(created));
+	assert.match(text(created), /metadata\.witnessed refused/);
+	await h.call({ action: "create", subject: "Plain" });
+	const updated = await h.call({ action: "update", id: 1, metadata: { witnessed: [forged] } });
+	assert.equal(updated.isError, true, text(updated));
+	assert.match(text(updated), /metadata\.witnessed refused/);
+});
+
+test("the witnessed record survives a reload and replay", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt);
+	await bash(h, "npm test");
+	const reloaded = load({ sessionId: h.sessionId, branch: h.branch });
+	await reloaded.fire("session_start", {});
+	const r = await complete(reloaded, "npm test", r0.head);
+	assert.equal(r.isError, undefined, text(r));
+});
+
+test("an unbound todo completes on hand evidence, and its session's runs read no git", async () => {
+	const h = load();
+	await h.call({ action: "create", subject: "Plain", anchor: "npm test" });
+	await bash(h, "npm test");
+	assert.equal(witnesses(h).length, 0, "no open bound todo: nothing is recorded");
+	const r = await complete(h, "made up", "0123456789abc");
+	assert.equal(r.isError, undefined, text(r));
+});
+
+/** Run `body` with a `git` on PATH that kills itself when its arguments contain `match`. */
+async function withDyingGit<T>(dir: string, match: string, body: () => Promise<T>): Promise<T> {
+	const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+	const bin = join(dir, "dying-bin");
+	mkdirSync(bin, { recursive: true });
+	writeFileSync(join(bin, "git"), `#!/bin/sh\ncase "$*" in *'${match}'*) kill -9 $$;; esac\nexec '${real}' "$@"\n`);
+	chmodSync(join(bin, "git"), 0o755);
+	const path = process.env.PATH;
+	process.env.PATH = `${bin}:${path}`;
+	try {
+		return await body();
+	} finally {
+		process.env.PATH = path;
+	}
+}
+
+test("a run whose head cannot be read is not witnessed, and its result says so", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt);
+	const note = await withDyingGit(r0.dir, "refs/heads/feat/x^{commit}", () => bash(h, "npm test"));
+	assert.match(note, /not witnessed/);
+	assert.equal(witnesses(h).length, 0);
+	const r = await complete(h, "npm test", r0.head);
+	assert.equal(r.isError, true, text(r));
+});
+
+test("a launched branch merged into its base needs a witnessed run of a commit of its own work", async (t) => {
+	const r0 = repo(t);
+	const h = load({ cwd: r0.main });
+	await h.call({ action: "create", subject: "Port", anchor: "npm test" });
+	const item = last(h).uid as string;
+	await h.fire("tool_call", { toolName: "subagent", toolCallId: "launch", input: { item, cwd: r0.wt } });
+	await h.fire("tool_result", {
+		toolName: "subagent", toolCallId: "launch", input: { item, cwd: r0.wt },
+		details: { id: "run-1", name: "worker", status: "started", item }, content: [{ type: "text", text: "started" }], isError: false,
+	});
+	const work = r0.commit("work");
+	git(r0.main, "merge", "-q", "--ff-only", "feat/x");
+	git(r0.main, "commit", "-q", "--allow-empty", "-m", "later work on main");
+	git(r0.wt, "merge", "-q", "--ff-only", "main");
+	const hand = await complete(h, "npm test", work);
+	assert.equal(hand.isError, true, `hand evidence on the merged work: ${text(hand)}`);
+	git(r0.wt, "checkout", "-q", "-B", "feat/x", work);
+	await bash(h, "npm test");
+	git(r0.wt, "merge", "-q", "--ff-only", "main");
+	const ok = await complete(h, "npm test", work);
+	assert.equal(ok.isError, undefined, text(ok));
+});

@@ -1,7 +1,7 @@
 /**
  * Head evidence: a todo bound to a branch (`metadata.boundBranch`) completes only on passing evidence for that branch's current head,
- * or once the branch is merged into its base. The ledger owns the namespace and checks it before the change guards; the git reads
- * live in git-branch.ts.
+ * or once the branch is merged into its base. Evidence counts only when this session witnessed the run it names (witness.ts). The
+ * ledger owns the namespace and checks it before the change guards; the git reads live in git-branch.ts.
  */
 
 import { isAbsolute } from "node:path";
@@ -11,6 +11,7 @@ import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { Task } from "../tool/types.ts";
 import type { NamespaceValidator } from "./contract.ts";
 import { baseOf, commitOf, contains, GitReadError, isBranchItself, unreadableRepo } from "./git-branch.ts";
+import { type Witness, witnessedCommit } from "./witness.ts";
 
 export const BOUND_BRANCH = "boundBranch";
 
@@ -74,6 +75,18 @@ function passingShas(task: Task): string[] {
 	return [...new Set(shas.filter((sha) => SHA.test(sha)))];
 }
 
+/**
+ * The passing evidence of `task` on a commit, each with the full commit a run of this session witnessed for it (witness.ts), or why
+ * none did. Only witnessed commits count as tested.
+ */
+function tested(task: Task, runs: readonly Witness[]) {
+	const checks = (task.evidence ?? [])
+		.filter((e) => e.result === "pass" && typeof e.sha === "string" && SHA.test(e.sha.trim().toLowerCase()))
+		.map((evidence) => ({ evidence, sha: evidence.sha!.trim().toLowerCase(), check: witnessedCommit(evidence, task.anchor, runs) }));
+	const shas = [...new Set(checks.flatMap((c) => ("sha" in c.check ? [c.check.sha] : [])))];
+	return { checks, shas };
+}
+
 /** `text` as one POSIX shell word. */
 const shellQuote = (text: string) => `'${text.replace(/'/g, "'\\''")}'`;
 
@@ -81,7 +94,7 @@ const MAX_LISTED = 5;
 const listed = (shas: string[]) => shas.slice(0, MAX_LISTED).join(", ") + (shas.length > MAX_LISTED ? ` and ${shas.length - MAX_LISTED} more` : "");
 
 /**
- * Whether the base holds a tested commit of the branch's own work: a passing evidence sha that `repo` resolves, that `base` holds, and
+ * Whether the base holds a tested commit of the branch's own work: a witnessed commit (`shas`) that `repo` resolves, that `base` holds, and
  * that descends from the binding's `start` without being it. The start must resolve in `repo`, and, when the branch still exists, be an
  * ancestor of its `head`. This is the only way a merged branch completes without evidence on its head; a binding without a start has
  * none. Evidence shas `repo` does not know are skipped.
@@ -99,30 +112,30 @@ async function ownWorkInBase(binding: BoundBranch, shas: string[], base: string,
 
 /**
  * Whether a launch onto another branch may replace `task`'s binding: the todo has none, its branch no longer exists, or the branch merged
- * with a tested commit of its own work. Otherwise the binding stays, so a reviewer's worktree never takes over a worker's todo. A git
- * read that gives no answer throws a `GitReadError`.
+ * with a tested commit of its own work, one of the launching session's witnessed `runs`. Otherwise the binding stays, so a reviewer's
+ * worktree never takes over a worker's todo. A git read that gives no answer throws a `GitReadError`.
  */
-export async function launchMayRebind(task: Task): Promise<boolean> {
+export async function launchMayRebind(task: Task, runs: readonly Witness[]): Promise<boolean> {
 	const binding = boundBranchOf(task);
 	if (!binding) return true;
 	if (await unreadableRepo(binding.repo)) return false;
 	const head = await commitOf(binding.repo, `refs/heads/${binding.ref}`);
 	if (!head) return true;
 	const base = await baseOf(binding.repo, binding.base);
-	return !!(base && (await contains(binding.repo, head, base.sha)) && (await ownWorkInBase(binding, passingShas(task), base.sha, head)));
+	return !!(base && (await contains(binding.repo, head, base.sha)) && (await ownWorkInBase(binding, tested(task, runs).shas, base.sha, head)));
 }
 
 /** Why bound `task` may not complete, or `undefined` when it may; a git read that gave no answer refuses. */
-async function judge(task: Task, binding: BoundBranch): Promise<string | undefined> {
+async function judge(task: Task, binding: BoundBranch, runs: readonly Witness[]): Promise<string | undefined> {
 	try {
-		return await judgeRead(task, binding);
+		return await judgeRead(task, binding, runs);
 	} catch (error) {
 		if (!(error instanceof GitReadError)) throw error;
 		return `#${task.id} "${task.subject}" cannot complete: ${error.message} for its bound branch ${binding.ref}. Nothing changed; try again.`;
 	}
 }
 
-async function judgeRead(task: Task, binding: BoundBranch): Promise<string | undefined> {
+async function judgeRead(task: Task, binding: BoundBranch, runs: readonly Witness[]): Promise<string | undefined> {
 	const who = `#${task.id} "${task.subject}"`;
 	const branch = `branch ${binding.ref} in ${binding.repo}`;
 	const unreadable = await unreadableRepo(binding.repo);
@@ -132,19 +145,23 @@ async function judgeRead(task: Task, binding: BoundBranch): Promise<string | und
 	if (binding.base !== undefined && (await isBranchItself(binding.repo, binding.base, binding.ref))) {
 		return `${who} cannot complete: base ${binding.base} is the branch itself, so it cannot show ${binding.ref} merged. Delete the todo if its binding is wrong.`;
 	}
-	const shas = passingShas(task);
+	const claimed = passingShas(task);
+	const { checks, shas } = tested(task, runs);
 	const head = await commitOf(binding.repo, `refs/heads/${binding.ref}`);
 	const base = await baseOf(binding.repo, binding.base);
 	const baseWords = binding.base === undefined ? "no base branch (origin/HEAD, main or master)" : `no base ${binding.base}`;
 	if (head) {
-		if (shas.some((sha) => head.startsWith(sha))) return undefined;
+		if (shas.includes(head)) return undefined;
 		// Merged: the base holds the head and a tested commit of the branch's own work. A hand-made binding has no start.
 		const inBase = !!(binding.start && base && (await contains(binding.repo, head, base.sha)));
 		if (inBase && (await ownWorkInBase(binding, shas, base!.sha, head))) return undefined;
-		const seen = shas.length ? `Its passing evidence names other commits: ${listed(shas)}.` : "It has no passing evidence on that commit.";
-		const merged = !binding.start || !base ? "" : inBase ? ` ${base.name} holds the head, but no tested commit of the branch's own work.` : ` The branch is not merged into ${base.name}.`;
+		const onHead = checks.find((c) => head.startsWith(c.sha) && "why" in c.check);
+		const seen = onHead
+			? `Its passing evidence on that commit is no run this session witnessed: ${(onHead.check as { why: string }).why}.`
+			: claimed.length ? `Its passing evidence names other commits: ${listed(claimed)}.` : "It has no passing evidence on that commit.";
+		const merged = !binding.start || !base ? "" : inBase ? ` ${base.name} holds the head, but no tested commit of the branch's own work that this session witnessed.` : ` The branch is not merged into ${base.name}.`;
 		const anchor = task.anchor ? `the anchor (${task.anchor})` : "the anchor";
-		return `${who} is bound to ${branch}, whose head is ${head}. ${seen}${merged} Run ${anchor} on ${head} and record it as evidence { sha: "${head}", result: "pass" }, in the update that completes the todo or before it.`;
+		return `${who} is bound to ${branch}, whose head is ${head}. ${seen}${merged} Run ${anchor} yourself in this session on the head ${head}; relayed results do not count. Then record the command you ran as evidence { command, sha: "${head}", result: "pass" }, in the update that completes the todo or before it.`;
 	}
 	// Deleted after a merge: a tested commit of the branch's own work (not the start or before it) is in the base.
 	if (base && (await ownWorkInBase(binding, shas, base.sha))) return undefined;
@@ -152,13 +169,14 @@ async function judgeRead(task: Task, binding: BoundBranch): Promise<string | und
 	if (!binding.start) why = "a binding made by hand has no start to tell the branch's own commits from the base's";
 	else if (!(await commitOf(binding.repo, binding.start))) why = `its start ${binding.start} is not in ${binding.repo}, so no commit there can show the branch's own work`;
 	else if (!base) why = `the repository has ${baseWords} to show it merged`;
-	else if (shas.length) why = `none of the commits its passing evidence names (${listed(shas)}) is a commit of its own work in ${base.name}`;
+	else if (shas.length) why = `none of the commits its witnessed runs tested (${listed(shas)}) is a commit of its own work in ${base.name}`;
+	else if (claimed.length) why = `none of its passing evidence (${listed(claimed)}) is a run this session witnessed: ${(checks.find((c) => "why" in c.check)!.check as { why: string }).why}`;
 	else why = `it has no passing evidence to show its work is in ${base.name}`;
 	// A squash or rebase merge leaves the branch's own commits out of the base: restoring the branch at its last head lets the head
 	// rule judge it.
-	const lastTested = (task.evidence ?? []).filter((e) => e.result === "pass" && typeof e.sha === "string" && SHA.test(e.sha.trim().toLowerCase())).at(-1)?.sha?.trim();
+	const lastTested = shas.at(-1);
 	const command = `\`git -C ${shellQuote(binding.repo)} branch ${binding.ref} <last head>\``;
-	const restore = `restore it at its last head (the merged commit) with ${command}, and record passing evidence on that commit${lastTested ? ` if it is not ${lastTested}` : ""}`;
+	const restore = `restore it at its last head (the merged commit) with ${command}, and run the anchor yourself in this session on that commit and record it${lastTested ? `, if it is not ${lastTested}` : ""}`;
 	return `${who} cannot complete: its bound ${branch} no longer exists, and ${why}. If it was merged by squash or rebase, or deleted by mistake, ${restore}.`;
 }
 
@@ -189,9 +207,15 @@ export type BindingWriter = "tool" | "launch";
 /**
  * Why a call may not commit under the head-evidence rule, or `undefined`. A `todo` call may not set a binding's `start`, nor change
  * the binding of an open todo other than its `repo` (once it cannot be read) and `worktree` (deleting the todo stays allowed); a launch may.
- * An `update` that completes a bound todo is judged against its branch.
+ * An `update` that completes a bound todo is judged against its branch and this session's witnessed runs, read from `runs` only then.
  */
-export async function headEvidenceRefusal(op: Op, before: TaskState, after: TaskState, writer: BindingWriter = "tool"): Promise<string | undefined> {
+export async function headEvidenceRefusal(
+	op: Op,
+	before: TaskState,
+	after: TaskState,
+	writer: BindingWriter = "tool",
+	runs: () => readonly Witness[] = () => [],
+): Promise<string | undefined> {
 	if (op.kind === "create" && writer === "tool") {
 		for (const id of op.taskIds) {
 			const why = bindingChange(undefined, after.tasks.find((t) => t.id === id)?.metadata?.[BOUND_BRANCH]);
@@ -211,6 +235,6 @@ export async function headEvidenceRefusal(op: Op, before: TaskState, after: Task
 	}
 	if (op.fromStatus === "completed" || op.toStatus !== "completed") return undefined;
 	const binding = boundBranchOf(next);
-	const reason = binding ? await judge(next, binding) : undefined;
+	const reason = binding ? await judge(next, binding, runs()) : undefined;
 	return reason && sanitizeTerminalText(reason);
 }

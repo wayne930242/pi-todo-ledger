@@ -21,6 +21,7 @@ import type { TransferWriters } from "./ledger/transfer-writers.ts";
 import { TransferJournal } from "./ledger/transfer-journal.ts";
 import { branchWitness } from "./ledger/transfer-branch.ts";
 import { importMove, sendMove } from "./ledger/move-file.ts";
+import { witnessesOn } from "./ledger/witness.ts";
 import { formatStatusLabel, t } from "./state/i18n-bridge.ts";
 import { listOnBranch } from "./state/replay.ts";
 import { selectTasksByStatus, selectTodoCounts, selectVisibleTasks } from "./state/selectors.ts";
@@ -122,7 +123,8 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 				} else {
 					result = applyTaskMutation(before, action, input);
 				}
-				return finish(sessionId, ctx.cwd, action, input, before, result, signal, transfer ? onOriginalBranch : undefined, journal);
+				// A completion of a bound todo counts only this session's witnessed runs, read from the branch when it is judged.
+				return finish(sessionId, ctx.cwd, action, input, before, result, signal, transfer ? onOriginalBranch : undefined, journal, "tool", () => witnessesOn(ctx));
 			});
 		},
 
