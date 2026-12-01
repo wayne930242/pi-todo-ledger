@@ -369,3 +369,53 @@ test("a run on uncommitted changes, or whose head moves while it runs, is not wi
 	const r = await complete(h, "npm test", newer);
 	assert.equal(r.isError, undefined, `untracked files do not make the tree dirty: ${text(r)}`);
 });
+
+/** A MonitorCreate call of `h`'s session starting monitor `id` on `command`, as pi-loop-monitor reports it on `pi.events`. */
+async function monitor(h: Harness, id: string, command: string) {
+	const toolCallId = `monitor-${id}`;
+	await h.fire("tool_call", { toolName: "MonitorCreate", toolCallId, input: { command } });
+	h.emit("monitor:started", { monitorId: id, command, timeout: 0, timestamp: Date.now() });
+	const result = (await h.fire("tool_result", {
+		toolName: "MonitorCreate", toolCallId, input: { command }, content: [{ type: "text", text: `Monitor #${id} started` }], isError: false,
+	})) as { content: Array<{ text?: string }> } | undefined;
+	return result ? result.content.map((c) => c.text ?? "").join("\n") : "";
+}
+
+/** Wait until `h`'s branch holds `count` witness entries, or a second passed. */
+async function witnessed(h: Harness, count: number) {
+	for (let i = 0; i < 100 && witnesses(h).length < count; i++) await new Promise((r) => setTimeout(r, 10));
+	return witnesses(h).length;
+}
+
+test("a monitor this session started and that finished with exit 0 is witnessed (R2-F004)", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt);
+	const command = `cd ${r0.wt} && npm test`;
+	await monitor(h, "41", command);
+	h.emit("monitor:finished", { monitorId: "41", status: "stopped", reason: "manual" });
+	await monitor(h, "42", command);
+	h.emit("monitor:finished", { monitorId: "42", status: "error", exitCode: 1 });
+	h.emit("monitor:started", { monitorId: "43", command, timeout: 0, timestamp: Date.now() });
+	h.emit("monitor:finished", { monitorId: "43", status: "completed", exitCode: 0 });
+	assert.equal(await witnessed(h, 1), 0, "a stopped or failed monitor, or one this session did not start, is not witnessed");
+	const none = await complete(h, "npm test", r0.head);
+	assert.match(text(none), /MonitorCreate/, "the refusal names the path for long checks");
+	await monitor(h, "44", command);
+	h.emit("monitor:finished", { monitorId: "44", status: "completed", exitCode: 0 });
+	assert.equal(await witnessed(h, 1), 1);
+	const record = witnesses(h)[0] as { data: Record<string, unknown> };
+	assert.equal(record.data.monitorId, "44");
+	assert.equal(record.data.session, h.sessionId);
+	const r = await complete(h, "npm test", r0.head);
+	assert.equal(r.isError, undefined, text(r));
+});
+
+test("a monitor whose head moved before it finished is not witnessed", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt);
+	await monitor(h, "51", `cd ${r0.wt} && npm test`);
+	r0.commit("committed while the suite ran");
+	h.emit("monitor:finished", { monitorId: "51", status: "completed", exitCode: 0 });
+	await new Promise((r) => setTimeout(r, 300));
+	assert.equal(witnesses(h).length, 0);
+});

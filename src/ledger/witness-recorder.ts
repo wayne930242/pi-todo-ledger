@@ -4,12 +4,16 @@
  * candidate when that checkout has a bound branch's head as its HEAD and no change to tracked files. When the call ends with exit 0 and
  * HEAD has not moved, the ledger appends a `todo/witness` entry naming the command, the checkout and the heads of those bound branches.
  * A session with no open bound todo, and a command that is no plain run, read no git.
+ *
+ * A long check runs under pi-loop-monitor's `MonitorCreate` instead. A `MonitorCreate` call of this session is read the same way before it
+ * starts (its shell runs in the pi process's directory, or that of its leading `cd`); the `monitor:started` event it causes on `pi.events`
+ * names the monitor, and its `monitor:finished` event with status `completed` and exit code 0 records it, once HEAD is seen unmoved.
  */
 
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { getState, sid } from "../state/store.ts";
+import type { ExtensionAPI, ToolResultEvent } from "@earendil-works/pi-coding-agent";
+import { getState, listGeneration, sid } from "../state/store.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import { checkoutAt, commitOf, commonDirOf, GitReadError } from "./git-branch.ts";
 import { type BoundBranch, boundBranchOf } from "./head-evidence.ts";
@@ -28,7 +32,13 @@ interface Capture {
 	head: string;
 	/** The open bound todos' bindings whose branch head is that HEAD. */
 	bindings: BoundBranch[];
+	/** Set for a `MonitorCreate` call: its run is judged when the monitor finishes. */
+	monitor?: true;
+	/** The pi-loop-monitor monitor that runs it, once `monitor:started` named it. */
+	monitorId?: string;
 }
+
+const MONITOR_TOOL = "MonitorCreate";
 
 /** The bindings of the session's open bound todos, one per repository and branch. */
 function openBindings(session: string): BoundBranch[] {
@@ -100,15 +110,24 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 
 	const witness = (run: Capture, heads: WitnessHead[]) => {
 		if (!heads.length) return;
-		const entry: Witness = { v: 1, session: run.session, toolCallId: run.toolCallId, command: run.command, at: new Date().toISOString(), checkout: run.dir, heads };
+		const entry: Witness = {
+			v: 1, session: run.session, toolCallId: run.toolCallId, ...(run.monitorId === undefined ? {} : { monitorId: run.monitorId }),
+			command: run.command, at: new Date().toISOString(), checkout: run.dir, heads,
+		};
 		pi.appendEntry(WITNESS_ENTRY_TYPE, entry);
 	};
 
+	/** Monitors this session started on a candidate run, by monitor id, until they finish. */
+	const monitors = new Map<string, Capture>();
+
 	pi.on("tool_call", async (event, ctx) => {
-		if (event.toolName !== "bash" || typeof event.input.command !== "string") return;
+		if ((event.toolName !== "bash" && event.toolName !== MONITOR_TOOL) || typeof event.input.command !== "string") return;
 		const session = sid(ctx);
-		const read = await capture(session, ctx.cwd, event.toolCallId, event.input.command);
+		// A monitor's shell runs in the pi process's directory, not the session's.
+		const cwd = event.toolName === MONITOR_TOOL ? process.cwd() : ctx.cwd;
+		const read = await capture(session, cwd, event.toolCallId, event.input.command);
 		if (!read) return;
+		if (event.toolName === MONITOR_TOOL && !("note" in read)) read.monitor = true;
 		const calls = pending.get(session) ?? new Map<string, Capture | { note: string }>();
 		calls.set(event.toolCallId, read);
 		pending.set(session, calls);
@@ -116,22 +135,65 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 	pi.on("agent_end", (_event, ctx) => {
 		pending.delete(sid(ctx));
 	});
+	pi.on("session_shutdown", (_event, ctx) => {
+		try {
+			const session = sid(ctx);
+			pending.delete(session);
+			for (const [id, run] of monitors) if (run.session === session) monitors.delete(id);
+		} catch { /* a stale context: its session is gone with it */ }
+	});
+
+	// pi-loop-monitor emits `monitor:started` inside the MonitorCreate call that starts it, after that call's tool_call: the call of this
+	// session read before it on the same command is the one that started it.
+	pi.events.on("monitor:started", (raw) => {
+		if (!record(raw) || typeof raw.monitorId !== "string" || typeof raw.command !== "string") return;
+		for (const calls of pending.values()) {
+			for (const [toolCallId, read] of calls) {
+				if ("note" in read || !read.monitor || read.monitorId !== undefined || read.command !== raw.command) continue;
+				read.monitorId = raw.monitorId;
+				monitors.set(raw.monitorId, read);
+				calls.delete(toolCallId);
+				return;
+			}
+		}
+	});
+	pi.events.on("monitor:finished", async (raw) => {
+		if (!record(raw) || typeof raw.monitorId !== "string") return;
+		const run = monitors.get(raw.monitorId);
+		monitors.delete(raw.monitorId);
+		if (!run || raw.status !== "completed" || raw.exitCode !== 0) return;
+		const heads = await confirm(run);
+		// A session shut down meanwhile has no list to record on.
+		if (!Array.isArray(heads) || listGeneration(run.session) === undefined) return;
+		try {
+			witness(run, heads);
+		} catch { /* a stale extension context: the session was replaced */ }
+	});
 
 	pi.on("tool_result", async (event, ctx) => {
-		if (event.toolName !== "bash") return;
+		if (event.toolName !== "bash" && event.toolName !== MONITOR_TOOL) return;
 		const session = sid(ctx);
 		const calls = pending.get(session);
 		const read = calls?.get(event.toolCallId);
 		calls?.delete(event.toolCallId);
 		if (!calls?.size) pending.delete(session);
+		if (event.toolName === MONITOR_TOOL) {
+			// A monitor is judged when it finishes; its start only reports why it cannot be witnessed.
+			return read && "note" in read ? note(event, read.note) : undefined;
+		}
 		if (!read || event.isError) return;
 		const out = event.structuredContent;
 		if (record(out) && out.exit_code !== undefined && out.exit_code !== 0) return;
 		const result = "note" in read ? read : await confirm(read);
 		if (Array.isArray(result)) return witness(read as Capture, result);
-		return {
-			content: [...event.content, { type: "text" as const, text: `Todo witness: ${sanitizeTerminalText(result.note)}` }],
-			structuredContent: event.structuredContent,
-		};
+		return note(event, result.note);
 	});
+}
+
+/** `event`'s result with a line saying why its run is not witnessed. */
+function note(event: ToolResultEvent, why: string) {
+	return {
+		content: [...event.content, { type: "text" as const, text: `Todo witness: ${sanitizeTerminalText(why)}` }],
+		structuredContent: event.structuredContent,
+	};
 }

@@ -153,7 +153,7 @@ async function judgeRead(task: Task, binding: BoundBranch, runs: readonly Witnes
 			: claimed.length ? `Its passing evidence names other commits: ${listed(claimed)}.` : "It has no passing evidence on that commit.";
 		const merged = !binding.start || !base ? "" : inBase ? ` ${base.name} holds the head, but no tested commit of the branch's own work that this session witnessed.` : ` The branch is not merged into ${base.name}.`;
 		const anchor = task.anchor ? `the anchor (${task.anchor})` : "the anchor";
-		return `${who} is bound to ${branch}, whose head is ${head}. ${seen}${merged} Run ${anchor} yourself in this session on the head ${head}; relayed results do not count. Then record the command you ran as evidence { command, sha: "${head}", result: "pass" }, in the update that completes the todo or before it.`;
+		return `${who} is bound to ${branch}, whose head is ${head}. ${seen}${merged} Run ${anchor} yourself in this session on the head ${head}; relayed results do not count. Then record the command you ran as evidence { command, sha: "${head}", result: "pass" }, in the update that completes the todo or before it. Run it alone on a clean checkout of the branch; a check longer than a bash call may take goes under MonitorCreate in this session, whose exit-0 finish counts the same.`;
 	}
 	// Deleted after a merge: a tested commit of the branch's own work (not the start or before it) is in the base.
 	if (base && (await ownWorkInBase(binding, shas, base.sha))) return undefined;
