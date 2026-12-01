@@ -369,14 +369,28 @@ test("a run on uncommitted changes, or whose head moves while it runs, is not wi
 	const dirty = await bash(h, "npm test");
 	assert.match(dirty, /uncommitted changes/);
 	git(r0.wt, "checkout", "--", "tracked.txt");
-	writeFileSync(join(r0.wt, "untracked.txt"), "new\n");
 	let newer = "";
 	const moved = await bash(h, "npm test", 0, () => (newer = r0.commit("committed during the run")));
 	assert.match(moved, /moved/);
 	assert.equal(witnesses(h).length, 0);
 	await bash(h, "npm test");
 	const r = await complete(h, "npm test", newer);
-	assert.equal(r.isError, undefined, `untracked files do not make the tree dirty: ${text(r)}`);
+	assert.equal(r.isError, undefined, text(r));
+});
+
+test("an untracked file makes the checkout dirty; an ignored one does not (R3-F002)", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt);
+	writeFileSync(join(r0.wt, "new-module.ts"), "export {};\n");
+	const untracked = await bash(h, "npm test");
+	assert.match(untracked, /uncommitted changes/);
+	assert.equal(witnesses(h).length, 0);
+	rmSync(join(r0.wt, "new-module.ts"));
+	writeFileSync(join(r0.gitDir, "info", "exclude"), "*.log\n");
+	writeFileSync(join(r0.wt, "build.log"), "ignored\n");
+	await bash(h, "npm test");
+	const r = await complete(h, "npm test", r0.head);
+	assert.equal(r.isError, undefined, `an ignored file leaves the checkout clean: ${text(r)}`);
 });
 
 /** A MonitorCreate call of `h`'s session starting monitor `id` on `command`, as pi-loop-monitor reports it on `pi.events`. */

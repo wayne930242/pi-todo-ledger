@@ -1,7 +1,7 @@
 /**
  * Records witnessed runs (witness.ts). When this session calls `bash` while one of its todos is open and bound to a branch, the ledger
  * reads, before the run, the checkout the command runs in: the session's cwd, or the directory of one leading `cd <dir> &&`. The run is a
- * candidate when that checkout has a bound branch's head as its HEAD and no change to tracked files. When the call ends with exit 0 and
+ * candidate when that checkout has a bound branch's head as its HEAD, no uncommitted change and no untracked file. When the call ends with exit 0 and
  * HEAD has not moved, the ledger appends a `todo/witness` entry naming the command, the checkout and the heads of those bound branches.
  * A session with no open bound todo, and a command that is no plain run, read no git.
  *
@@ -86,7 +86,7 @@ async function capture(session: string, cwd: string, toolCallId: string, command
 			if ((await commitOf(dir, `refs/heads/${binding.ref}`)) === here.head) mine.push(binding);
 		}
 		if (!mine.length) return undefined;
-		if (!here.clean) return { note: `not witnessed: ${dir} has uncommitted changes to tracked files, so the run does not test ${here.head}` };
+		if (!here.clean) return { note: `not witnessed: ${dir} has uncommitted changes or untracked files, so the run does not test ${here.head}` };
 		return { session, toolCallId, command, dir, head: here.head, bindings: mine };
 	} catch (error) {
 		if (!(error instanceof GitReadError)) throw error;

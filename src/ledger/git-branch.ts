@@ -121,14 +121,14 @@ export async function commonDirOf(path: string): Promise<string | undefined> {
 }
 
 /**
- * The checkout at `dir`: its repository's shared git directory, its HEAD commit, and whether its tracked files match HEAD and the index
- * (`git status --porcelain --untracked-files=no` prints nothing). `undefined` when `dir` is no git checkout or HEAD names no commit.
+ * The checkout at `dir`: its repository's shared git directory, its HEAD commit, and whether its files match HEAD with nothing untracked
+ * (`git status --porcelain --untracked-files=normal` prints nothing; ignored files do not count). `undefined` when `dir` is no git checkout or HEAD names no commit.
  */
 export async function checkoutAt(dir: string): Promise<{ commonDir: string; head: string; clean: boolean } | undefined> {
 	const commonDir = await commonDirOf(dir);
 	const head = commonDir ? await commitOf(dir, "HEAD") : undefined;
 	if (!commonDir || !head) return undefined;
-	const status = answered(await git(dir, ["status", "--porcelain", "--untracked-files=no"]), `the status of ${dir}`);
+	const status = answered(await git(dir, ["status", "--porcelain", "--untracked-files=normal"]), `the status of ${dir}`);
 	if (status.kind !== "ok") return undefined;
 	return { commonDir, head, clean: status.stdout === "" };
 }
