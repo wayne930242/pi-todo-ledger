@@ -470,3 +470,16 @@ test("a code span that is no command is no part, so it never blocks completion (
 	const r = await complete(h, "npm test", r0.head);
 	assert.equal(r.isError, undefined, text(r));
 });
+
+test("a run whose checkout changed while it ran is not witnessed (R3-F003)", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt);
+	const edited = await bash(h, "npm test", 0, () => writeFileSync(join(r0.wt, "tracked.txt"), "edited during the run\n"));
+	assert.match(edited, /changed while it ran/);
+	git(r0.wt, "checkout", "--", "tracked.txt");
+	await monitor(h, "61", `cd ${r0.wt} && npm test`);
+	writeFileSync(join(r0.wt, "tracked.txt"), "edited while the monitor ran\n");
+	h.emit("monitor:finished", { monitorId: "61", status: "completed", exitCode: 0 });
+	await new Promise((r) => setTimeout(r, 300));
+	assert.equal(witnesses(h).length, 0);
+});

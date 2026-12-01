@@ -94,11 +94,12 @@ async function capture(session: string, cwd: string, toolCallId: string, command
 	}
 }
 
-/** The heads a captured run witnessed, read again after it ended, or why none: its HEAD moved, or git gave no answer. */
+/** The heads a captured run witnessed, read again after it ended, or why none: its HEAD moved, its checkout is no longer clean, or git gave no answer. */
 async function confirm(run: Capture): Promise<WitnessHead[] | Note> {
 	try {
-		const now = await commitOf(run.dir, "HEAD");
-		if (now !== run.head) return { note: `not witnessed: HEAD of ${run.dir} moved from ${run.head} to ${now ?? "nothing"} during the run` };
+		const now = await checkoutAt(run.dir);
+		if (now?.head !== run.head) return { note: `not witnessed: HEAD of ${run.dir} moved from ${run.head} to ${now?.head ?? "nothing"} during the run` };
+		if (!now.clean) return { note: `not witnessed: ${run.dir} changed while it ran (uncommitted changes or untracked files at its end), so the run may not have tested ${run.head}` };
 		const heads: WitnessHead[] = [];
 		for (const binding of run.bindings) {
 			if ((await commitOf(run.dir, `refs/heads/${binding.ref}`)) === run.head) heads.push({ repo: binding.repo, ref: binding.ref, sha: run.head });
