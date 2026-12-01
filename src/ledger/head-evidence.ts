@@ -74,6 +74,9 @@ function passingShas(task: Task): string[] {
 	return [...new Set(shas.filter((sha) => SHA.test(sha)))];
 }
 
+/** `text` as one POSIX shell word. */
+const shellQuote = (text: string) => `'${text.replace(/'/g, "'\\''")}'`;
+
 const MAX_LISTED = 5;
 const listed = (shas: string[]) => shas.slice(0, MAX_LISTED).join(", ") + (shas.length > MAX_LISTED ? ` and ${shas.length - MAX_LISTED} more` : "");
 
@@ -151,12 +154,11 @@ async function judgeRead(task: Task, binding: BoundBranch): Promise<string | und
 	else if (!base) why = `the repository has ${baseWords} to show it merged`;
 	else if (shas.length) why = `none of the commits its passing evidence names (${listed(shas)}) is a commit of its own work in ${base.name}`;
 	else why = `it has no passing evidence to show its work is in ${base.name}`;
-	// A squash or rebase merge leaves the branch's own commits out of the base: restoring the branch at its last tested commit lets
-	// the head rule judge it.
+	// A squash or rebase merge leaves the branch's own commits out of the base: restoring the branch at its last head lets the head
+	// rule judge it.
 	const lastTested = (task.evidence ?? []).filter((e) => e.result === "pass" && typeof e.sha === "string" && SHA.test(e.sha.trim().toLowerCase())).at(-1)?.sha?.trim();
-	const restore = lastTested
-		? `restore it at its last tested commit with \`git -C ${binding.repo} branch ${binding.ref} ${lastTested}\` and complete the todo again`
-		: `restore it at its last head with \`git -C ${binding.repo} branch ${binding.ref} <sha>\`, record passing evidence on that commit, and complete the todo again`;
+	const command = `\`git -C ${shellQuote(binding.repo)} branch ${binding.ref} <last head>\``;
+	const restore = `restore it at its last head (the merged commit) with ${command}, and record passing evidence on that commit${lastTested ? ` if it is not ${lastTested}` : ""}`;
 	return `${who} cannot complete: its bound ${branch} no longer exists, and ${why}. If it was merged by squash or rebase, or deleted by mistake, ${restore}.`;
 }
 

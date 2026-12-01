@@ -265,7 +265,7 @@ test("a launch whose branch read dies still binds the owner and warns that the t
 	assert.match(result?.content.map((c) => c.text ?? "").join("\n") ?? "", /could not read/);
 });
 
-test("a squash-merged, deleted branch is refused with the command that restores it at its last tested commit (repro E)", async (t) => {
+test("a squash-merged, deleted branch is refused with the command that restores it at its last head (repro E)", async (t) => {
 	const r0 = repo(t, 0);
 	const h = await launched(r0);
 	const older = r0.commit("older");
@@ -277,8 +277,10 @@ test("a squash-merged, deleted branch is refused with the command that restores 
 	git(r0.main, "branch", "-D", "feat/x");
 	const r = await h.call({ action: "update", id: 1, status: "completed" });
 	assert.equal(r.isError, true, text(r));
-	const restore = `git -C ${r0.gitDir} branch feat/x ${head}`;
+	const restore = `git -C '${r0.gitDir}' branch feat/x <last head>`;
 	assert.ok(text(r).includes(restore), text(r));
+	assert.match(text(r), /at its last head \(the merged commit\)/);
+	assert.ok(text(r).includes(`if it is not ${head}`), text(r));
 	git(r0.main, "branch", "feat/x", head);
 	const done = await h.call({ action: "update", id: 1, status: "completed" });
 	assert.equal(done.isError, undefined, text(done));
