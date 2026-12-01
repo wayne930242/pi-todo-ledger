@@ -538,3 +538,23 @@ test("a one-word code span is no command, so it never locks or blocks the todo (
 	const r = await complete(h, "npm test", r0.head);
 	assert.equal(r.isError, undefined, text(r));
 });
+
+test("untracked output the run writes itself does not block witnessing; a tracked change does (R4-F003)", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt);
+	await bash(h, "npm test", 0, () => {
+		mkdirSync(join(r0.wt, "coverage"));
+		writeFileSync(join(r0.wt, "coverage", "coverage.json"), "{}\n");
+		writeFileSync(join(r0.wt, "report.txt"), "ok\n");
+	});
+	assert.equal(witnesses(h).length, 1, "new untracked files from the run are its output");
+	const r = await complete(h, "npm test", r0.head);
+	assert.equal(r.isError, undefined, text(r));
+	const g = await bound(r0.wt);
+	const before = await bash(g, "npm test");
+	assert.match(before, /untracked files/, "untracked files there before the run still make the checkout dirty");
+	rmSync(join(r0.wt, "coverage"), { recursive: true });
+	rmSync(join(r0.wt, "report.txt"));
+	const edited = await bash(g, "npm test", 0, () => writeFileSync(join(r0.wt, "tracked.txt"), "edited\n"));
+	assert.match(edited, /changed while it ran/);
+});

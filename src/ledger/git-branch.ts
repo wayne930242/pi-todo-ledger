@@ -120,15 +120,6 @@ export async function commonDirOf(path: string): Promise<string | undefined> {
 	return run.kind === "ok" && run.stdout ? real(run.stdout) : undefined;
 }
 
-/**
- * The checkout at `dir`: its repository's shared git directory, its HEAD commit, and whether its files match HEAD with nothing untracked
- * (`git status --porcelain --untracked-files=normal` prints nothing; ignored files do not count). `undefined` when `dir` is no git checkout or HEAD names no commit.
- */
-export async function checkoutAt(dir: string): Promise<{ commonDir: string; head: string; clean: boolean } | undefined> {
-	const here = await headAt(dir);
-	return here && { ...here, clean: await cleanAt(dir) };
-}
-
 /** The shared git directory and HEAD commit of the checkout at `dir`; `undefined` when `dir` is no git checkout or HEAD names no commit. */
 export async function headAt(dir: string): Promise<{ commonDir: string; head: string } | undefined> {
 	const commonDir = await commonDirOf(dir);
@@ -136,10 +127,18 @@ export async function headAt(dir: string): Promise<{ commonDir: string; head: st
 	return commonDir && head ? { commonDir, head } : undefined;
 }
 
+/**
+ * The `git status --porcelain --untracked-files=normal` lines of the checkout at `dir` (ignored files aside): one per changed or untracked
+ * path, untracked ones starting with `?? `. `undefined` when git cannot tell.
+ */
+export async function statusAt(dir: string): Promise<string[] | undefined> {
+	const status = answered(await git(dir, ["status", "--porcelain", "--untracked-files=normal"]), `the status of ${dir}`);
+	return status.kind === "ok" ? status.stdout.split("\n").filter(Boolean) : undefined;
+}
+
 /** Whether the checkout at `dir` has no uncommitted change and no untracked file (ignored files aside); false when git cannot tell. */
 export async function cleanAt(dir: string): Promise<boolean> {
-	const status = answered(await git(dir, ["status", "--porcelain", "--untracked-files=normal"]), `the status of ${dir}`);
-	return status.kind === "ok" && status.stdout === "";
+	return (await statusAt(dir))?.length === 0;
 }
 
 /**

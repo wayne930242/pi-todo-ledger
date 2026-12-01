@@ -15,7 +15,7 @@ import { resolve } from "node:path";
 import type { ExtensionAPI, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { getState, listGeneration, sid } from "../state/store.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
-import { checkoutAt, cleanAt, commitOf, commonDirOf, GitReadError, headAt } from "./git-branch.ts";
+import { cleanAt, commitOf, commonDirOf, GitReadError, headAt, statusAt } from "./git-branch.ts";
 import { type BoundBranch, boundBranchOf } from "./head-evidence.ts";
 import { MAX_WITNESSED_COMMAND, plainRun, WITNESS_ENTRY_TYPE, type Witness, type WitnessHead } from "./witness.ts";
 
@@ -96,12 +96,15 @@ async function capture(session: string, cwd: string, toolCallId: string, command
 	}
 }
 
-/** The heads a captured run witnessed, read again after it ended, or why none: its HEAD moved, its checkout is no longer clean, or git gave no answer. */
+/** The heads a captured run witnessed, read again after it ended, or why none: its HEAD moved, a tracked file changed, or git gave no answer. */
 async function confirm(run: Capture): Promise<WitnessHead[] | Note> {
 	try {
-		const now = await checkoutAt(run.dir);
+		const now = await headAt(run.dir);
 		if (now?.head !== run.head) return { note: `not witnessed: HEAD of ${run.dir} moved from ${run.head} to ${now?.head ?? "nothing"} during the run` };
-		if (!now.clean) return { note: `not witnessed: ${run.dir} changed while it ran (uncommitted changes or untracked files at its end), so the run may not have tested ${run.head}` };
+		// The checkout was clean when the run started, so an untracked path now is the run's own output (a coverage report); any other
+		// line is a change to what it tested.
+		const changed = (await statusAt(run.dir))?.filter((line) => !line.startsWith("?? ")) ?? ["(git status gave no listing)"];
+		if (changed.length) return { note: `not witnessed: ${run.dir} changed while it ran (${changed.slice(0, 3).join(", ")}), so the run may not have tested ${run.head}` };
 		const still = await Promise.all(run.bindings.map(async (b) => (await commitOf(run.dir, `refs/heads/${b.ref}`)) === run.head));
 		return run.bindings.filter((_, k) => still[k]).map((b) => ({ repo: b.repo, ref: b.ref, sha: run.head }));
 	} catch (error) {
