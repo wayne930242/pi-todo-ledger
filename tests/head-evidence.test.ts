@@ -183,19 +183,69 @@ test("a launched branch deleted after its merge completes when a tested commit o
 	assert.equal(ok.isError, undefined, text(ok));
 });
 
-test("an open todo keeps its binding; it may be rebound, deleted, or unbound once closed", async (t) => {
+test("an open todo keeps its binding: no unbinding, no change of ref, base or start by hand; deleting stays allowed", async (t) => {
 	const r0 = repo(t);
-	const h = await bound(r0.wt);
-	const unbind = await h.call({ action: "update", id: 1, status: "completed", metadata: { boundBranch: null } });
-	assert.equal(unbind.isError, true);
-	assert.match(text(unbind), /binding/);
-	const rebind = await h.call({ action: "update", id: 1, metadata: { boundBranch: { repo: r0.main, ref: "main" } } });
-	assert.equal(rebind.isError, undefined, text(rebind));
+	const h = await launched(r0);
+	const b = boundOf(h);
+	const changes: Array<[string, unknown]> = [
+		["unbind", null],
+		["base onto the branch itself (repro B)", { ...b, base: "feat/x" }],
+		["another base", { ...b, base: "main" }],
+		["ref (repro C)", { ...b, ref: "main" }],
+		["start", { ...b, start: r0.base }],
+		["start dropped", { repo: b.repo, ref: b.ref, worktree: b.worktree }],
+	];
+	for (const [what, value] of changes) {
+		const r = await h.call({ action: "update", id: 1, status: "completed", metadata: { boundBranch: value } });
+		assert.equal(r.isError, true, what);
+		assert.match(text(r), /binding|boundBranch/, what);
+		assert.doesNotMatch(text(r), /rebind/, what);
+	}
+	const moved = await h.call({ action: "update", id: 1, metadata: { boundBranch: { ...b, worktree: join(r0.dir, "elsewhere") } } });
+	assert.equal(moved.isError, undefined, text(moved));
 	const del = await h.call({ action: "delete", id: 1 });
 	assert.equal(del.isError, undefined, text(del));
 	const cancel = await bound(r0.wt);
 	const tomb = await cancel.call({ action: "update", id: 1, status: "deleted" });
 	assert.equal(tomb.isError, undefined, text(tomb));
+});
+
+test("a start is recorded by a launch only, never set by hand", async (t) => {
+	const r0 = repo(t);
+	const h = load();
+	const created = await h.call({ action: "create", subject: "Port", metadata: { boundBranch: { repo: r0.wt, ref: "feat/x", start: r0.older } } });
+	assert.equal(created.isError, true, text(created));
+	assert.match(text(created), /start/);
+	await h.call({ action: "create", subject: "Port" });
+	const added = await h.call({ action: "update", id: 1, metadata: { boundBranch: { repo: r0.wt, ref: "feat/x", start: r0.older } } });
+	assert.equal(added.isError, true, text(added));
+});
+
+test("a base naming the branch itself, or its remote-tracking ref, is refused", async (t) => {
+	const r0 = repo(t);
+	for (const base of ["feat/x", "refs/heads/feat/x", "refs/remotes/origin/feat/x", "remotes/origin/feat/x"]) {
+		const h = load();
+		await h.call({ action: "create", subject: "Port" });
+		const r = await h.call({ action: "update", id: 1, metadata: { boundBranch: { repo: r0.wt, ref: "feat/x", base } } });
+		assert.equal(r.isError, true, base);
+	}
+	git(r0.main, "update-ref", "refs/remotes/origin/feat/x", r0.head);
+	const h = await bound(r0.wt, { base: "origin/feat/x" });
+	const r = await h.call({ action: "update", id: 1, status: "completed" });
+	assert.equal(r.isError, true);
+	assert.match(text(r), /base origin\/feat\/x is the branch itself/);
+});
+
+test("a later launch rebinds only onto another branch, with a new start", async (t) => {
+	const r0 = repo(t, 0);
+	const h = await launched(r0);
+	r0.commit("work");
+	await launch(h, last(h).uid as string, { cwd: r0.wt });
+	assert.equal(boundOf(h).start, r0.base, "the same branch keeps its start");
+	const other = join(r0.dir, "review");
+	git(r0.main, "worktree", "add", "-q", "-b", "review/x", other);
+	await launch(h, last(h).uid as string, { cwd: other });
+	assert.deepEqual(boundOf(h), { repo: r0.gitDir, ref: "review/x", worktree: other, start: r0.base });
 });
 
 test("metadata.boundBranch must name a repository and a branch", async () => {

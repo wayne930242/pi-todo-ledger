@@ -82,6 +82,20 @@ export async function baseOf(repo: string, base: string | undefined): Promise<{ 
 	return undefined;
 }
 
+/** Whether `base` names branch `ref` itself or one of its remote-tracking refs in `repo`. */
+export async function isBranchItself(repo: string, base: string, ref: string): Promise<boolean> {
+	const run = await git(repo, ["rev-parse", "--symbolic-full-name", base]);
+	const full = run.ok ? run.stdout : "";
+	return full === `refs/heads/${ref}` || (full.startsWith("refs/remotes/") && full.slice("refs/remotes/".length).split("/").slice(1).join("/") === ref);
+}
+
+/** The repository's shared git directory, from any path in it; `undefined` when it cannot be read. */
+export async function commonDirOf(path: string): Promise<string | undefined> {
+	if (!existsSync(path)) return undefined;
+	const run = await git(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+	return run.ok && run.stdout ? real(run.stdout) : undefined;
+}
+
 /** Whether commit `sha` is `base` or one of its ancestors. A commit `repo` does not have counts as not contained. */
 export async function contains(repo: string, sha: string, base: string): Promise<boolean> {
 	return (await git(repo, ["merge-base", "--is-ancestor", sha, base])).ok;

@@ -10,7 +10,7 @@ import type { TaskState } from "../state/state.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { Task } from "../tool/types.ts";
 import type { NamespaceValidator } from "./contract.ts";
-import { baseOf, commitOf, contains, unreadableRepo } from "./git-branch.ts";
+import { baseOf, commitOf, contains, isBranchItself, unreadableRepo } from "./git-branch.ts";
 
 export const BOUND_BRANCH = "boundBranch";
 
@@ -37,6 +37,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 const revName = (value: unknown): value is string =>
 	typeof value === "string" && /^[^-\s~^:?*[\\][^\s~^:?*[\\]*$/.test(value) && !value.includes("..") && !value.includes("@{");
 
+const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** Whether `base` spells branch `ref` itself or one of its remote-tracking refs. */
+const ownRef = (base: string, ref: string) =>
+	base === ref || base === `refs/heads/${ref}` || new RegExp(`^(refs/)?remotes/[^/]+/${escape(ref)}$`).test(base);
+
 const absolute = (value: unknown): value is string => typeof value === "string" && value.trim() === value && value.length > 0 && isAbsolute(value);
 
 /** Why `value` is no `metadata.boundBranch`, or `undefined` when it is one. */
@@ -47,6 +52,7 @@ export function boundBranchError(value: unknown): string | undefined {
 	if (!absolute(value.repo)) return "repo must be an absolute path in the repository";
 	if (!revName(value.ref)) return "ref must be a branch name";
 	if (value.base !== undefined && !revName(value.base)) return "base must be a branch name when present";
+	if (value.base !== undefined && ownRef(value.base as string, value.ref)) return "base must not be the branch itself or its remote-tracking ref";
 	if (value.worktree !== undefined && !absolute(value.worktree)) return "worktree must be an absolute path when present";
 	if (value.start !== undefined && !(typeof value.start === "string" && /^[0-9a-f]{40,64}$/.test(value.start))) return "start must be a full commit sha when present";
 	return undefined;
@@ -77,7 +83,10 @@ async function judge(task: Task, binding: BoundBranch): Promise<string | undefin
 	const branch = `branch ${binding.ref} in ${binding.repo}`;
 	const unreadable = await unreadableRepo(binding.repo);
 	if (unreadable) {
-		return `${who} cannot complete: its bound ${branch} cannot be read: ${unreadable}. Restore the repository, or rebind metadata.boundBranch to where the branch lives.`;
+		return `${who} cannot complete: its bound ${branch} cannot be read: ${unreadable}. Restore the repository.`;
+	}
+	if (binding.base !== undefined && (await isBranchItself(binding.repo, binding.base, binding.ref))) {
+		return `${who} cannot complete: base ${binding.base} is the branch itself, so it cannot show ${binding.ref} merged. Delete the todo if its binding is wrong.`;
 	}
 	const shas = passingShas(task);
 	const head = await commitOf(binding.repo, `refs/heads/${binding.ref}`);
@@ -103,19 +112,45 @@ async function judge(task: Task, binding: BoundBranch): Promise<string | undefin
 	return `${who} cannot complete: its bound ${branch} no longer exists, and ${why}. If the branch was merged, record passing evidence on its last head; otherwise restore the branch.`;
 }
 
+/** The fields of a binding that stay as they were made while its todo is open; `worktree` may change. */
+const FROZEN = ["repo", "ref", "base", "start"] as const;
+
+/** Why `next` may not replace binding `prev` of an open todo through the `todo` tool, or `undefined`. */
+function bindingChange(prev: unknown, next: unknown): string | undefined {
+	if (prev === undefined) {
+		return isRecord(next) && next.start !== undefined ? "a binding's start is recorded by a launch, never set by hand" : undefined;
+	}
+	if (next === undefined) return "its binding cannot be removed";
+	const was = isRecord(prev) ? prev : {};
+	const now = isRecord(next) ? next : {};
+	const changed = FROZEN.filter((key) => was[key] !== now[key]);
+	return changed.length ? `its binding's ${changed.join(", ")} cannot change` : undefined;
+}
+
+/** Who writes a change: the `todo` tool (an agent), or the ledger recording a `subagent` launch, the only writer that may rebind. */
+export type BindingWriter = "tool" | "launch";
+
 /**
- * Why a call may not commit under the head-evidence rule, or `undefined`. Only an `update` is judged: one that completes a bound todo,
- * and one that removes the binding of an open todo (deleting it, or unbinding it once completed, stays allowed). The binding judged is
- * the one the todo has after the call, so a call may rebind and complete at once.
+ * Why a call may not commit under the head-evidence rule, or `undefined`. A `todo` call may not set a binding's `start`, nor change
+ * the binding of an open todo other than its `worktree` (deleting the todo stays allowed); a launch may. An `update` that completes a
+ * bound todo is judged against its branch.
  */
-export async function headEvidenceRefusal(op: Op, before: TaskState, after: TaskState): Promise<string | undefined> {
+export async function headEvidenceRefusal(op: Op, before: TaskState, after: TaskState, writer: BindingWriter = "tool"): Promise<string | undefined> {
+	if (op.kind === "create" && writer === "tool") {
+		for (const id of op.taskIds) {
+			const why = bindingChange(undefined, after.tasks.find((t) => t.id === id)?.metadata?.[BOUND_BRANCH]);
+			if (why) return `#${id}: ${why}.`;
+		}
+		return undefined;
+	}
 	if (op.kind !== "update" || !op.changed) return undefined;
 	const prev = before.tasks.find((t) => t.id === op.id);
 	const next = after.tasks.find((t) => t.id === op.id);
 	if (!prev || !next) return undefined;
 	const open = prev.status === "pending" || prev.status === "in_progress";
-	if (open && next.status !== "deleted" && prev.metadata?.[BOUND_BRANCH] !== undefined && next.metadata?.[BOUND_BRANCH] === undefined) {
-		return `#${next.id} is bound to a branch and still open: its binding (metadata.boundBranch) stays until it completes; rebind it to another branch, or delete the todo.`;
+	if (open && writer === "tool" && next.status !== "deleted") {
+		const why = bindingChange(prev.metadata?.[BOUND_BRANCH], next.metadata?.[BOUND_BRANCH]);
+		if (why) return `#${next.id} is still open: ${why}. A binding (metadata.boundBranch) stays as it was made until the todo completes; delete the todo if it is wrong.`;
 	}
 	if (op.fromStatus === "completed" || op.toStatus !== "completed") return undefined;
 	const binding = boundBranchOf(next);

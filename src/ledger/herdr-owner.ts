@@ -5,9 +5,9 @@ import { applyTaskMutation } from "../state/state-reducer.ts";
 import { getState, listGeneration, sid } from "../state/store.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { FinishCall } from "./finish-call.ts";
-import { launchBranch } from "./git-branch.ts";
+import { commonDirOf, launchBranch } from "./git-branch.ts";
 import { runningGuard } from "./guards.ts";
-import { BOUND_BRANCH } from "./head-evidence.ts";
+import { BOUND_BRANCH, boundBranchOf } from "./head-evidence.ts";
 
 import { bindRun, history, runOfPath } from "./herdr-runs.ts";
 
@@ -76,8 +76,11 @@ export function registerHerdrOwner(pi: ExtensionAPI, finish: FinishCall) {
 					: before.tasks.find(t => t.uid === (pinned?.uid ?? item));
 				if (!task || task.status === "deleted") return;
 				const herdr = bindRun(task.metadata?.herdr, run);
-				const params = { action: "update", id: task.id, owner: herdr.name, metadata: { herdr, ...(boundBranch ? { [BOUND_BRANCH]: boundBranch } : {}) } };
-				const result = await finish(session, ctx.cwd, "update", params, before, applyTaskMutation(before, "update", params));
+				// Only a launch onto another branch rebinds, with a new start; one onto the bound branch keeps the binding as it was.
+				const current = boundBranchOf(task);
+				const rebind = boundBranch && !(current && current.ref === boundBranch.ref && (await commonDirOf(current.repo)) === (await commonDirOf(boundBranch.repo)));
+				const params = { action: "update", id: task.id, owner: herdr.name, metadata: { herdr, ...(rebind ? { [BOUND_BRANCH]: boundBranch } : {}) } };
+				const result = await finish(session, ctx.cwd, "update", params, before, applyTaskMutation(before, "update", params), undefined, undefined, undefined, "launch");
 				if (result.details.error) return warn(result.details.error);
 			});
 		} catch (error) {
