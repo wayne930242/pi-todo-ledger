@@ -34,12 +34,14 @@ function repo(t: TestContext, commits = 2) {
 const last = (h: Harness) => snapshots(h.branch).at(-1)!.tasks[0];
 const boundOf = (h: Harness) => (last(h).metadata as { boundBranch: Record<string, unknown> }).boundBranch;
 
+/** Launch a child for `item` and return the text the ledger leaves on the launch's result ("" when it adds nothing). */
 const launch = async (h: Harness, item: string, input: Record<string, unknown>) => {
 	await h.fire("tool_call", { toolName: "subagent", toolCallId: "launch", input: { item, ...input } });
-	await h.fire("tool_result", {
+	const result = (await h.fire("tool_result", {
 		toolName: "subagent", toolCallId: "launch", input: { item, ...input },
 		details: { id: "run-1", name: "worker", status: "started", item }, content: [{ type: "text", text: "started" }], isError: false,
-	});
+	})) as { content: Array<{ text?: string }> } | undefined;
+	return result ? result.content.map((c) => c.text ?? "").join("\n") : "";
 };
 
 /** A todo created in the main checkout and launched into the worktree, which binds it. */
@@ -349,16 +351,49 @@ test("a base naming the branch itself, or its remote-tracking ref, is refused", 
 	assert.match(text(r), /base origin\/feat\/x is the branch itself/);
 });
 
-test("a later launch rebinds only onto another branch, with a new start", async (t) => {
+test("a later launch keeps an open branch's binding, and the launch result names the branch kept (repro H)", async (t) => {
 	const r0 = repo(t, 0);
 	const h = await launched(r0);
-	r0.commit("work");
-	await launch(h, last(h).uid as string, { cwd: r0.wt });
+	const h1 = r0.commit("H1");
+	await h.call({ action: "update", id: 1, evidence: [{ command: "npm test", sha: h1, result: "pass" }] });
+	const same = await launch(h, last(h).uid as string, { cwd: r0.wt });
 	assert.equal(boundOf(h).start, r0.base, "the same branch keeps its start");
-	const other = join(r0.dir, "review");
-	git(r0.main, "worktree", "add", "-q", "-b", "review/x", other);
-	await launch(h, last(h).uid as string, { cwd: other });
-	assert.deepEqual(boundOf(h), { repo: r0.gitDir, ref: "review/x", worktree: other, start: r0.base });
+	assert.doesNotMatch(same, /stays bound/);
+	const review = join(r0.dir, "review");
+	git(r0.main, "worktree", "add", "-q", "-b", "review/x", review, h1);
+	const warned = await launch(h, last(h).uid as string, { cwd: review });
+	assert.equal(boundOf(h).ref, "feat/x");
+	assert.equal(boundOf(h).start, r0.base);
+	assert.match(warned, /stays bound to branch feat\/x/);
+	assert.equal(last(h).owner, "worker", "the owner binding still happens");
+	r0.commit("H2 unverified fix");
+	const r = await h.call({ action: "update", id: 1, status: "completed" });
+	assert.equal(r.isError, true, text(r));
+});
+
+test("a later launch rebinds a todo whose branch was deleted, with a new start", async (t) => {
+	const r0 = repo(t, 0);
+	const h = await launched(r0);
+	git(r0.main, "worktree", "remove", "--force", r0.wt);
+	git(r0.main, "branch", "-D", "feat/x");
+	git(r0.main, "commit", "-q", "--allow-empty", "-m", "main moves");
+	const next = join(r0.dir, "next");
+	git(r0.main, "worktree", "add", "-q", "-b", "feat/y", next);
+	await launch(h, last(h).uid as string, { cwd: next });
+	assert.deepEqual(boundOf(h), { repo: r0.gitDir, ref: "feat/y", worktree: next, start: git(next, "rev-parse", "HEAD") });
+});
+
+test("a later launch rebinds a todo whose branch merged with a tested commit of its own work", async (t) => {
+	const r0 = repo(t, 0);
+	const h = await launched(r0);
+	const work = r0.commit("work");
+	await h.call({ action: "update", id: 1, evidence: [{ command: "npm test", sha: work, result: "pass" }] });
+	git(r0.main, "merge", "-q", "--ff-only", "feat/x");
+	const next = join(r0.dir, "next");
+	git(r0.main, "worktree", "add", "-q", "-b", "feat/y", next);
+	await launch(h, last(h).uid as string, { cwd: next });
+	assert.equal(boundOf(h).ref, "feat/y");
+	assert.equal(boundOf(h).start, work);
 });
 
 test("metadata.boundBranch must name a repository and a branch", async () => {

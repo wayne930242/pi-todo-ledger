@@ -89,6 +89,21 @@ async function ownWorkInBase(binding: BoundBranch, shas: string[], base: string)
 	return false;
 }
 
+/**
+ * Whether a launch onto another branch may replace `task`'s binding: the todo has none, its branch no longer exists, or the branch merged
+ * with a tested commit of its own work. Otherwise the binding stays, so a reviewer's worktree never takes over a worker's todo. A git
+ * read that gives no answer throws a `GitReadError`.
+ */
+export async function launchMayRebind(task: Task): Promise<boolean> {
+	const binding = boundBranchOf(task);
+	if (!binding) return true;
+	if (await unreadableRepo(binding.repo)) return false;
+	const head = await commitOf(binding.repo, `refs/heads/${binding.ref}`);
+	if (!head) return true;
+	const base = await baseOf(binding.repo, binding.base);
+	return !!(base && (await contains(binding.repo, head, base.sha)) && (await ownWorkInBase(binding, passingShas(task), base.sha)));
+}
+
 /** Why bound `task` may not complete, or `undefined` when it may; a git read that gave no answer refuses. */
 async function judge(task: Task, binding: BoundBranch): Promise<string | undefined> {
 	try {

@@ -7,7 +7,7 @@ import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { FinishCall } from "./finish-call.ts";
 import { commonDirOf, GitReadError, launchBranch } from "./git-branch.ts";
 import { runningGuard } from "./guards.ts";
-import { BOUND_BRANCH, boundBranchOf } from "./head-evidence.ts";
+import { BOUND_BRANCH, boundBranchOf, launchMayRebind } from "./head-evidence.ts";
 
 import { bindRun, history, runOfPath } from "./herdr-runs.ts";
 
@@ -65,12 +65,12 @@ export function registerHerdrOwner(pi: ExtensionAPI, finish: FinishCall) {
 		// A launch into a linked worktree binds the todo to that worktree's branch (head-evidence.ts); a resume keeps the binding it has.
 		const dir = resume ? undefined : record(d.worktree) && nonblank(d.worktree.path) ? d.worktree.path : nonblank(event.input.cwd) ? resolve(ctx.cwd, event.input.cwd) : undefined;
 		let boundBranch: Awaited<ReturnType<typeof launchBranch>>;
-		let unbound: string | undefined;
+		let notice: string | undefined;
 		try {
 			boundBranch = dir ? await launchBranch(dir, ctx.cwd) : undefined;
 		} catch (error) {
 			if (!(error instanceof GitReadError)) throw error;
-			unbound = `${error.message}; the todo is not bound to a branch`;
+			notice = `${error.message}; the todo is not bound to a branch`;
 		}
 		try {
 			return await withSessionLock(session, async () => {
@@ -83,19 +83,24 @@ export function registerHerdrOwner(pi: ExtensionAPI, finish: FinishCall) {
 					: before.tasks.find(t => t.uid === (pinned?.uid ?? item));
 				if (!task || task.status === "deleted") return;
 				const herdr = bindRun(task.metadata?.herdr, run);
-				// Only a launch onto another branch rebinds, with a new start; one onto the bound branch keeps the binding as it was.
+				// A launch onto the bound branch keeps the binding as it was. One onto another branch rebinds, with a new start, only when the
+				// todo has no binding or its branch was deleted or merged (launchMayRebind); else the binding stays and the launch is told so.
 				const current = boundBranchOf(task);
 				let rebind = false;
 				try {
-					rebind = !!boundBranch && !(current && current.ref === boundBranch.ref && (await commonDirOf(current.repo)) === (await commonDirOf(boundBranch.repo)));
+					const same = !!boundBranch && !!current && current.ref === boundBranch.ref && (await commonDirOf(current.repo)) === (await commonDirOf(boundBranch.repo));
+					rebind = !!boundBranch && !same && (await launchMayRebind(task));
+					if (boundBranch && !same && !rebind && current) {
+						notice = `the todo stays bound to branch ${current.ref} in ${current.repo}, not ${boundBranch.ref}; a launch rebinds it only once that branch is deleted or merged with a tested commit of its own work`;
+					}
 				} catch (error) {
 					if (!(error instanceof GitReadError)) throw error;
-					unbound = `${error.message}; the todo keeps its binding`;
+					notice = `${error.message}; the todo keeps its binding`;
 				}
 				const params = { action: "update", id: task.id, owner: herdr.name, metadata: { herdr, ...(rebind ? { [BOUND_BRANCH]: boundBranch } : {}) } };
 				const result = await finish(session, ctx.cwd, "update", params, before, applyTaskMutation(before, "update", params), undefined, undefined, undefined, "launch");
-				if (result.details.error) return warn(unbound ? `${unbound}; ${result.details.error}` : result.details.error);
-				if (unbound) return warn(unbound);
+				if (result.details.error) return warn(notice ? `${notice}; ${result.details.error}` : result.details.error);
+				if (notice) return warn(notice);
 			});
 		} catch (error) {
 			// Herdr already launched the child. Don't turn a persistence error into a failed launch/retry.
