@@ -121,7 +121,13 @@ async function judgeRead(task: Task, binding: BoundBranch): Promise<string | und
 			: shas.length
 				? `none of the commits its passing evidence names (${listed(shas)}) is a commit of its own work in ${base.name}`
 				: `it has no passing evidence to show its work is in ${base.name}`;
-	return `${who} cannot complete: its bound ${branch} no longer exists, and ${why}. If the branch was merged, record passing evidence on its last head; otherwise restore the branch.`;
+	// A squash or rebase merge leaves the branch's own commits out of the base: restoring the branch at its last tested commit lets
+	// the head rule judge it.
+	const lastTested = (task.evidence ?? []).filter((e) => e.result === "pass" && typeof e.sha === "string" && SHA.test(e.sha.trim().toLowerCase())).at(-1)?.sha?.trim();
+	const restore = lastTested
+		? `restore it at its last tested commit with \`git -C ${binding.repo} branch ${binding.ref} ${lastTested}\` and complete the todo again`
+		: `restore it at its last head with \`git -C ${binding.repo} branch ${binding.ref} <sha>\`, record passing evidence on that commit, and complete the todo again`;
+	return `${who} cannot complete: its bound ${branch} no longer exists, and ${why}. If it was merged by squash or rebase, or deleted by mistake, ${restore}.`;
 }
 
 /** The fields of a binding that stay as they were made while its todo is open; `worktree` may change. */

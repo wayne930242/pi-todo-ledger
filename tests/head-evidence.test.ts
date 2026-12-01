@@ -246,6 +246,25 @@ test("a launch whose branch read dies still binds the owner and warns that the t
 	assert.match(result?.content.map((c) => c.text ?? "").join("\n") ?? "", /could not read/);
 });
 
+test("a squash-merged, deleted branch is refused with the command that restores it at its last tested commit (repro E)", async (t) => {
+	const r0 = repo(t, 0);
+	const h = await launched(r0);
+	const older = r0.commit("older");
+	const head = r0.commit("head");
+	await h.call({ action: "update", id: 1, evidence: [{ command: "npm test", sha: older, result: "pass" }, { command: "npm test", sha: head, result: "pass" }] });
+	git(r0.main, "merge", "-q", "--squash", "feat/x");
+	git(r0.main, "commit", "-q", "--allow-empty", "-m", "squash");
+	git(r0.main, "worktree", "remove", "--force", r0.wt);
+	git(r0.main, "branch", "-D", "feat/x");
+	const r = await h.call({ action: "update", id: 1, status: "completed" });
+	assert.equal(r.isError, true, text(r));
+	const restore = `git -C ${r0.gitDir} branch feat/x ${head}`;
+	assert.ok(text(r).includes(restore), text(r));
+	git(r0.main, "branch", "feat/x", head);
+	const done = await h.call({ action: "update", id: 1, status: "completed" });
+	assert.equal(done.isError, undefined, text(done));
+});
+
 test("an open todo keeps its binding: no unbinding, no change of ref, base or start by hand; deleting stays allowed", async (t) => {
 	const r0 = repo(t);
 	const h = await launched(r0);
