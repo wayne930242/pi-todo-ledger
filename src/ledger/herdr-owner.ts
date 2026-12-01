@@ -92,7 +92,7 @@ export function registerHerdrOwner(pi: ExtensionAPI, finish: FinishCall) {
 					const same = !!boundBranch && !!current && current.ref === boundBranch.ref && (await commonDirOf(current.repo)) === (await commonDirOf(boundBranch.repo));
 					rebind = !!boundBranch && !same && (await launchMayRebind(task, witnessesOn(ctx)));
 					if (boundBranch && !same && !rebind && current) {
-						notice = `the todo stays bound to branch ${current.ref} in ${current.repo}, not ${boundBranch.ref}; a launch rebinds it only once that branch is deleted or merged with a tested commit of its own work`;
+						notice = `the todo stays bound to branch ${current.ref} in ${current.repo}, not ${boundBranch.ref}; a launch rebinds it only once that branch is deleted, or merged with a commit of its own work whose anchor run was witnessed in this session (the launching one)`;
 					}
 				} catch (error) {
 					if (!(error instanceof GitReadError)) throw error;

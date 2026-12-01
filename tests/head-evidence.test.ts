@@ -464,6 +464,7 @@ test("a later launch rebinds a todo whose branch merged with a tested commit of 
 	const kept = await launch(h, last(h).uid as string, { cwd: next });
 	assert.equal(boundOf(h).ref, "feat/x", "hand-written evidence the session never ran does not show the work tested");
 	assert.match(kept, /stays bound to branch feat\/x/);
+	assert.match(kept, /witnessed in this session/, "the notice says the tested commit must be witnessed by the launching session");
 	await ran(h, r0.wt);
 	await launch(h, last(h).uid as string, { cwd: next });
 	assert.equal(boundOf(h).ref, "feat/y");
