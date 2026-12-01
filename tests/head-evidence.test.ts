@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -201,6 +201,49 @@ test("a deleted branch does not count a tested commit from before its start, nor
 	git(r1.main, "branch", "-d", "feat/x");
 	const handResult = await hand.call({ action: "update", id: 1, status: "completed", evidence: [{ command: "npm test", sha: tested, result: "pass" }] });
 	assert.equal(handResult.isError, true, "a hand-made binding has no start to tell the branch's own work from the base's");
+});
+
+/** Run `body` with a `git` on PATH that kills itself when its arguments contain `match`, as a hung git killed by its timeout would end. */
+async function withDyingGit<T>(dir: string, match: string, body: () => Promise<T>): Promise<T> {
+	const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+	const bin = join(dir, "dying-bin");
+	mkdirSync(bin, { recursive: true });
+	writeFileSync(join(bin, "git"), `#!/bin/sh\ncase "$*" in *'${match}'*) kill -9 $$;; esac\nexec '${real}' "$@"\n`);
+	chmodSync(join(bin, "git"), 0o755);
+	const path = process.env.PATH;
+	process.env.PATH = `${bin}:${path}`;
+	try {
+		return await body();
+	} finally {
+		process.env.PATH = path;
+	}
+}
+
+test("a git read that dies is refused as unreadable, not taken for a deleted branch (repro F)", async (t) => {
+	const r0 = repo(t, 0);
+	const h = await launched(r0);
+	await h.call({ action: "update", id: 1, status: "in_progress", evidence: [{ command: "npm test", sha: r0.base, result: "pass" }] });
+	r0.commit("unverified work");
+	const r = await withDyingGit(r0.dir, "refs/heads/feat/x^{commit}", () => h.call({ action: "update", id: 1, status: "completed" }));
+	assert.equal(r.isError, true, text(r));
+	assert.match(text(r), /could not read/);
+	assert.doesNotMatch(text(r), /no longer exists/);
+	assert.equal(last(h).status, "in_progress");
+});
+
+test("a launch whose branch read dies still binds the owner and warns that the todo is not bound to the branch", async (t) => {
+	const r0 = repo(t);
+	const h = load({ cwd: r0.main });
+	await h.call({ action: "create", subject: "Port" });
+	const item = last(h).uid as string;
+	await h.fire("tool_call", { toolName: "subagent", toolCallId: "launch", input: { item, cwd: r0.wt } });
+	const result = (await withDyingGit(r0.dir, "symbolic-ref", () => h.fire("tool_result", {
+		toolName: "subagent", toolCallId: "launch", input: { item, cwd: r0.wt },
+		details: { id: "run-1", name: "worker", status: "started", item }, content: [{ type: "text", text: "started" }], isError: false,
+	}))) as { content: Array<{ text?: string }> } | undefined;
+	assert.equal(last(h).owner, "worker");
+	assert.equal((last(h).metadata as Record<string, unknown>).boundBranch, undefined);
+	assert.match(result?.content.map((c) => c.text ?? "").join("\n") ?? "", /could not read/);
 });
 
 test("an open todo keeps its binding: no unbinding, no change of ref, base or start by hand; deleting stays allowed", async (t) => {

@@ -10,7 +10,7 @@ import type { TaskState } from "../state/state.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { Task } from "../tool/types.ts";
 import type { NamespaceValidator } from "./contract.ts";
-import { baseOf, commitOf, contains, isBranchItself, unreadableRepo } from "./git-branch.ts";
+import { baseOf, commitOf, contains, GitReadError, isBranchItself, unreadableRepo } from "./git-branch.ts";
 
 export const BOUND_BRANCH = "boundBranch";
 
@@ -77,8 +77,17 @@ function passingShas(task: Task): string[] {
 const MAX_LISTED = 5;
 const listed = (shas: string[]) => shas.slice(0, MAX_LISTED).join(", ") + (shas.length > MAX_LISTED ? ` and ${shas.length - MAX_LISTED} more` : "");
 
-/** Why bound `task` may not complete, or `undefined` when it may. */
+/** Why bound `task` may not complete, or `undefined` when it may; a git read that gave no answer refuses. */
 async function judge(task: Task, binding: BoundBranch): Promise<string | undefined> {
+	try {
+		return await judgeRead(task, binding);
+	} catch (error) {
+		if (!(error instanceof GitReadError)) throw error;
+		return `#${task.id} "${task.subject}" cannot complete: ${error.message} for its bound branch ${binding.ref}. Nothing changed; try again.`;
+	}
+}
+
+async function judgeRead(task: Task, binding: BoundBranch): Promise<string | undefined> {
 	const who = `#${task.id} "${task.subject}"`;
 	const branch = `branch ${binding.ref} in ${binding.repo}`;
 	const unreadable = await unreadableRepo(binding.repo);

@@ -9,7 +9,14 @@ import { existsSync, realpathSync } from "node:fs";
 /** How long one git command may take: a completion waits on a few of them inside the session's call queue. */
 export const GIT_TIMEOUT_MS = 5000;
 
-interface GitRun { ok: boolean; stdout: string; stderr: string; code?: number }
+/**
+ * How a git command ended: `ok`; `exit`, git's own answer through its exit code (1 with nothing on stderr is "no such ref" or "not an
+ * ancestor"); or `died`, when git gave no answer: it timed out, was killed by a signal, or could not start.
+ */
+type GitRun = { kind: "ok"; stdout: string } | { kind: "exit"; code: number; stderr: string } | { kind: "died"; why: string };
+
+/** A git read that gave no answer; the check refuses rather than guess what git would have said. */
+export class GitReadError extends Error {}
 
 function git(cwd: string, args: string[]): Promise<GitRun> {
 	return new Promise((resolve) => {
@@ -18,11 +25,21 @@ function git(cwd: string, args: string[]): Promise<GitRun> {
 			["-C", cwd, ...args],
 			{ encoding: "utf8", timeout: GIT_TIMEOUT_MS, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" } },
 			(error, stdout, stderr) => {
-				const code = error && typeof (error as { code?: unknown }).code === "number" ? (error as { code: number }).code : undefined;
-				resolve({ ok: !error, stdout: String(stdout).trim(), stderr: String(stderr).trim() || (error ? error.message : ""), ...(code !== undefined ? { code } : {}) });
+				if (!error) return resolve({ kind: "ok", stdout: String(stdout).trim() });
+				const e = error as { code?: unknown; killed?: boolean; signal?: string | null };
+				if (e.killed && e.signal) return resolve({ kind: "died", why: `timeout after ${GIT_TIMEOUT_MS} ms` });
+				if (e.signal) return resolve({ kind: "died", why: `git was killed by ${e.signal}` });
+				if (typeof e.code !== "number") return resolve({ kind: "died", why: `git could not run: ${typeof e.code === "string" ? e.code : error.message}` });
+				resolve({ kind: "exit", code: e.code, stderr: String(stderr).trim() });
 			},
 		);
 	});
+}
+
+/** `run`, unless git gave no answer: then a `GitReadError` naming the command. */
+function answered(run: GitRun, what: string): Exclude<GitRun, { kind: "died" }> {
+	if (run.kind === "died") throw new GitReadError(`could not read ${what} (${run.why})`);
+	return run;
 }
 
 const real = (path: string) => {
@@ -40,14 +57,15 @@ const real = (path: string) => {
  */
 export async function launchBranch(dir: string, parentCwd: string): Promise<{ repo: string; ref: string; worktree: string; start: string } | undefined> {
 	if (!existsSync(dir)) return undefined;
-	const paths = await git(dir, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"]);
-	if (!paths.ok) return undefined;
+	const what = `the branch of ${dir}`;
+	const paths = answered(await git(dir, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"]), what);
+	if (paths.kind !== "ok") return undefined;
 	const [worktree, gitDir, commonDir] = paths.stdout.split("\n");
 	if (!worktree || !gitDir || !commonDir || real(gitDir) === real(commonDir)) return undefined;
-	const parent = existsSync(parentCwd) ? await git(parentCwd, ["rev-parse", "--path-format=absolute", "--show-toplevel"]) : undefined;
-	if (parent?.ok && real(parent.stdout) === real(worktree)) return undefined;
-	const ref = await git(dir, ["symbolic-ref", "--short", "-q", "HEAD"]);
-	if (!ref.ok || !ref.stdout) return undefined;
+	const parent = existsSync(parentCwd) ? answered(await git(parentCwd, ["rev-parse", "--path-format=absolute", "--show-toplevel"]), parentCwd) : undefined;
+	if (parent?.kind === "ok" && real(parent.stdout) === real(worktree)) return undefined;
+	const ref = answered(await git(dir, ["symbolic-ref", "--short", "-q", "HEAD"]), what);
+	if (ref.kind !== "ok" || !ref.stdout) return undefined;
 	const start = await commitOf(dir, "HEAD");
 	if (!start) return undefined;
 	return { repo: commonDir, ref: ref.stdout, worktree, start };
@@ -57,13 +75,19 @@ export async function launchBranch(dir: string, parentCwd: string): Promise<{ re
 export async function unreadableRepo(repo: string): Promise<string | undefined> {
 	if (!existsSync(repo)) return `${repo} does not exist`;
 	const run = await git(repo, ["rev-parse", "--git-dir"]);
-	return run.ok ? undefined : `${repo} is not a readable git repository (${run.stderr.split("\n")[0] || "git failed"})`;
+	if (run.kind === "died") return `could not read ${repo} (${run.why})`;
+	return run.kind === "ok" ? undefined : `${repo} is not a readable git repository (${run.stderr.split("\n")[0] || `git exited ${run.code}`})`;
 }
 
-/** The full sha of the commit `rev` names in `repo`, or `undefined` when it names none. `rev` never starts with `-` (validated binding). */
+/**
+ * The full sha of the commit `rev` names in `repo`, or `undefined` when git says it names none (exit 1, nothing on stderr). Any other
+ * failure throws a `GitReadError`. `rev` never starts with `-` (validated binding).
+ */
 export async function commitOf(repo: string, rev: string): Promise<string | undefined> {
-	const run = await git(repo, ["rev-parse", "--verify", "--quiet", `${rev}^{commit}`]);
-	return run.ok && /^[0-9a-f]{40,64}$/.test(run.stdout) ? run.stdout : undefined;
+	const run = answered(await git(repo, ["rev-parse", "--verify", "--quiet", `${rev}^{commit}`]), `${rev} in ${repo}`);
+	if (run.kind === "ok" && /^[0-9a-f]{40,64}$/.test(run.stdout)) return run.stdout;
+	if (run.kind === "exit" && run.code === 1 && !run.stderr) return undefined;
+	throw new GitReadError(`could not read ${rev} in ${repo} (${run.kind === "exit" ? run.stderr.split("\n")[0] || `git exited ${run.code}` : "no commit sha"})`);
 }
 
 /** Where a branch with no `base` of its own is merged: the remote's default branch as last fetched, else `main`, else `master`. */
@@ -84,19 +108,19 @@ export async function baseOf(repo: string, base: string | undefined): Promise<{ 
 
 /** Whether `base` names branch `ref` itself or one of its remote-tracking refs in `repo`. */
 export async function isBranchItself(repo: string, base: string, ref: string): Promise<boolean> {
-	const run = await git(repo, ["rev-parse", "--symbolic-full-name", base]);
-	const full = run.ok ? run.stdout : "";
+	const run = answered(await git(repo, ["rev-parse", "--symbolic-full-name", base]), `base ${base} in ${repo}`);
+	const full = run.kind === "ok" ? run.stdout : "";
 	return full === `refs/heads/${ref}` || (full.startsWith("refs/remotes/") && full.slice("refs/remotes/".length).split("/").slice(1).join("/") === ref);
 }
 
-/** The repository's shared git directory, from any path in it; `undefined` when it cannot be read. */
+/** The repository's shared git directory, from any path in it; `undefined` when git finds none there. */
 export async function commonDirOf(path: string): Promise<string | undefined> {
 	if (!existsSync(path)) return undefined;
-	const run = await git(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-	return run.ok && run.stdout ? real(run.stdout) : undefined;
+	const run = answered(await git(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"]), path);
+	return run.kind === "ok" && run.stdout ? real(run.stdout) : undefined;
 }
 
-/** Whether commit `sha` is `base` or one of its ancestors. A commit `repo` does not have counts as not contained. */
+/** Whether commit `sha` is `base` or one of its ancestors. A commit `repo` does not have counts as not contained; a git that dies throws. */
 export async function contains(repo: string, sha: string, base: string): Promise<boolean> {
-	return (await git(repo, ["merge-base", "--is-ancestor", sha, base])).ok;
+	return answered(await git(repo, ["merge-base", "--is-ancestor", sha, base]), `whether ${base} holds ${sha}`).kind === "ok";
 }
