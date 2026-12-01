@@ -120,7 +120,14 @@ export async function commonDirOf(path: string): Promise<string | undefined> {
 	return run.kind === "ok" && run.stdout ? real(run.stdout) : undefined;
 }
 
-/** Whether commit `sha` is `base` or one of its ancestors. A commit `repo` does not have counts as not contained; a git that dies throws. */
+/**
+ * Whether commit `sha` is `base` or one of its ancestors: git's exit 0 or 1. Any other answer, such as 128 for a commit `repo` does
+ * not have, and a git that dies, throw a `GitReadError`: an unknown commit is never "not an ancestor".
+ */
 export async function contains(repo: string, sha: string, base: string): Promise<boolean> {
-	return answered(await git(repo, ["merge-base", "--is-ancestor", sha, base]), `whether ${base} holds ${sha}`).kind === "ok";
+	const what = `whether ${base} holds ${sha} in ${repo}`;
+	const run = answered(await git(repo, ["merge-base", "--is-ancestor", sha, base]), what);
+	if (run.kind === "ok") return true;
+	if (run.code === 1) return false;
+	throw new GitReadError(`could not read ${what} (${run.stderr.split("\n")[0] || `git exited ${run.code}`})`);
 }

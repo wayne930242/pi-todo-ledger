@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { contains, GitReadError } from "../src/ledger/git-branch.ts";
 import { load, snapshots, text, type Harness } from "./harness.ts";
 
 const git = (cwd: string, ...args: string[]) =>
@@ -196,8 +197,9 @@ test("a launched branch deleted after its merge completes when a tested commit o
 	git(r0.main, "branch", "-d", "feat/x");
 	const none = await h.call({ action: "update", id: 1, status: "completed" });
 	assert.equal(none.isError, true, "a deleted branch with no tested commit cannot show it merged");
-	const ok = await h.call({ action: "update", id: 1, status: "completed", evidence: [{ command: "npm test", sha: older, result: "pass" }] });
-	assert.equal(ok.isError, undefined, text(ok));
+	const unknown = "0123456789abcdef0123456789abcdef01234567";
+	const ok = await h.call({ action: "update", id: 1, status: "completed", evidence: [{ command: "npm test", sha: unknown, result: "pass" }, { command: "npm test", sha: older, result: "pass" }] });
+	assert.equal(ok.isError, undefined, `a tested sha the repository does not have is skipped: ${text(ok)}`);
 });
 
 test("a deleted branch does not count a tested commit from before its start, nor any for a hand-made binding (repro D)", async (t) => {
@@ -309,20 +311,66 @@ test("an open todo keeps its binding: no unbinding, no change of ref, base or st
 	assert.equal(tomb.isError, undefined, text(tomb));
 });
 
-test("an open todo may point its binding at another clone while the branch stays the same", async (t) => {
+test("an open todo may point its binding at another clone only when its repository cannot be read", async (t) => {
 	const r0 = repo(t);
 	const h = await launched(r0);
 	const clone = join(r0.dir, "clone");
 	execFileSync("git", ["clone", "-q", r0.main, clone]);
 	git(clone, "branch", "feat/x", "origin/feat/x");
-	git(r0.main, "worktree", "remove", "--force", r0.wt);
-	git(r0.main, "branch", "-D", "feat/x");
+	const early = await h.call({ action: "update", id: 1, metadata: { boundBranch: { ...boundOf(h), repo: clone } } });
+	assert.equal(early.isError, true, "the bound repository still reads");
+	assert.match(text(early), /repo/);
+	renameSync(r0.main, join(r0.dir, "main-moved"));
 	const moved = await h.call({ action: "update", id: 1, metadata: { boundBranch: { ...boundOf(h), repo: clone } } });
 	assert.equal(moved.isError, undefined, text(moved));
-	const both = await h.call({ action: "update", id: 1, metadata: { boundBranch: { ...boundOf(h), repo: r0.main, ref: "main" } } });
+	const both = await h.call({ action: "update", id: 1, metadata: { boundBranch: { ...boundOf(h), repo: r0.dir, ref: "main" } } });
 	assert.equal(both.isError, true, "the ref still cannot change");
 	const done = await h.call({ action: "update", id: 1, status: "completed", evidence: [{ command: "npm test", sha: r0.head, result: "pass" }] });
 	assert.equal(done.isError, undefined, text(done));
+});
+
+test("a stale clone cannot take a binding whose repository still reads (repro I)", async (t) => {
+	const r0 = repo(t, 0);
+	const clone = join(r0.dir, "clone");
+	execFileSync("git", ["clone", "-q", r0.main, clone]);
+	git(r0.main, "commit", "-q", "--allow-empty", "-m", "main moves");
+	const wt2 = join(r0.dir, "wt2");
+	git(r0.main, "worktree", "add", "-q", "-b", "feat/y", wt2);
+	const h = load({ cwd: r0.main });
+	await h.call({ action: "create", subject: "Port" });
+	await launch(h, last(h).uid as string, { cwd: wt2 });
+	git(wt2, "commit", "-q", "--allow-empty", "-m", "unverified");
+	await h.call({ action: "update", id: 1, evidence: [{ command: "npm test", sha: r0.base, result: "pass" }] });
+	const r = await h.call({ action: "update", id: 1, status: "completed", metadata: { boundBranch: { ...boundOf(h), repo: clone } } });
+	assert.equal(r.isError, true, text(r));
+});
+
+test("an exemption needs the start in the repository, and an ancestor of the tested commit", async (t) => {
+	const r0 = repo(t, 0);
+	const clone = join(r0.dir, "clone");
+	execFileSync("git", ["clone", "-q", r0.main, clone]);
+	git(r0.main, "commit", "-q", "--allow-empty", "-m", "main moves");
+	const wt2 = join(r0.dir, "wt2");
+	git(r0.main, "worktree", "add", "-q", "-b", "feat/y", wt2);
+	const h = load({ cwd: r0.main });
+	await h.call({ action: "create", subject: "Port" });
+	await launch(h, last(h).uid as string, { cwd: wt2 });
+	// The clone has work of its own on main, which knows nothing of the launch's start.
+	git(clone, "commit", "-q", "--allow-empty", "-m", "unrelated");
+	const unrelated = git(clone, "rev-parse", "HEAD");
+	renameSync(r0.main, join(r0.dir, "main-moved"));
+	const moved = await h.call({ action: "update", id: 1, metadata: { boundBranch: { ...boundOf(h), repo: clone } } });
+	assert.equal(moved.isError, undefined, text(moved));
+	const r = await h.call({ action: "update", id: 1, status: "completed", evidence: [{ command: "npm test", sha: unrelated, result: "pass" }] });
+	assert.equal(r.isError, true, text(r));
+	assert.match(text(r), /start/);
+});
+
+test("a commit git does not know is a read error, never 'not an ancestor'", async (t) => {
+	const r0 = repo(t);
+	await assert.rejects(contains(r0.main, "0123456789abcdef0123456789abcdef01234567", r0.head), GitReadError);
+	assert.equal(await contains(r0.main, r0.head, r0.base), false);
+	assert.equal(await contains(r0.main, r0.base, r0.head), true);
 });
 
 test("a start is recorded by a launch only, never set by hand", async (t) => {
