@@ -101,14 +101,17 @@ async function judge(task: Task, binding: BoundBranch): Promise<string | undefin
 		const anchor = task.anchor ? `the anchor (${task.anchor})` : "the anchor";
 		return `${who} is bound to ${branch}, whose head is ${head}. ${seen}${merged} Run ${anchor} on ${head} and record it as evidence { sha: "${head}", result: "pass" }, in the update that completes the todo or before it.`;
 	}
-	for (const sha of base ? shas : []) {
-		if (await contains(binding.repo, sha, base!.sha)) return undefined;
+	// Deleted after a merge: a tested commit of the branch's own work (not the start or before it) is in the base.
+	for (const sha of base && binding.start ? shas : []) {
+		if ((await contains(binding.repo, sha, base!.sha)) && !(await contains(binding.repo, sha, binding.start!))) return undefined;
 	}
-	const why = !base
-		? `the repository has ${baseWords} to show it merged`
-		: shas.length
-			? `none of the commits its passing evidence names (${listed(shas)}) is in ${base.name}`
-			: `it has no passing evidence to show its work is in ${base.name}`;
+	const why = !binding.start
+		? "a binding made by hand has no start to tell the branch's own commits from the base's"
+		: !base
+			? `the repository has ${baseWords} to show it merged`
+			: shas.length
+				? `none of the commits its passing evidence names (${listed(shas)}) is a commit of its own work in ${base.name}`
+				: `it has no passing evidence to show its work is in ${base.name}`;
 	return `${who} cannot complete: its bound ${branch} no longer exists, and ${why}. If the branch was merged, record passing evidence on its last head; otherwise restore the branch.`;
 }
 

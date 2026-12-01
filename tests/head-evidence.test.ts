@@ -183,6 +183,26 @@ test("a launched branch deleted after its merge completes when a tested commit o
 	assert.equal(ok.isError, undefined, text(ok));
 });
 
+test("a deleted branch does not count a tested commit from before its start, nor any for a hand-made binding (repro D)", async (t) => {
+	const r0 = repo(t, 0);
+	const h = await launched(r0);
+	await h.call({ action: "update", id: 1, status: "in_progress", evidence: [{ command: "npm test", sha: r0.base, result: "pass" }] });
+	r0.commit("unverified work");
+	git(r0.main, "worktree", "remove", "--force", r0.wt);
+	git(r0.main, "branch", "-D", "feat/x");
+	const r = await h.call({ action: "update", id: 1, status: "completed" });
+	assert.equal(r.isError, true, text(r));
+
+	const r1 = repo(t, 0);
+	const hand = await bound(r1.gitDir);
+	const tested = r1.commit("tested");
+	git(r1.main, "merge", "-q", "--ff-only", "feat/x");
+	git(r1.main, "worktree", "remove", "--force", r1.wt);
+	git(r1.main, "branch", "-d", "feat/x");
+	const handResult = await hand.call({ action: "update", id: 1, status: "completed", evidence: [{ command: "npm test", sha: tested, result: "pass" }] });
+	assert.equal(handResult.isError, true, "a hand-made binding has no start to tell the branch's own work from the base's");
+});
+
 test("an open todo keeps its binding: no unbinding, no change of ref, base or start by hand; deleting stays allowed", async (t) => {
 	const r0 = repo(t);
 	const h = await launched(r0);
