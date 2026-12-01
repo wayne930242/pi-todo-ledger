@@ -69,15 +69,18 @@ export function witnessesOn(ctx: { sessionManager: { getSessionId(): string; get
 export const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
 
 /**
- * Whether code span `span` names a command: it is a plain run (parseRun; a leading `cd <dir> &&` is set aside), and its first word after any `NAME=value` assignments is a
- * lower-case name (letters, digits, `_`, `+`, `-`; no `.` or `/`) or a path that starts with `./`, `../`, `/` or `~/`. A span such as
- * `feat/x`, `package.json` or `metadata.boundBranch` names no command.
+ * Whether code span `span` names a command: it is a plain run (parseRun; a leading `cd <dir> &&` is set aside), and after any `NAME=value`
+ * assignments its first word is either a path that starts with `./`, `../`, `/` or `~/`, or a lower-case name (letters, digits, `_`, `+`,
+ * `-`; no `.` or `/`) followed by at least one argument. A span such as `feat/x`, `package.json`, `metadata.boundBranch`, or one word
+ * (`main`, `src`, `true`) names no command.
  */
 function namesCommand(span: string): boolean {
 	const run = parseRun(span);
 	if (!run) return false;
-	const first = run.words.find((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) ?? "";
-	return /^[a-z0-9_][a-z0-9_+-]*$/.test(first) || /^(\.{1,2}|~)?\/\S/.test(first);
+	const words = run.words.slice(run.words.findIndex((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)));
+	const first = words[0] ?? "";
+	if (/^(\.{1,2}|~)?\/\S/.test(first)) return true;
+	return /^[a-z0-9_][a-z0-9_+-]*$/.test(first) && words.length > 1;
 }
 
 /**

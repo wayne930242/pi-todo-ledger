@@ -527,3 +527,14 @@ test("a run in a checkout of no bound branch never runs git status (R3-F007)", a
 		process.env.PATH = path;
 	}
 });
+
+test("a one-word code span is no command, so it never locks or blocks the todo (R4-F001)", async (t) => {
+	assert.deepEqual(anchorParts("`npm test` passes on `main`"), ["npm test"]);
+	for (const anchor of ["merged into `develop`", "edit `src`", "branch `feat-x`", "`true`", "`make`"]) assert.equal(anchorParts(anchor), undefined, anchor);
+	assert.deepEqual(anchorParts("`./check.sh` and `make check`"), ["./check.sh", "make check"]);
+	const r0 = repo(t);
+	const h = await bound(r0.wt, "`npm test` passes on `main`");
+	await bash(h, "npm test");
+	const r = await complete(h, "npm test", r0.head);
+	assert.equal(r.isError, undefined, text(r));
+});
