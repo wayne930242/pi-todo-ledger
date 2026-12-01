@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -504,4 +504,26 @@ test("two MonitorCreate calls pending on the same command are told apart by noth
 	h.emit("monitor:finished", { monitorId: "72", status: "completed", exitCode: 0 });
 	await new Promise((r) => setTimeout(r, 300));
 	assert.equal(witnesses(h).length, 0);
+});
+
+test("a run in a checkout of no bound branch never runs git status (R3-F007)", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt, "`npm test`", { cwd: r0.main });
+	const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+	const bin = join(r0.dir, "logging-bin");
+	const log = join(r0.dir, "git.log");
+	mkdirSync(bin, { recursive: true });
+	writeFileSync(join(bin, "git"), `#!/bin/sh\necho "$*" >> '${log}'\nexec '${real}' "$@"\n`);
+	chmodSync(join(bin, "git"), 0o755);
+	const path = process.env.PATH;
+	process.env.PATH = `${bin}:${path}`;
+	try {
+		writeFileSync(log, "");
+		await bash(h, "ls");
+		assert.doesNotMatch(readFileSync(log, "utf8"), /\bstatus\b/, "no bound branch is checked out in main");
+		await bash(h, `cd ${r0.wt} && npm test`);
+		assert.match(readFileSync(log, "utf8"), /\bstatus\b/, "the bound branch's checkout is checked for changes");
+	} finally {
+		process.env.PATH = path;
+	}
 });

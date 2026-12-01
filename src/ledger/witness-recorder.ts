@@ -15,7 +15,7 @@ import { resolve } from "node:path";
 import type { ExtensionAPI, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { getState, listGeneration, sid } from "../state/store.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
-import { checkoutAt, commitOf, commonDirOf, GitReadError } from "./git-branch.ts";
+import { checkoutAt, cleanAt, commitOf, commonDirOf, GitReadError, headAt } from "./git-branch.ts";
 import { type BoundBranch, boundBranchOf } from "./head-evidence.ts";
 import { MAX_WITNESSED_COMMAND, plainRun, WITNESS_ENTRY_TYPE, type Witness, type WitnessHead } from "./witness.ts";
 
@@ -78,15 +78,17 @@ async function capture(session: string, cwd: string, toolCallId: string, command
 	if (!bindings.length) return undefined;
 	const dir = run.cd === undefined ? cwd : resolve(cwd, run.cd.replace(/^~(?=$|\/)/, homedir()));
 	try {
-		const here = await checkoutAt(dir);
+		const here = await headAt(dir);
 		if (!here) return undefined;
-		const mine: BoundBranch[] = [];
-		for (const binding of bindings) {
-			if ((await commonDirOrNone(binding.repo)) !== here.commonDir) continue;
-			if ((await commitOf(dir, `refs/heads/${binding.ref}`)) === here.head) mine.push(binding);
-		}
+		// The bindings first, read in parallel; `git status`, the costly read, only for a checkout of a bound branch's head.
+		const matched = await Promise.all(
+			bindings.map(async (binding) =>
+				(await commonDirOrNone(binding.repo)) === here.commonDir && (await commitOf(dir, `refs/heads/${binding.ref}`)) === here.head ? binding : undefined,
+			),
+		);
+		const mine = matched.filter((b): b is BoundBranch => !!b);
 		if (!mine.length) return undefined;
-		if (!here.clean) return { note: `not witnessed: ${dir} has uncommitted changes or untracked files, so the run does not test ${here.head}` };
+		if (!(await cleanAt(dir))) return { note: `not witnessed: ${dir} has uncommitted changes or untracked files, so the run does not test ${here.head}` };
 		return { session, toolCallId, command, dir, head: here.head, bindings: mine };
 	} catch (error) {
 		if (!(error instanceof GitReadError)) throw error;
@@ -100,11 +102,8 @@ async function confirm(run: Capture): Promise<WitnessHead[] | Note> {
 		const now = await checkoutAt(run.dir);
 		if (now?.head !== run.head) return { note: `not witnessed: HEAD of ${run.dir} moved from ${run.head} to ${now?.head ?? "nothing"} during the run` };
 		if (!now.clean) return { note: `not witnessed: ${run.dir} changed while it ran (uncommitted changes or untracked files at its end), so the run may not have tested ${run.head}` };
-		const heads: WitnessHead[] = [];
-		for (const binding of run.bindings) {
-			if ((await commitOf(run.dir, `refs/heads/${binding.ref}`)) === run.head) heads.push({ repo: binding.repo, ref: binding.ref, sha: run.head });
-		}
-		return heads;
+		const still = await Promise.all(run.bindings.map(async (b) => (await commitOf(run.dir, `refs/heads/${b.ref}`)) === run.head));
+		return run.bindings.filter((_, k) => still[k]).map((b) => ({ repo: b.repo, ref: b.ref, sha: run.head }));
 	} catch (error) {
 		if (!(error instanceof GitReadError)) throw error;
 		return { note: `not witnessed: ${error.message}`, once: true };
