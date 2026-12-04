@@ -1,7 +1,7 @@
 /**
- * Head evidence: a todo bound to a branch (`metadata.boundBranch`) completes only on passing evidence for that branch's current head,
- * or once the branch is merged into its base. Evidence counts only when this session witnessed the run it names (witness.ts). The
- * ledger owns the namespace and checks it before the change guards; the git reads live in git-branch.ts.
+ * A bound todo can complete when this session witnessed every anchor check on the current head; the caller need not copy the runs
+ * into evidence. A merged branch with an untested or deleted head needs evidence pointing to witnessed work of its own in the base.
+ * The ledger checks metadata.boundBranch before the change guards; the git reads live in git-branch.ts.
  */
 
 import { isAbsolute } from "node:path";

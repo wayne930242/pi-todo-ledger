@@ -353,7 +353,8 @@ The ledger watches two kinds of run while any todo of the session is open (`pend
 #### Which runs are recorded
 
 Before the run, in its `tool_call` handler, the ledger reads the checkout the command runs in. For `bash` that is the session's directory (`ctx.cwd`), for a monitor the pi process's directory (where its shell starts), or in either case the directory of one leading `cd <dir> &&` (relative to it, `~` for home).
-It considers only the open bound todos whose anchor has a command part the command runs (see [Matching evidence to runs](#matching-evidence-to-runs)); a run of no such command, such as `ls` or `cat`, reads no git.
+Before reading git, the ledger looks for an open bound todo whose anchor covers every step of the run (see [Matching evidence to runs](#matching-evidence-to-runs)).
+For example, `npm test && npm run check` must match one todo's anchor; a step from each of two different todos is not enough.
 It reads the checkout's `HEAD` and shared git directory, then matches those todos' bindings in parallel: a binding matches when it is the same repository (the same shared git directory, read once per `repo` path) and its branch head is that `HEAD`.
 Only for a match does it run `git status --porcelain --untracked-files=normal`, which must print nothing: no uncommitted change and no untracked file (an untracked file may be a new module the head lacks); ignored files do not count.
 
@@ -371,7 +372,9 @@ The ledger then appends one custom entry to the session branch:
 `heads` names each open binding whose branch head the checkout had, all with that one sha. Bindings of other branches and repositories are left out.
 A run on a dirty checkout, one whose checkout changed or whose `HEAD` moved while it ran, and two monitors told apart by nothing are not recorded; a `bash` result (or the `MonitorCreate` result, where the reason is known at the start) gets a `Todo witness:` line saying why. A git read that gives no answer is said the same way, once per session.
 A clean detached worktree with the same shared git directory and the bound head qualifies. Check out that head in a separate call, so the ledger can read the target checkout before the check starts.
-An unsupported shell command that mentions an open bound anchor command gets a `Todo witness:` hint on its result; the mention itself never proves a run.
+If a parsed run uses an anchor's command word but its steps or arguments do not match, the result explains why and suggests running setup separately.
+For unsupported shell syntax, the ledger gives a hint once per anchor part per session when it recognizes that part at the start of a command segment.
+A quoted search such as `grep -n "npm test" README.md` does not count as an attempted check. Neither hint records a witness or reads git.
 A command outside the supported forms (below), a command over 8192 characters, a run in a checkout of no bound branch, and every call of a session with no open bound todo record nothing; a session with no open bound todo reads no git.
 
 #### Which run forms count

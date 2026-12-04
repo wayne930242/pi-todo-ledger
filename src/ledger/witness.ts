@@ -16,7 +16,7 @@ export interface WitnessHead {
 	sha: string;
 }
 
-/** One `bash` run of this session that exited 0 on a clean checkout of a bound branch's head, which did not move while it ran. */
+/** A bash call or MonitorCreate monitor this session ran to exit 0 on a clean bound head. One run may cover several checks. */
 export interface Witness {
 	v: 1;
 	/** The session that ran it; a copy of the entry in another session (a fork) does not count there. */
