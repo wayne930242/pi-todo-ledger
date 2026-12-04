@@ -126,6 +126,28 @@ test("near-miss runs explain a different selector or a setup step without record
 	assert.equal(witnesses(selected).length, 1);
 });
 
+test("mention hints ignore arguments, quoted separators, comments and here-document text", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt);
+	for (const command of ['grep -n "npm test" README.md', 'grep -n "npm test" README.md | head', "echo 'find && npm test' | head", "echo ok # ignored ; npm test", "cat <<'EOF'\nnpm test\nEOF", "npm testing | tail"]) {
+		assert.equal(await bash(h, command), "", command);
+	}
+	assert.equal(witnesses(h).length, 0);
+});
+
+test("mention hints are delivered once per command part per session for unsupported runs", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt, "`npm test` and `npm run check`");
+	assert.match(await bash(h, "cd /somewhere && npm test | tail"), /not witnessed/);
+	assert.equal(await monitor(h, "91", "npm test || true"), "");
+	const second = await bash(h, "npm test; npm run check | tail");
+	assert.match(second, /npm run check/);
+	assert.equal(await bash(h, "npm run check | tee log"), "");
+	assert.equal(witnesses(h).length, 0);
+	const other = await bound(r0.wt);
+	assert.match(await bash(other, 'npm test "$SELECTOR" | head'), /not witnessed/);
+});
+
 test("a failing run does not count", async (t) => {
 	const r0 = repo(t);
 	const h = await bound(r0.wt);

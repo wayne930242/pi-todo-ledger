@@ -17,7 +17,7 @@ import { getState, listGeneration, sid } from "../state/store.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import { cleanAt, commitOf, commonDirOf, GitReadError, headAt, statusAt } from "./git-branch.ts";
 import { type BoundBranch, boundBranchOf } from "./head-evidence.ts";
-import { anchorParts, checkRun, type CheckRun, matchedParts, MAX_WITNESSED_COMMAND, normalize, parseRun, WITNESS_ENTRY_TYPE, type Witness, type WitnessHead } from "./witness.ts";
+import { anchorParts, checkRun, type CheckRun, matchedParts, MAX_WITNESSED_COMMAND, mentionedParts, parseRun, WITNESS_ENTRY_TYPE, type Witness, type WitnessHead } from "./witness.ts";
 
 const record = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
 
@@ -44,6 +44,8 @@ const MONITOR_TOOL = "MonitorCreate";
 interface Note {
 	note: string;
 	once?: true;
+	/** Command-position hints are delivered once per anchor part, across tools in this session. */
+	mentions?: string[];
 }
 
 interface OpenAnchor {
@@ -97,10 +99,8 @@ async function capture(session: string, cwd: string, toolCallId: string, command
 	if (!anchors.length) return undefined;
 	const run = checkRun(command);
 	if (!run) {
-		// A textual mention is enough to explain a skipped check, never to record one. No git read here.
-		const text = normalize(command);
-		const mentionsAnchor = anchors.some(({ parts }) => parts.some((part) => text.includes(part)));
-		return mentionsAnchor ? { note: "not witnessed: this shell command does not prove the anchor passed on a clean head. Run checkout or setup in a separate call, then run the check without a pipe or wrapper (e.g. cd <worktree> && npm test)." } : undefined;
+		const mentions = mentionedParts(command, anchors.flatMap(({ parts }) => parts));
+		return mentions.length ? { mentions, note: "not witnessed: run checkout or setup in a separate call, then run the check without a pipe or wrapper." } : undefined;
 	}
 	const bindings = openBindings(anchors, run);
 	if (!bindings.length) {
@@ -158,13 +158,20 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 		pi.appendEntry(WITNESS_ENTRY_TYPE, entry);
 	};
 
-	/** The read failures already said, by session. */
+	/** One-time diagnostics already delivered, by session. */
 	const said = new Map<string, Set<string>>();
 	const say = (session: string, event: ToolResultEvent, why: Note) => {
+		if (!why.once && !why.mentions) return note(event, why.note);
 		const seen = said.get(session) ?? new Set<string>();
-		if (why.once && seen.has(why.note)) return undefined;
-		seen.add(why.note);
 		said.set(session, seen);
+		if (why.mentions) {
+			const fresh = why.mentions.filter((part) => !seen.has(`part:${part}`));
+			if (!fresh.length) return undefined;
+			for (const part of fresh) seen.add(`part:${part}`);
+			return note(event, `${why.note} Anchor: ${fresh.join(", ")}.`);
+		}
+		if (seen.has(why.note)) return undefined;
+		seen.add(why.note);
 		return note(event, why.note);
 	};
 

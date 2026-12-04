@@ -106,10 +106,11 @@ const blank = (c: string) => c === " " || c === "\t" || c === "\r";
 
 /**
  * `command` as shell tokens, or `undefined` when it holds what a plain run never needs: an expansion (`$`, a backtick, also inside
- * double quotes) or an unclosed quote.
+ * double quotes) or an unclosed quote. Hints alone may use the known prefix up to that point.
  */
-function lex(command: string): Token[] | undefined {
+function lex(command: string, mode: "complete" | "hintPrefix" = "complete"): Token[] | undefined {
 	const tokens: Token[] = [];
+	const stop = () => mode === "hintPrefix" ? tokens : undefined;
 	let i = 0;
 	while (i < command.length) {
 		if (blank(command[i])) {
@@ -125,24 +126,45 @@ function lex(command: string): Token[] | undefined {
 		const start = i;
 		while (i < command.length && !blank(command[i]) && !opAt(command, i)) {
 			const c = command[i];
-			if (c === "$" || c === "`") return undefined;
+			if (c === "$" || c === "`") return stop();
 			if (c === "'") {
 				const close = command.indexOf("'", i + 1);
-				if (close < 0) return undefined;
+				if (close < 0) return stop();
 				i = close + 1;
 			} else if (c === '"') {
 				let j = i + 1;
 				for (; j < command.length && command[j] !== '"'; j++) {
-					if (command[j] === "$" || command[j] === "`") return undefined;
+					if (command[j] === "$" || command[j] === "`") return stop();
 					if (command[j] === "\\") j++;
 				}
-				if (j >= command.length) return undefined;
+				if (j >= command.length) return stop();
 				i = j + 1;
 			} else i += c === "\\" ? 2 : 1;
 		}
 		tokens.push({ word: command.slice(start, i), start, end: i });
 	}
 	return tokens;
+}
+
+const SEGMENT_BOUNDARIES = new Set(["&&", "||", ";", "&", "|", "|&", "(", "\n"]);
+
+/** Unsupported shell forms: hint only for an anchor prefix in command position, never use a partial parse as evidence. */
+export function mentionedParts(command: string, parts: readonly string[]): string[] {
+	const tokens = lex(command, "hintPrefix") ?? [];
+	const starts: number[] = [];
+	let atStart = true, comment = false;
+	for (const [i, token] of tokens.entries()) {
+		if (token.op === "\n") comment = false;
+		if (token.word?.startsWith("#")) comment = true;
+		if (comment) continue;
+		if (token.op === "<<") break; // Do not treat a here-document's body as shell commands.
+		if (atStart && token.word) starts.push(i);
+		atStart = SEGMENT_BOUNDARIES.has(token.op ?? "");
+	}
+	return [...new Set(parts)].filter((part) => {
+		const words = parseRun(part)?.words;
+		return words && starts.some((i) => words.every((word, k) => tokens[i + k]?.word === word));
+	});
 }
 
 /** Redirections a run may end with: they change where output goes, not how the command exits. */
