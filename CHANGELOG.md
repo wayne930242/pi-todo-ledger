@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Bash and MonitorCreate now explain when shell syntax prevents a named check from being witnessed. Switch commits first, then run the check without a pipe; a clean detached worktree at the bound head counts.
+
 ## 0.14.0
 
 - A todo bound to a branch completes only on evidence the session ran itself.

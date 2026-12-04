@@ -17,7 +17,7 @@ import { getState, listGeneration, sid } from "../state/store.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import { cleanAt, commitOf, commonDirOf, GitReadError, headAt, statusAt } from "./git-branch.ts";
 import { type BoundBranch, boundBranchOf } from "./head-evidence.ts";
-import { anchorParts, MAX_WITNESSED_COMMAND, plainRun, runsPart, WITNESS_ENTRY_TYPE, type Witness, type WitnessHead } from "./witness.ts";
+import { anchorParts, MAX_WITNESSED_COMMAND, normalize, plainRun, runsPart, WITNESS_ENTRY_TYPE, type Witness, type WitnessHead } from "./witness.ts";
 
 const record = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
 
@@ -81,7 +81,13 @@ async function commonDirOrNone(repo: string): Promise<string | undefined> {
 async function capture(session: string, cwd: string, toolCallId: string, command: string): Promise<Capture | Note | undefined> {
 	if (command.length > MAX_WITNESSED_COMMAND) return undefined;
 	const run = plainRun(command);
-	if (!run) return undefined;
+	if (!run) {
+		// A textual mention is enough to explain a skipped check, never to record one. No git read here.
+		const text = normalize(command);
+		const mentionsAnchor = getState(session).tasks.some((task) => (task.status === "pending" || task.status === "in_progress") &&
+			boundBranchOf(task) && anchorParts(task.anchor)?.some((part) => text.includes(part)));
+		return mentionsAnchor ? { note: "not witnessed: this shell command does not prove the anchor passed on a clean head. Run checkout or setup in a separate call, then run the check without a pipe or wrapper (e.g. cd <worktree> && npm test)." } : undefined;
+	}
 	const bindings = openBindings(session, command);
 	if (!bindings.length) return undefined;
 	const dir = run.cd === undefined ? cwd : resolve(cwd, run.cd.replace(/^~(?=$|\/)/, homedir()));

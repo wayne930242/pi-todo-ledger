@@ -90,6 +90,26 @@ test("a witnessed exit-0 run of the anchor on the head completes, whitespace asi
 	assert.equal(last(h).status, "completed");
 });
 
+test("after reload a checkout-and-pipe explains the missing witness; a separate clean detached run counts", async (t) => {
+	const r0 = repo(t);
+	const sibling = join(r0.dir, "detached");
+	git(r0.main, "worktree", "add", "-q", "--detach", sibling, r0.base);
+	const original = await bound(r0.wt, "`npm run check`");
+	await original.fire("session_shutdown", {});
+	const h = load({ cwd: r0.dir, sessionId: original.sessionId, branch: original.branch });
+	await h.fire("session_start", {});
+	const change = `git checkout -q --detach ${r0.head}`;
+	const note = await bash(h, `cd ${sibling} && ${change} && npm run check 2>&1 | tail -2`, 0,
+		() => git(sibling, "checkout", "-q", "--detach", r0.head));
+	assert.equal(witnesses(h).length, 0, "tail succeeding does not prove the check succeeded");
+	assert.match(note, /not witnessed:.*checkout.*separate.*pipe/i);
+	assert.equal(await bash(h, "echo 'unrelated command'"), "");
+	await bash(h, `cd ${sibling} && npm run check`);
+	const done = await complete(h, "npm run check", r0.head);
+	assert.equal(done.isError, undefined, text(done));
+	assert.ok(text(done).includes(sibling));
+});
+
 test("a failing run does not count", async (t) => {
 	const r0 = repo(t);
 	const h = await bound(r0.wt);

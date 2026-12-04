@@ -371,6 +371,8 @@ The ledger then appends one custom entry to the session branch:
 
 `heads` names each open binding whose branch head the checkout had, all with that one sha. Bindings of other branches and repositories are left out.
 A run on a dirty checkout, one whose checkout changed or whose `HEAD` moved while it ran, and two monitors told apart by nothing are not recorded; a `bash` result (or the `MonitorCreate` result, where the reason is known at the start) gets a `Todo witness:` line saying why. A git read that gives no answer is said the same way, once per session.
+A clean detached worktree with the same shared git directory and the bound head qualifies. Check out that head in a separate call, so the ledger can read the target checkout before the check starts.
+An unsupported shell command that mentions an open bound anchor command gets a `Todo witness:` hint on its result; the mention itself never proves a run.
 A command that is no plain run (below), a command over 8192 characters, a run in a checkout of no bound branch, and every call of a session with no open bound todo record nothing; a session with no open bound todo reads no git.
 
 #### Which run forms count

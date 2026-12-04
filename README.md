@@ -67,7 +67,9 @@ A bound todo's anchor must name its check as commands in code spans, one command
 Completing a bound todo lists the witnessed runs that tested it.
 A bound todo whose anchor names no command cannot complete; put a check that is no command, such as a visual check or the boss's acceptance, in a separate todo that is not bound.
 A bound anchor without a command may gain its commands once (a launch into a worktree warns when it binds such a todo); after that they cannot change while the todo is open.
-A run that failed, a run in another checkout or session such as a worker's, and a result an agent relays do not count.
+A clean linked worktree of the same repository counts, even with a detached HEAD at the bound commit.
+If you need to switch commits, do so in a separate call before running the check; do not pipe the check to `tail`, whose success can hide a failure.
+A run that failed, a run on another commit or in another session such as a worker's, and a result an agent relays do not count.
 Otherwise the ledger refuses the completion, names the head, and asks the agent to run the anchor itself on it.
 A launched branch merged into its base (`origin/HEAD`, else `main` or `master`) completes without evidence on its head only when the base also holds a tested commit of the branch's own work, made after the launch and tested by a recorded run.
 A branch deleted after a squash or rebase merge is refused with the `git branch` command that restores it at its last head.
