@@ -22,7 +22,7 @@ import { TransferJournal } from "./ledger/transfer-journal.ts";
 import { branchWitness } from "./ledger/transfer-branch.ts";
 import { importMove, sendMove } from "./ledger/move-file.ts";
 import { witnessesOn } from "./ledger/witness.ts";
-import { witnessNote } from "./ledger/head-evidence.ts";
+import { anchorChangeNote } from "./ledger/head-evidence.ts";
 import { formatStatusLabel, t } from "./state/i18n-bridge.ts";
 import { listOnBranch } from "./state/replay.ts";
 import { selectTasksByStatus, selectTodoCounts, selectVisibleTasks } from "./state/selectors.ts";
@@ -127,8 +127,8 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 				// A completion of a bound todo counts only this session's witnessed runs, read from the branch when it is judged.
 				const done = await finish(sessionId, ctx.cwd, action, input, before, result, signal, transfer ? onOriginalBranch : undefined, journal, "tool", () => witnessesOn(ctx));
 				if (action !== "update" || ("isError" in done && done.isError)) return done;
-				// A bound todo's result shows an anchor command set after binding, and on completion the witnessed runs that tested it.
-				const note = witnessNote(before.tasks.find((t) => t.id === input.id), getState(sessionId).tasks.find((t) => t.id === input.id), () => witnessesOn(ctx));
+				// The commit boundary supplied the proof of completion; an anchor edit has its own notice.
+				const note = anchorChangeNote(before.tasks.find((t) => t.id === input.id), getState(sessionId).tasks.find((t) => t.id === input.id));
 				return note ? { ...done, content: [...done.content, { type: "text" as const, text: note }] } : done;
 			});
 		},

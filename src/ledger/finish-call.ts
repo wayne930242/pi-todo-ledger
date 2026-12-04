@@ -43,9 +43,10 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 			commitState(sessionId, result.state);
 			return buildToolResult(action, input, result.state, result.op);
 		}
+		let witnessNote: string | undefined;
 		const refusal =
 			namespaces.check(changedTasks(result.op, input, result.state, before)) ??
-			(await headEvidenceRefusal(result.op, before, result.state, writer, runs)) ??
+			(await headEvidenceRefusal(result.op, before, result.state, writer, runs, (note) => { witnessNote = note; })) ??
 			(await guards.check(guardChange));
 		if (refusal) return refuse(action, input, before, refusal);
 		if (signal?.aborted) return refuse(action, input, before, ABORTED);
@@ -75,7 +76,8 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 		if (action === "clear") replaceState(sessionId, result.state);
 		else commitState(sessionId, result.state);
 		pi.events.emit(CHANGED_EVENT, toChangedEvent(sessionId, result.state));
-		return buildToolResult(action, input, result.state, result.op);
+		const done = buildToolResult(action, input, result.state, result.op);
+		return witnessNote ? { ...done, content: [...done.content, { type: "text" as const, text: witnessNote }] } : done;
 	};
 }
 

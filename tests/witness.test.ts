@@ -194,9 +194,9 @@ test("runsPart takes one leading cd and trailing redirections, then the part and
 test("an anchor with two commands needs a witnessed run of each on the same head", async (t) => {
 	const r0 = repo(t);
 	const h = await bound(r0.wt, "`npm test` and `npm run check` pass");
-	await bash(h, "npm test && npm run check");
+	await bash(h, "npm test && npm run check", 1);
 	const chained = await complete(h, "npm test && npm run check", r0.head);
-	assert.equal(chained.isError, true, text(chained));
+	assert.equal(chained.isError, true, "a failed chain witnesses neither command");
 	await bash(h, "npm test");
 	const one = await complete(h, "npm test", r0.head);
 	assert.equal(one.isError, true, text(one));
@@ -454,6 +454,62 @@ test("a monitor this session started and that finished with exit 0 is witnessed 
 	assert.equal(record.data.session, h.sessionId);
 	const r = await complete(h, "npm test", r0.head);
 	assert.equal(r.isError, undefined, text(r));
+});
+
+test("a witnessed anchor on the head needs no matching hand-written evidence", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.wt);
+	await h.call({ action: "update", id: 1, evidence: [{ ref: "child:worker", command: "worker ran tests", sha: r0.head, result: "pass" }] });
+	const close = () => h.call({ action: "update", id: 1, status: "completed" });
+	assert.equal((await close()).isError, true);
+	await bash(h, "npm test");
+	const done = await close();
+	assert.equal(done.isError, undefined, text(done));
+	assert.match(text(done), /witnessed: "npm test"/);
+	assert.equal((last(h).evidence as unknown[]).length, 1, "no evidence rewrite or duplicate");
+});
+
+test("Atlas monitor: a head-pinned fail-fast anchor counts only after its own successful finish", async (t) => {
+	const r0 = repo(t);
+	const checks = ["pnpm typecheck", "pnpm test", "pnpm check", "pnpm parity"];
+	const h = await bound(r0.wt, checks.map((c) => `\`${c}\``).join(" and "));
+	const prefix = `cd ${r0.wt} && test "$(git rev-parse HEAD)" = ${r0.head} && `;
+	const command = prefix + checks.join(" && ");
+	const close = () => h.call({ action: "update", id: 1, status: "completed" });
+	await h.call({ action: "update", id: 1, evidence: [{ ref: "child:bizmap-build", command: checks.join("; ") + " (worker bizmap-build)", sha: r0.head, result: "pass" }] });
+	for (const bad of [command + " | tail -2", command + " || true", command.replace(r0.head, r0.base), prefix + "cd / && " + checks.join(" && "), prefix + "pnpm typecheck && exit 0 && pnpm test"]) {
+		await bash(h, bad);
+	}
+	await monitor(h, "5", command);
+	h.emit("monitor:finished", { monitorId: "5", status: "error", exitCode: 1 });
+	await monitor(h, "6", command);
+	assert.equal(witnesses(h).length, 0);
+	assert.equal((await close()).isError, true, "starting the monitor is not a pass");
+	h.emit("monitor:finished", { monitorId: "6", status: "completed", exitCode: 0 });
+	assert.equal(await witnessed(h, 1), 1, "one record carries the original command");
+	const done = await close();
+	assert.equal(done.isError, undefined, text(done));
+	assert.ok(text(done).includes(command));
+});
+
+test("direct witnesses must cover every part on this binding and head, not a sibling binding at the same commit", async (t) => {
+	const r0 = repo(t);
+	const anchor = "`npm test` and `npm run check`";
+	const h = await bound(r0.wt, anchor);
+	await bash(h, "npm test");
+	r0.commit("new head");
+	await bash(h, "npm run check");
+	const close = (id: number) => h.call({ action: "update", id, status: "completed" });
+	const partial = await close(1);
+	assert.equal(partial.isError, true);
+	assert.match(text(partial), /still lack the anchor's command "npm test"/);
+	await bash(h, "npm test && npm run check");
+	git(r0.wt, "branch", "feat/sibling");
+	await h.call({ action: "create", subject: "Sibling", anchor, metadata: { boundBranch: { repo: r0.wt, ref: "feat/sibling" } } });
+	assert.equal((await close(2)).isError, true);
+	const done = await close(1);
+	assert.equal(done.isError, undefined, text(done));
+	assert.doesNotMatch(text(done), new RegExp(r0.head.slice(0, 12)), "only reports proof from the accepted revision");
 });
 
 test("a monitor whose head moved before it finished is not witnessed", async (t) => {

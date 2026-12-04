@@ -51,19 +51,20 @@ Use a name with `/boss send` only if it matches the name Straw Boss shows; a lau
 You can still set `owner` by hand.
 
 A launch whose `cwd` is a linked git worktree on a branch also binds the todo to that branch, in [`metadata.boundBranch`](CONTRACT.md#branch-binding-metadataboundbranch), with the head it started on.
-A bound todo completes only when it carries a passing evidence entry whose `sha` names the branch's current head, recorded earlier or in the completing call:
+Once this session has run every check in the anchor on the bound head, complete the todo:
 
 ```text
-{ "action": "update", "id": 3, "status": "completed", "evidence": [{ "command": "npm test", "sha": "c986d17a7fc4", "result": "pass" }] }
+{ "action": "update", "id": 3, "status": "completed" }
 ```
 
-Since 0.14.0 that entry counts only if the session ran its command itself.
+There is no need to copy a witnessed check into `evidence`. An earlier worker report stays in the history; it neither proves nor invalidates the session's own run.
 While a bound todo is open, the ledger watches the session's `bash` calls and `MonitorCreate` monitors (for checks longer than a bash call may run).
 A run is recorded in a [`todo/witness`](CONTRACT.md#witnessed-runs-todowitness) entry when it ran in a checkout of the bound branch at its head with no uncommitted change and no untracked file, ended with exit 0, and left the head and tracked files as they were (new untracked output, such as a coverage report, is allowed).
 It runs in the session's directory, or in the one a single leading `cd <dir> &&` names.
-The evidence's `command` must name that run, with or without its leading `cd` and trailing redirections, and its `sha` the commit it ran on.
-The run must be the anchor's command alone, optionally with extra arguments: `npm test -- parser` counts for `npm test`, but `npm test | tail`, `npm test || true`, `echo npm test` and `npm test --help` do not.
-A bound todo's anchor must name its check as commands in code spans, one command with its arguments per span (`` `npm test` and `npm run check` ``); each needs its own run on the head. One-word spans such as `` `main` `` are no command.
+A check may have extra arguments: `npm test -- parser` counts for `npm test`, but `npm test | tail`, `npm test || true`, `echo npm test` and `npm test --help` do not.
+A bound todo's anchor must name its check as commands in code spans, one command with its arguments per span (`` `npm test` and `npm run check` ``); each must pass on the same head. One-word spans such as `` `main` `` are no command.
+You can run the checks separately or join declared `npm` or `pnpm` checks with `&&`, for example `pnpm typecheck && pnpm test`. A nonzero exit records none of the batch.
+The batch may start with `test "$(git rev-parse HEAD)" = <full-sha>` after the optional `cd`; other shell substitutions do not count.
 Completing a bound todo lists the witnessed runs that tested it.
 A bound todo whose anchor names no command cannot complete; put a check that is no command, such as a visual check or the boss's acceptance, in a separate todo that is not bound.
 A bound anchor without a command may gain its commands once (a launch into a worktree warns when it binds such a todo); after that they cannot change while the todo is open.

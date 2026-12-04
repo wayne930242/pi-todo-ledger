@@ -48,7 +48,7 @@ A `todo` `update` call adds its `evidence` items after the existing ones, and no
 > Evidence is self-reported bookkeeping, not proof.
 > When recording new evidence, the extension checks its shape and time; when importing or replaying a snapshot, it preserves the recorded time.
 > It runs nothing and cannot tell whether the command ran or how it ended.
-> The one exception is a todo bound to a branch: since 0.14.0 its completion counts only evidence that matches a run the session's own `bash` tool finished (see [Witnessed runs](#witnessed-runs-todowitness)).
+> A branch-bound todo's completion uses [witnessed runs](#witnessed-runs-todowitness), not the agent's report: this session must run the anchor itself.
 > Use it to find which checks were run and on which revision, so the next round can reuse a green run.
 > A consumer that judges whether a check passed after the last change, such as a guard that blocks closing a task, keeps the session's real tool results (the command's own output on the branch) as the source of truth and treats evidence only as a pointer to them.
 
@@ -285,8 +285,7 @@ The figures are an estimate from what pi wrote in the child's transcript, bookke
 
 ### Branch binding (`metadata.boundBranch`)
 
-Since 0.13.0 a todo can be bound to a git branch, and a bound todo completes only on passing evidence for that branch's current head.
-Since 0.14.0 that evidence counts only when the session witnessed the run it names (see [Witnessed runs](#witnessed-runs-todowitness)).
+A todo can be bound to a git branch. To complete it, run the anchor on the current head in the session that owns the todo (see [Witnessed runs](#witnessed-runs-todowitness)); the merge exceptions are below.
 The ledger owns this namespace:
 
 ```json
@@ -318,7 +317,7 @@ Deleting the todo, with `delete` or an `update` to `deleted`, stays allowed.
 
 An `update` that moves a bound todo to `completed` reads the branch, after the namespace validators and before the change guards, and commits only if one of these holds:
 
-1. The branch exists, and a witnessed passing evidence entry (`result: "pass"`) names its head: the entry's `sha`, seven to 64 hex digits in any case, is a prefix of the head's full sha, and the session witnessed the entry's run on that head. The entry may be recorded by an earlier call or in the completing call's own `evidence`.
+1. The branch exists and the session witnessed every command of the anchor on its current head. A witness for this binding (`repo`, `ref`, full head sha) needs no hand-written evidence. An explicit passing entry can also identify a witnessed run on the same commit, as below.
 2. The branch exists, the base holds its head (`git merge-base --is-ancestor`), and the base holds a tested commit of the branch's own work, defined below.
 3. The branch no longer exists (deleted after a merge), and the base holds a tested commit of the branch's own work.
 
@@ -326,14 +325,14 @@ A tested commit of the branch's own work is a commit that a witnessed passing ev
 The `start` must resolve in `repo`, and in rule 2 it must also be an ancestor of the head.
 A binding made by hand, without a `start`, completes only by the first rule. A merged branch never completes without evidence: a branch with no commits of its own, fast-forwarded to a newer base, has none to show.
 Evidence shas the repository does not know are skipped; when `git merge-base --is-ancestor` gives any answer other than yes or no, such as 128 for an unknown commit, the call is refused as a read error.
-Otherwise the call is refused and nothing changes. The refusal names the todo, the branch, its head sha and the evidence shas seen, or why the evidence on the head was not witnessed, and says to run the anchor on the head in this session and record it:
+Otherwise the call is refused and nothing changes. The refusal names the todo, the branch, its head sha and the evidence shas seen, or why the evidence on the head was not witnessed, and says to run the anchor on the head in this session:
 
 ```text
-Error: #3 "Port the parser" is bound to branch feat/parser in /Users/me/projects/app/.git, whose head is c986d17a7fc4eac254bba796e7ddf6d2025b50b7. Its passing evidence names other commits: e780e97ac. The branch is not merged into main. Run the anchor (`npm test -- parser`) yourself in this session on the head c986d17a7fc4eac254bba796e7ddf6d2025b50b7; relayed results do not count. Then record the command you ran as evidence { command, sha: "c986d17a7fc4eac254bba796e7ddf6d2025b50b7", result: "pass" }, in the update that completes the todo or before it. Run it alone on a clean checkout of the branch; a check longer than a bash call may take goes under MonitorCreate in this session, whose exit-0 finish counts the same.
+Error: #3 "Port the parser" is bound to branch feat/parser in /Users/me/projects/app/.git, whose head is c986d17a7fc4eac254bba796e7ddf6d2025b50b7. Its passing evidence names other commits: e780e97ac. The branch is not merged into main. Run the anchor (`npm test -- parser`) yourself in this session on the head c986d17a7fc4eac254bba796e7ddf6d2025b50b7; relayed results do not count. Run it on a clean checkout of the head; no matching hand-written evidence is needed. A failed or piped check does not count; a check longer than a bash call may take goes under MonitorCreate in this session, whose exit-0 finish counts the same.
 ```
 
 A squash or rebase merge leaves the branch's own commits out of the base, so a branch merged that way and then deleted meets none of the rules.
-Its refusal tells the agent to restore the branch at its last head (the merged commit), with `git -C '<repo>' branch <ref> <last head>`, and to run the anchor on that commit in the session and record it if it is not the last witnessed one; after that the first rule completes the todo.
+Its refusal tells the agent to restore the branch at its last head (the merged commit), with `git -C '<repo>' branch <ref> <last head>`, and to run the anchor on that commit in the session if it is not the last witnessed one; after that the first rule completes the todo.
 
 A repository that cannot be read (its path is gone or is no git repository), a git command that gives no answer (`could not read … (timeout after 5000 ms)`, or killed by a signal), and a missing branch that meets no rule each refuse with that reason; none completes silently.
 Only git's own "no such ref" (exit 1 with nothing on stderr) counts as a missing branch.
@@ -345,7 +344,7 @@ The check runs nothing: it compares recorded shas with the branch and with the s
 
 ### Witnessed runs (`todo/witness`)
 
-Since 0.14.0 a passing evidence entry counts for a bound todo only when the session witnessed the run it names.
+The ledger records proof separately from append-only `evidence`. A worker's report on the same commit cannot substitute for a run in this session or invalidate one.
 The ledger watches two kinds of run while any todo of the session is open (`pending` or `in_progress`) and bound:
 
 - a call of pi's `bash` tool, including nested calls a tool makes through `ctx.executeTool`;
@@ -373,11 +372,11 @@ The ledger then appends one custom entry to the session branch:
 A run on a dirty checkout, one whose checkout changed or whose `HEAD` moved while it ran, and two monitors told apart by nothing are not recorded; a `bash` result (or the `MonitorCreate` result, where the reason is known at the start) gets a `Todo witness:` line saying why. A git read that gives no answer is said the same way, once per session.
 A clean detached worktree with the same shared git directory and the bound head qualifies. Check out that head in a separate call, so the ledger can read the target checkout before the check starts.
 An unsupported shell command that mentions an open bound anchor command gets a `Todo witness:` hint on its result; the mention itself never proves a run.
-A command that is no plain run (below), a command over 8192 characters, a run in a checkout of no bound branch, and every call of a session with no open bound todo record nothing; a session with no open bound todo reads no git.
+A command outside the supported forms (below), a command over 8192 characters, a run in a checkout of no bound branch, and every call of a session with no open bound todo record nothing; a session with no open bound todo reads no git.
 
 #### Which run forms count
 
-A plain run is one command: after one leading `cd <dir> &&` and trailing redirections are set aside, what remains must be words only.
+For a single check, after one leading `cd <dir> &&` and trailing redirections are set aside, what remains must be words only.
 
 These count, under `bash` or `MonitorCreate` alike, for the anchor command `npm test`:
 
@@ -385,12 +384,23 @@ These count, under `bash` or `MonitorCreate` alike, for the anchor command `npm 
 - one leading `cd`: `cd /path/to/worktree && npm test`;
 - trailing redirections: `npm test > /tmp/log 2>&1`, `npm test >>log`, `npm test 2>/dev/null`, `npm test < in`.
 
-These do not:
+A second accepted form runs declared package checks as a batch. For example, with `pnpm typecheck` and `pnpm test` as separate anchor parts:
+
+```sh
+cd ~/work/app && test "$(git rev-parse HEAD)" = c986d17a7fc4eac254bba796e7ddf6d2025b50b7 && pnpm typecheck && pnpm test
+```
+
+The `cd` and HEAD assertion are optional. The directory in this form must be an unquoted `/`, `~/`, `./` or `../` path with only letters, digits, `_`, `.`, `/`, `+`, `@` or `-` after the prefix.
+The assertion takes a full lowercase commit sha, which must equal the head the ledger reads before the run.
+Each check starts with `npm` or `pnpm`, takes literal arguments (letters, digits, `_`, `@`, `.`, `/`, `:`, `+`, `-`), and must match a part of the same anchor.
+Only `&&` may separate these steps. Exit zero proves every check passed; on failure none counts. Without the assertion a single check uses the plain-run rules above.
+
+These do not count:
 
 - a pipe, even with `set -o pipefail`: `npm test 2>&1 | tail`, `npm test | tee log`;
-- a chain or list: `npm test; echo done`, `npm test || true`, `npm test && npm run check` (it counts for neither part), `wrapper.sh && cd <dir> && npm test`, a background `&`, a newline;
+- other chains or lists: `npm test; echo done`, `npm test || true`, `wrapper.sh && cd <dir> && npm test`, a background `&`, a newline;
 - a wrapper or prefix the anchor does not have: `timeout 600 npm test`, `env CI=1 npm test`, `CI=1 npm test`, `time npm test`, `npx npm test` (they count only when the anchor is written that way, such as `` `CI=1 npm test` ``);
-- an expansion anywhere, also inside double quotes: `cd $WT && npm test`, `npm test "$(date)"`, a backtick;
+- any expansion other than the batch's exact HEAD assertion, including inside double quotes: `cd $WT && npm test`, `npm test "$(date)"`, a backtick;
 - a comment, group, negation, subshell, function, alias or trap: `true # npm test`, `{ npm test; }`, `! npm test`, `(npm test)`, `npm() { :; }; npm test`;
 - a help or version request: `npm test --help`, `-h`, `--version`;
 - another command: `pnpm test`, `npm test-not-really`, `echo npm test`.
@@ -399,15 +409,16 @@ These do not:
 
 When a bound todo completes, it is judged against its anchor as it stood before the completing call.
 A bound todo whose anchor has no command part cannot complete; the refusal, and the notice of a launch that binds such a todo, say: "a branch-bound todo's anchor must name its check as a command in backticks (e.g. `npm test`); put a non-command check (visual check, the boss's acceptance) in a separate todo that is not bound. Write one command per code span, with its arguments (`npm test` and `npm run check`, not `npm test && npm run check`, and not one word such as `main`)".
-Each passing evidence entry on a commit counts only when one of the session's witnessed runs matches it:
+A recorded run on the bound head counts directly for the anchor parts it ran. The caller need not copy its command or sha into `evidence`.
+A passing evidence entry can identify a witnessed run for a merged commit or a binding moved to another clone. A pointer counts only when:
 
 - the entry's `command`, with every run of whitespace made one space, is the run's command, or the run's plain command without its leading `cd` and redirections;
-- a head in the run's `heads` starts with the entry's `sha`, which is then the commit it tested; a head is matched by its sha alone, so a binding whose `repo` moved to another clone keeps its runs;
-- the run runs one of the anchor's command parts alone: as plain runs, its words start with the part's words (a part's own leading `cd` and redirections set aside), and any words after them are extra arguments other than `--help`, `-h` and `--version`.
+- a sha in the run's `heads` starts with the entry's `sha` (seven to 64 hex digits, case-insensitive), which is then the commit it tested; a head is matched by its sha alone, so a binding whose `repo` moved to another clone keeps its runs;
+- each check in the run matches a part of the anchor: its words start with the part's words (a part's own leading `cd` and redirections set aside), and any words after them are extra arguments other than `--help`, `-h` and `--version`.
 
-A commit is tested when every command part of the anchor has such a run on it, each part its own run.
-Extra arguments can narrow a check (`npm test -- --test-name-pattern=zzz` runs no test); the ledger accepts them, and they stay visible in the evidence's `command` for whoever reads it.
-A completing update's result lists the witnessed runs that tested the todo's commits (`#3 completed on runs this session witnessed: "npm test" on c986d17a7fc4 in /Users/me/.herdr/worktrees/app/feat-parser.`), so a coordinator or reviewer sees the check used.
+A commit is tested when witnessed checks cover every command part of the anchor on that same commit, whether separately or in a supported batch.
+Extra arguments can narrow a check (`npm test -- --test-name-pattern=zzz` runs no test); the ledger accepts them, and they stay visible in the witness's `command` for whoever reads it.
+A completing update's result lists the witnessed runs on the commit it accepted (`#3 completed on runs this session witnessed: "npm test" on c986d17a7fc4 in /Users/me/.herdr/worktrees/app/feat-parser.`), so a coordinator or reviewer sees the check used.
 
 #### Anchor command parts
 

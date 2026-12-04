@@ -1,7 +1,6 @@
 /**
- * Witnessed runs: a todo bound to a branch (head-evidence.ts) completes only on passing evidence that matches a run this session's own
- * `bash` tool finished with exit 0 on the evidence's commit. The ledger records each such run in a `todo/witness` entry on the session
- * branch (witness-recorder.ts); this module reads those entries and matches evidence against them. It reads no git.
+ * A `todo/witness` entry records a successful bash or monitor check on this session's branch. Its checks can cover an anchor
+ * directly on the bound head or corroborate an evidence entry. This module reads the entries and compares commands, not git.
  */
 
 import { sid } from "../state/store.ts";
@@ -199,23 +198,80 @@ export function plainRun(command: string): PlainRun | undefined {
  */
 export function runsPart(command: string, part: string): boolean {
 	const run = plainRun(command);
+	return !!run && matchesPart(run, part);
+}
+
+function matchesPart(run: PlainRun, part: string): boolean {
 	const want = parseRun(part);
-	return !!run && !!want && run.words.length >= want.words.length && want.words.every((w, k) => run.words[k] === w);
+	return !!want && run.words.length >= want.words.length && want.words.every((w, k) => run.words[k] === w);
+}
+
+/** The checks whose success a single tool exit can prove. No step may change the shell's directory or skip a later check. */
+export interface CheckRun {
+	cd?: string;
+	pin?: string;
+	steps: PlainRun[];
+}
+
+export function checkRun(command: string): CheckRun | undefined {
+	const one = plainRun(command);
+	if (one) return { cd: one.cd, steps: [one] };
+	// Deliberately not a shell interpreter. The batch grammar has no quoting, expansion or operator inside a
+	// step. Its sole substitution is the literal, read-only HEAD assertion used before long package checks.
+	const segments = command.replace(/^[ \t]+|[ \t\n]+$/g, "").split(/[ \t]*&&[ \t]*/);
+	if (segments.length < 2) return undefined;
+	const cd = /^cd[ \t]+((?:\/|~\/|\.\.?\/)[\w./+@-]*)$/.exec(segments[0])?.[1];
+	if (cd) segments.shift();
+	const pin = /^test[ \t]+"\$\(git rev-parse HEAD\)"[ \t]+=[ \t]+([0-9a-f]{40}|[0-9a-f]{64})$/.exec(segments[0] ?? "")?.[1];
+	if (pin) segments.shift();
+	if (!segments.length || (!pin && segments.length < 2)) return undefined;
+	const steps: PlainRun[] = [];
+	for (const segment of segments) {
+		if (!/^(?:npm|pnpm)(?:[ \t]+[\w@./:+-]+)+$/.test(segment)) return undefined;
+		const step = plainRun(segment);
+		if (!step) return undefined;
+		steps.push(step);
+	}
+	return { cd, pin, steps };
+}
+
+/** All steps must run declared parts of this anchor; unrelated setup is not a check. */
+export function matchedParts(run: CheckRun, parts: readonly string[]): number[] {
+	const hits = new Set<number>();
+	for (const step of run.steps) {
+		const matches = parts.flatMap((part, i) => matchesPart(step, part) ? [i] : []);
+		if (!matches.length) return [];
+		for (const i of matches) hits.add(i);
+	}
+	return [...hits];
 }
 
 /** Whether evidence `command` (normalized) names witnessed `run`: its whole command, or its plain command without the leading cd and redirections. */
 const names = (command: string, run: Witness) => normalize(run.command) === command || parseRun(run.command)?.core === command;
 
 /**
- * What a todo's passing evidence tested, judged against this session's witnessed runs. An entry stands for a commit when a witnessed
- * run it names was made on a head that starts with its `sha`, and that run's command runs one of the anchor's command parts alone
- * (runsPart). A commit is tested when every command part has such a run on it; an anchor without one tests nothing.
+ * A commit is tested when witnessed runs cover every anchor part on it. Direct head witnesses need no evidence pointer;
+ * for the existing merge exemptions and relocated repositories, a passing entry must still name the run and commit.
  */
-export function coverage(evidence: readonly Evidence[], anchor: string | undefined, runs: readonly Witness[]) {
+export function coverage(evidence: readonly Evidence[], anchor: string | undefined, runs: readonly Witness[], direct?: (head: WitnessHead) => boolean) {
 	const parts = anchorParts(anchor);
 	const covered = new Map<string, Set<number>>();
 	const used = new Map<string, Array<{ command: string; checkout?: string }>>();
 	const misses: Array<{ sha: string; why: string }> = [];
+	const add = (run: Witness, head: WitnessHead): boolean => {
+		const plan = checkRun(run.command);
+		const found = plan && parts ? matchedParts(plan, parts) : [];
+		if (!found.length) return false;
+		const set = covered.get(head.sha) ?? new Set<number>();
+		for (const k of found) set.add(k);
+		covered.set(head.sha, set);
+		const checks = used.get(head.sha) ?? [];
+		if (!checks.some((r) => r.command === run.command && r.checkout === run.checkout)) checks.push({ command: run.command, checkout: run.checkout });
+		used.set(head.sha, checks);
+		return true;
+	};
+	// A witnessed run on the bound head is already proof, whether or not a hand-written entry names it.
+	if (direct) for (const run of runs) for (const head of run.heads) if (direct(head)) add(run, head);
 	for (const entry of evidence) {
 		const sha = (entry.sha ?? "").trim().toLowerCase();
 		if (entry.result !== "pass" || !SHA.test(sha)) continue;
@@ -233,19 +289,11 @@ export function coverage(evidence: readonly Evidence[], anchor: string | undefin
 		}
 		let hit = false;
 		for (const { run, head } of onSha) {
-			const found = (parts ?? []).flatMap((part, k) => (runsPart(run.command, part) ? [k] : []));
-			if (!found.length) continue;
-			hit = true;
-			const set = covered.get(head.sha) ?? new Set<number>();
-			for (const k of found) set.add(k);
-			covered.set(head.sha, set);
-			const runs = used.get(head.sha) ?? [];
-			if (!runs.some((r) => r.command === run.command && r.checkout === run.checkout)) runs.push({ command: run.command, ...(run.checkout ? { checkout: run.checkout } : {}) });
-			used.set(head.sha, runs);
+			if (add(run, head)) hit = true;
 		}
 		if (!hit) {
 			const want = parts ? `the anchor's command ${parts.map((p) => `"${p}"`).join(" or ")}` : "a command of the anchor, which names none";
-			misses.push({ sha, why: `"${command}" does not run ${want} alone: only one leading cd, extra arguments and trailing redirections may come with it` });
+			misses.push({ sha, why: `"${command}" does not match ${want} as a plain check or a declared fail-fast batch` });
 		}
 	}
 	return {

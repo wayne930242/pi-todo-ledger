@@ -17,7 +17,7 @@ import { getState, listGeneration, sid } from "../state/store.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import { cleanAt, commitOf, commonDirOf, GitReadError, headAt, statusAt } from "./git-branch.ts";
 import { type BoundBranch, boundBranchOf } from "./head-evidence.ts";
-import { anchorParts, MAX_WITNESSED_COMMAND, normalize, plainRun, runsPart, WITNESS_ENTRY_TYPE, type Witness, type WitnessHead } from "./witness.ts";
+import { anchorParts, checkRun, type CheckRun, matchedParts, MAX_WITNESSED_COMMAND, normalize, WITNESS_ENTRY_TYPE, type Witness, type WitnessHead } from "./witness.ts";
 
 const record = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
 
@@ -47,12 +47,12 @@ interface Note {
 }
 
 /** The bindings of the session's open bound todos whose anchor `command` runs a command of, one per repository and branch. */
-function openBindings(session: string, command: string): BoundBranch[] {
+function openBindings(session: string, run: CheckRun): BoundBranch[] {
 	const bindings = new Map<string, BoundBranch>();
 	for (const task of getState(session).tasks) {
 		const binding = task.status === "pending" || task.status === "in_progress" ? boundBranchOf(task) : undefined;
 		// A run that runs none of the todo's anchor commands can never count for it: it costs no git read.
-		if (binding && anchorParts(task.anchor)?.some((part) => runsPart(command, part))) bindings.set(`${binding.repo}\0${binding.ref}`, binding);
+		if (binding && matchedParts(run, anchorParts(task.anchor) ?? []).length) bindings.set(`${binding.repo}\0${binding.ref}`, binding);
 	}
 	return [...bindings.values()];
 }
@@ -80,7 +80,7 @@ async function commonDirOrNone(repo: string): Promise<string | undefined> {
  */
 async function capture(session: string, cwd: string, toolCallId: string, command: string): Promise<Capture | Note | undefined> {
 	if (command.length > MAX_WITNESSED_COMMAND) return undefined;
-	const run = plainRun(command);
+	const run = checkRun(command);
 	if (!run) {
 		// A textual mention is enough to explain a skipped check, never to record one. No git read here.
 		const text = normalize(command);
@@ -88,12 +88,12 @@ async function capture(session: string, cwd: string, toolCallId: string, command
 			boundBranchOf(task) && anchorParts(task.anchor)?.some((part) => text.includes(part)));
 		return mentionsAnchor ? { note: "not witnessed: this shell command does not prove the anchor passed on a clean head. Run checkout or setup in a separate call, then run the check without a pipe or wrapper (e.g. cd <worktree> && npm test)." } : undefined;
 	}
-	const bindings = openBindings(session, command);
+	const bindings = openBindings(session, run);
 	if (!bindings.length) return undefined;
 	const dir = run.cd === undefined ? cwd : resolve(cwd, run.cd.replace(/^~(?=$|\/)/, homedir()));
 	try {
 		const here = await headAt(dir);
-		if (!here) return undefined;
+		if (!here || (run.pin && run.pin !== here.head)) return undefined;
 		// The bindings first, read in parallel; `git status`, the costly read, only for a checkout of a bound branch's head.
 		const matched = await Promise.all(
 			bindings.map(async (binding) =>

@@ -184,10 +184,10 @@ test("a launched branch whose head the base holds still needs passing evidence o
 	const work = r0.commit("work");
 	await ran(h, r0.wt);
 	git(r0.main, "merge", "-q", "--ff-only", "feat/x");
-	const none = await h.call({ action: "update", id: 1, status: "completed" });
-	assert.equal(none.isError, true, "merged with no evidence is refused");
 	git(r0.main, "commit", "-q", "--allow-empty", "-m", "later work on main");
 	git(r0.wt, "merge", "-q", "--ff-only", "main");
+	const none = await h.call({ action: "update", id: 1, status: "completed" });
+	assert.equal(none.isError, true, "the head no longer has a witness; the merge exemption still needs an evidence pointer to the older tested commit");
 	const ok = await h.call({ action: "update", id: 1, status: "completed", evidence: [{ command: "npm test", sha: work, result: "pass" }] });
 	assert.equal(ok.isError, undefined, text(ok));
 });

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A witnessed pass for every anchor command on the bound head now suffices without a duplicate `evidence` entry. An old worker report neither satisfies the guard nor blocks a later witnessed pass. The completion names checks from the commit it accepted.
+- Bash and MonitorCreate can witness a fail-fast batch of declared `npm` or `pnpm` checks joined by `&&`, optionally preceded by a literal `git rev-parse HEAD` equality check. A failed batch proves none of its checks; pipes and arbitrary shell wrappers still do not count.
 - Bash and MonitorCreate now explain when shell syntax prevents a named check from being witnessed. Switch commits first, then run the check without a pipe; a clean detached worktree at the bound head counts.
 
 ## 0.14.0
