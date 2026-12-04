@@ -17,7 +17,7 @@ import { getState, listGeneration, sid } from "../state/store.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import { cleanAt, commitOf, commonDirOf, GitReadError, headAt, statusAt } from "./git-branch.ts";
 import { type BoundBranch, boundBranchOf } from "./head-evidence.ts";
-import { anchorParts, checkRun, type CheckRun, matchedParts, MAX_WITNESSED_COMMAND, normalize, WITNESS_ENTRY_TYPE, type Witness, type WitnessHead } from "./witness.ts";
+import { anchorParts, checkRun, type CheckRun, matchedParts, MAX_WITNESSED_COMMAND, normalize, parseRun, WITNESS_ENTRY_TYPE, type Witness, type WitnessHead } from "./witness.ts";
 
 const record = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
 
@@ -46,16 +46,29 @@ interface Note {
 	once?: true;
 }
 
-/** The bindings of the session's open bound todos whose anchor `command` runs a command of, one per repository and branch. */
-function openBindings(session: string, run: CheckRun): BoundBranch[] {
-	const bindings = new Map<string, BoundBranch>();
-	for (const task of getState(session).tasks) {
+interface OpenAnchor {
+	binding: BoundBranch;
+	parts: string[];
+}
+
+function openAnchors(session: string): OpenAnchor[] {
+	return getState(session).tasks.flatMap((task) => {
 		const binding = task.status === "pending" || task.status === "in_progress" ? boundBranchOf(task) : undefined;
-		// A run that runs none of the todo's anchor commands can never count for it: it costs no git read.
-		if (binding && matchedParts(run, anchorParts(task.anchor) ?? []).length) bindings.set(`${binding.repo}\0${binding.ref}`, binding);
+		const parts = binding && anchorParts(task.anchor);
+		return binding && parts ? [{ binding, parts }] : [];
+	});
+}
+
+/** Every step must match the same anchor; read a matching repository and branch only once. */
+function openBindings(anchors: OpenAnchor[], run: CheckRun): BoundBranch[] {
+	const bindings = new Map<string, BoundBranch>();
+	for (const { binding, parts } of anchors) {
+		if (matchedParts(run, parts).length) bindings.set(`${binding.repo}\0${binding.ref}`, binding);
 	}
 	return [...bindings.values()];
 }
+
+const commandWord = (words: string[]) => words.find((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
 
 /** Common git directories of bound repositories read so far, by `repo` path: a path's repository does not change under it. */
 const commonDirs = new Map<string, string>();
@@ -80,16 +93,21 @@ async function commonDirOrNone(repo: string): Promise<string | undefined> {
  */
 async function capture(session: string, cwd: string, toolCallId: string, command: string): Promise<Capture | Note | undefined> {
 	if (command.length > MAX_WITNESSED_COMMAND) return undefined;
+	const anchors = openAnchors(session);
+	if (!anchors.length) return undefined;
 	const run = checkRun(command);
 	if (!run) {
 		// A textual mention is enough to explain a skipped check, never to record one. No git read here.
 		const text = normalize(command);
-		const mentionsAnchor = getState(session).tasks.some((task) => (task.status === "pending" || task.status === "in_progress") &&
-			boundBranchOf(task) && anchorParts(task.anchor)?.some((part) => text.includes(part)));
+		const mentionsAnchor = anchors.some(({ parts }) => parts.some((part) => text.includes(part)));
 		return mentionsAnchor ? { note: "not witnessed: this shell command does not prove the anchor passed on a clean head. Run checkout or setup in a separate call, then run the check without a pipe or wrapper (e.g. cd <worktree> && npm test)." } : undefined;
 	}
-	const bindings = openBindings(session, run);
-	if (!bindings.length) return undefined;
+	const bindings = openBindings(anchors, run);
+	if (!bindings.length) {
+		const runners = new Set(run.steps.map((step) => commandWord(step.words)).filter((word) => word !== undefined));
+		const near = anchors.flatMap(({ parts }) => parts).find((part) => runners.has(commandWord(parseRun(part)!.words) ?? ""));
+		return near ? { note: `not witnessed: each && step must match a command of the same anchor. Keep the declared arguments in order (e.g. ${near}); extra steps or different selectors do not match. Run setup in a separate call.` } : undefined;
+	}
 	const dir = run.cd === undefined ? cwd : resolve(cwd, run.cd.replace(/^~(?=$|\/)/, homedir()));
 	try {
 		const here = await headAt(dir);

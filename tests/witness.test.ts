@@ -110,6 +110,22 @@ test("after reload a checkout-and-pipe explains the missing witness; a separate 
 	assert.ok(text(done).includes(sibling));
 });
 
+test("near-miss runs explain a different selector or a setup step without recording a witness", async (t) => {
+	const r0 = repo(t);
+	const selected = await bound(r0.wt, "`npm test -- tests/a.test.ts`");
+	const batch = await bound(r0.wt);
+	for (const [h, command] of [[selected, "npm test -- tests/b.test.ts"], [batch, "npm ci && npm test"]] as const) {
+		const hint = await bash(h, command);
+		assert.match(hint, /not witnessed:.*each && step/i);
+		assert.match(hint, /arguments/i);
+		assert.match(hint, /setup.*separate call/i);
+		assert.equal(witnesses(h).length, 0);
+		assert.equal(await bash(h, 'grep -n "npm test" README.md'), "");
+	}
+	assert.equal(await bash(selected, "npm test -- tests/a.test.ts --reporter dot"), "", "extra arguments after a matching prefix are supported");
+	assert.equal(witnesses(selected).length, 1);
+});
+
 test("a failing run does not count", async (t) => {
 	const r0 = repo(t);
 	const h = await bound(r0.wt);
