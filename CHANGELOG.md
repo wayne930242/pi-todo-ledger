@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.14.2
 
 - A bound todo can close without passing evidence when the completing update sets `metadata.void` to `{ "why": "…" }` or `metadata.sb.result.outcome` to `"void"`. A void marker beside another `metadata.sb.result.outcome` is refused.
 - `metadata.void` is now a ledger-owned namespace: an existing todo holding another value there must drop it before its next update.
