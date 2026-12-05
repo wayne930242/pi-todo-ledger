@@ -132,6 +132,14 @@ test("only an explicit void completion waives the evidence check", async (t) => 
 	assert.equal(done.isError, undefined, text(done));
 });
 
+test("a void marker beside another sb outcome is refused", async (t) => {
+	const h = await bound(repo(t).wt);
+	const r = await h.call({ action: "update", id: 1, status: "completed", metadata: { void: { why: "Superseded" }, sb: { result: { outcome: "passed" } } } });
+	assert.equal(r.isError, true, text(r));
+	assert.match(text(r), /void/);
+	assert.equal(last(h).status, "in_progress");
+});
+
 test("metadata.void requires a short nonblank reason in its own namespace", async () => {
 	const h = load();
 	h.emit("todo:namespace", { v: 1, ns: "void", validate: () => undefined });

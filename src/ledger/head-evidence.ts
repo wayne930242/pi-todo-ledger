@@ -9,7 +9,7 @@ import type { Op } from "../state/state-reducer.ts";
 import type { TaskState } from "../state/state.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { Task, TaskMutationParams } from "../tool/types.ts";
-import { declaresVoid } from "./void-completion.ts";
+import { declaresVoid, voidConflict } from "./void-completion.ts";
 import type { NamespaceValidator } from "./contract.ts";
 import { baseOf, commitOf, contains, GitReadError, isBranchItself, unreadableRepo } from "./git-branch.ts";
 import { anchorParts, coverage, type Witness } from "./witness.ts";
@@ -269,6 +269,8 @@ export async function headEvidenceRefusal(
 	}
 	if (next.status !== "completed") return undefined;
 	if (declaresVoid(next.metadata)) {
+		const conflict = voidConflict(next.metadata);
+		if (conflict) return `#${next.id}: ${conflict}.`;
 		if (input.evidence?.some(e => e.result === "pass")) return `#${next.id}: a void completion cannot append passing evidence.`;
 		if (open && !declaresVoid(input.metadata)) return `#${next.id}: declare the void outcome in the completing update, or remove the void marker to complete normally.`;
 		return undefined; // No success to prove; do not read witnesses or report a passing run.
