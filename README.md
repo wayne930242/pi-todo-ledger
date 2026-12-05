@@ -77,6 +77,7 @@ A branch deleted after a squash or rebase merge is refused with the `git branch`
 A repository or branch that cannot be read, or a git command that times out, is refused with the reason.
 While the todo is open its binding stays. A later launch onto another branch, such as a reviewer's worktree, rebinds it only once the bound branch is deleted or merged; `repo` may move to another clone only when the bound one cannot be read.
 There is no force flag; deleting the todo stays allowed.
+If the work was abandoned, set `status` to `"completed"` and `metadata.void` to `{ "why": "Superseded by round 2" }` in the same update to close it without claiming a pass.
 To bind a todo by hand, set `metadata.boundBranch` to `{ "repo": "<path in the repository>", "ref": "<branch>" }`; such a binding completes only on evidence for the head.
 Todos without a binding complete as before.
 

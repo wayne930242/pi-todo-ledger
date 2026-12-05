@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A bound todo can close without passing evidence when the completing update sets `metadata.void` to `{ "why": "…" }` or `metadata.sb.result.outcome` to `"void"`.
+
 ## 0.14.1
 
 - A witnessed pass for every anchor command on the bound head now suffices without a duplicate `evidence` entry. An old worker report neither satisfies the guard nor blocks a later witnessed pass. The completion names checks from the commit it accepted.
