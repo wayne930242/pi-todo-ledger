@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.14.3
 
 - A literal HEAD pin can precede one declared check such as `uv run pytest tests/x` or `dotnet test App.Tests`.
   Batches of two or more checks still require `npm` or `pnpm` at every step.
