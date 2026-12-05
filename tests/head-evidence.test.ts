@@ -88,6 +88,61 @@ test("a bound todo with no evidence is refused, and stays open", async (t) => {
 	assert.equal(last(h).status, "in_progress");
 });
 
+test("a bound review can close as void without a witnessed pass", async (t) => {
+	const h = await bound(repo(t).wt);
+	const sb = { result: { outcome: "void", why: "superseded" } };
+	const r = await h.call({ action: "update", id: 1, status: "completed", metadata: { sb } });
+	assert.equal(r.isError, undefined, text(r));
+	assert.doesNotMatch(text(r), /runs this session witnessed/);
+	assert.equal(last(h).status, "completed");
+	assert.deepEqual((last(h).metadata as Record<string, unknown>).sb, sb);
+	assert.equal(last(h).evidence, undefined);
+});
+
+test("void is not a pass even when this session witnessed the anchor", async (t) => {
+	const r0 = repo(t);
+	const h = await bound(r0.gitDir);
+	await ran(h, r0.wt);
+	const metadata = { void: { why: "Review found a blocker" } };
+	const close = { action: "update", id: 1, status: "completed", metadata };
+	const pass = await h.call({ ...close, evidence: [{ command: "npm test", result: "pass" }] });
+	assert.equal(pass.isError, true, "a void update cannot append a pass");
+	assert.equal(last(h).status, "in_progress");
+	const done = await h.call({ ...close, evidence: [{ command: "review", result: "fail" }] });
+	assert.equal(done.isError, undefined, text(done));
+	assert.doesNotMatch(text(done), /runs this session witnessed/);
+	const list = await h.call({ action: "list", status: "completed" });
+	const [task] = (list.details as { tasks: Array<{ metadata: typeof metadata; evidence: Array<{ result: string }> }> }).tasks;
+	assert.deepEqual(task.metadata.void, metadata.void);
+	assert.deepEqual(task.evidence.map(e => e.result), ["fail"]);
+	const erase = await h.call({ action: "update", id: 1, metadata: { void: null } });
+	assert.equal(erase.isError, true, "a completed void must not become an unverified success");
+});
+
+test("only an explicit void completion waives the evidence check", async (t) => {
+	const h = await bound(repo(t).wt);
+	const sb = { result: { outcome: "void" } };
+	await h.call({ action: "update", id: 1, metadata: { sb } });
+	for (const metadata of [undefined, { sb: { result: { outcome: "pass" } } }]) {
+		const r = await h.call({ action: "update", id: 1, status: "completed", metadata });
+		assert.equal(r.isError, true, text(r));
+		assert.equal(last(h).status, "in_progress");
+	}
+	const done = await h.call({ action: "update", id: 1, status: "completed", metadata: { void: { why: "Superseded" } } });
+	assert.equal(done.isError, undefined, text(done));
+});
+
+test("metadata.void requires a short nonblank reason in its own namespace", async () => {
+	const h = load();
+	h.emit("todo:namespace", { v: 1, ns: "void", validate: () => undefined });
+	await h.call({ action: "create", subject: "Review" });
+	for (const value of [true, {}, { why: 7 }, { why: "  " }, { why: "x".repeat(161) }]) {
+		const r = await h.call({ action: "update", id: 1, status: "completed", metadata: { void: value } });
+		assert.equal(r.isError, true, JSON.stringify(value));
+		assert.match(text(r), /metadata\.void refused/);
+	}
+});
+
 test("evidence on an older commit is refused, naming the head and the commits seen", async (t) => {
 	const r0 = repo(t);
 	const h = await bound(r0.wt);

@@ -8,7 +8,8 @@ import { isAbsolute } from "node:path";
 import type { Op } from "../state/state-reducer.ts";
 import type { TaskState } from "../state/state.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
-import type { Task } from "../tool/types.ts";
+import type { Task, TaskMutationParams } from "../tool/types.ts";
+import { declaresVoid } from "./void-completion.ts";
 import type { NamespaceValidator } from "./contract.ts";
 import { baseOf, commitOf, contains, GitReadError, isBranchItself, unreadableRepo } from "./git-branch.ts";
 import { anchorParts, coverage, type Witness } from "./witness.ts";
@@ -242,6 +243,7 @@ export async function headEvidenceRefusal(
 	op: Op,
 	before: TaskState,
 	after: TaskState,
+	input: TaskMutationParams,
 	writer: BindingWriter = "tool",
 	runs: () => readonly Witness[] = () => [],
 	report: (note: string) => void = () => {},
@@ -265,7 +267,15 @@ export async function headEvidenceRefusal(
 		const anchor = boundBranchOf(prev) ? anchorChange(prev.anchor, next.anchor) : undefined;
 		if (anchor) return `#${next.id} is still open and bound to a branch: ${anchor}. A witnessed run must run the anchor's command as it stood; delete the todo if it is wrong.`;
 	}
-	if (op.fromStatus === "completed" || op.toStatus !== "completed") return undefined;
+	if (next.status !== "completed") return undefined;
+	if (declaresVoid(next.metadata)) {
+		if (input.evidence?.some(e => e.result === "pass")) return `#${next.id}: a void completion cannot append passing evidence.`;
+		if (open && !declaresVoid(input.metadata)) return `#${next.id}: declare the void outcome in the completing update, or remove the void marker to complete normally.`;
+		return undefined; // No success to prove; do not read witnesses or report a passing run.
+	}
+	if (prev.status === "completed") {
+		return declaresVoid(prev.metadata) ? `#${next.id}: a completed void todo must keep its void outcome.` : undefined;
+	}
 	const binding = boundBranchOf(next);
 	// Judged against the anchor as it stood before this call: a completing update cannot bring its own anchor.
 	const reason = binding ? await judge({ ...next, anchor: prev.anchor }, binding, runs(), report) : undefined;

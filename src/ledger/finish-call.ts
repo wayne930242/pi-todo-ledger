@@ -46,7 +46,7 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 		let witnessNote: string | undefined;
 		const refusal =
 			namespaces.check(changedTasks(result.op, input, result.state, before)) ??
-			(await headEvidenceRefusal(result.op, before, result.state, writer, runs, (note) => { witnessNote = note; })) ??
+			(await headEvidenceRefusal(result.op, before, result.state, input, writer, runs, (note) => { witnessNote = note; })) ??
 			(await guards.check(guardChange));
 		if (refusal) return refuse(action, input, before, refusal);
 		if (signal?.aborted) return refuse(action, input, before, ABORTED);

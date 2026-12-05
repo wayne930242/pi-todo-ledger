@@ -5,6 +5,7 @@
  * the first refusal. Namespaces nobody registered pass unchecked.
  */
 
+import { validateVoid } from "./void-completion.ts";
 import type { Op } from "../state/state-reducer.ts";
 import { WAIT_KEYS, withoutWait } from "../state/wait-mark.ts";
 import type { TaskState } from "../state/state.ts";
@@ -91,6 +92,10 @@ export class NamespaceRegistry {
 	private readonly legacyDeletes = new Set<string>();
 	/** Namespaces the ledger itself owns; no `todo:namespace` payload replaces their validator. */
 	private readonly owned = new Set<string>();
+
+	constructor() {
+		this.own("void", validateVoid);
+	}
 
 	/** Register the ledger's own validator for `ns`. */
 	own(ns: string, validate: NamespaceValidator): void {
