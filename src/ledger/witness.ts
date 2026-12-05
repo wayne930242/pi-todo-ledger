@@ -104,13 +104,16 @@ const OPS = ["&>>", "&&", "||", ";;", "|&", "&>", ">>", ">&", ">|", "<<", "<&", 
 const opAt = (command: string, i: number) => OPS.find((op) => command.startsWith(op, i));
 const blank = (c: string) => c === " " || c === "\t" || c === "\r";
 
-/**
- * `command` as shell tokens, or `undefined` when it holds what a plain run never needs: an expansion (`$`, a backtick, also inside
- * double quotes) or an unclosed quote. Hints alone may use the known prefix up to that point.
- */
-function lex(command: string, mode: "complete" | "hintPrefix" = "complete"): Token[] | undefined {
+interface Rejection { why: string }
+
+/** Hints may skip a simple variable or substitution as an opaque word fragment, never as evidence or a command position. */
+function lex(command: string, hints = false): { tokens: Token[]; why?: string } {
 	const tokens: Token[] = [];
-	const stop = () => mode === "hintPrefix" ? tokens : undefined;
+	const expansion = /\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\}|\([\w@./:+ \t-]+\))/y;
+	const expansionEnd = (i: number) => {
+		expansion.lastIndex = i;
+		return hints && expansion.test(command) ? expansion.lastIndex : 0;
+	};
 	let i = 0;
 	while (i < command.length) {
 		if (blank(command[i])) {
@@ -126,31 +129,40 @@ function lex(command: string, mode: "complete" | "hintPrefix" = "complete"): Tok
 		const start = i;
 		while (i < command.length && !blank(command[i]) && !opAt(command, i)) {
 			const c = command[i];
-			if (c === "$" || c === "`") return stop();
+			if (c === "$" || c === "`") {
+				const end = expansionEnd(i);
+				if (!end) return { tokens, why: "shell expansion is not allowed" };
+				i = end;
+				continue;
+			}
 			if (c === "'") {
 				const close = command.indexOf("'", i + 1);
-				if (close < 0) return stop();
+				if (close < 0) return { tokens, why: "unclosed single quote" };
 				i = close + 1;
 			} else if (c === '"') {
 				let j = i + 1;
 				for (; j < command.length && command[j] !== '"'; j++) {
-					if (command[j] === "$" || command[j] === "`") return stop();
+					if (command[j] === "$" || command[j] === "`") {
+						const end = expansionEnd(j);
+						if (!end) return { tokens, why: "shell expansion is not allowed" };
+						j = end - 1;
+					}
 					if (command[j] === "\\") j++;
 				}
-				if (j >= command.length) return stop();
+				if (j >= command.length) return { tokens, why: "unclosed double quote" };
 				i = j + 1;
 			} else i += c === "\\" ? 2 : 1;
 		}
 		tokens.push({ word: command.slice(start, i), start, end: i });
 	}
-	return tokens;
+	return { tokens };
 }
 
 const SEGMENT_BOUNDARIES = new Set(["&&", "||", ";", "&", "|", "|&", "(", "\n"]);
 
 /** Unsupported shell forms: hint only for an anchor prefix in command position, never use a partial parse as evidence. */
 export function mentionedParts(command: string, parts: readonly string[]): string[] {
-	const tokens = lex(command, "hintPrefix") ?? [];
+	const { tokens } = lex(command, true);
 	const starts: number[] = [];
 	let atStart = true, comment = false;
 	for (const [i, token] of tokens.entries()) {
@@ -183,16 +195,16 @@ export interface PlainRun {
 }
 
 /**
- * `command` as one plain command, or `undefined` when it is anything else. One leading `cd <dir> &&` and trailing redirections
+ * `command` as one plain command, or the syntax that disqualifies it. One leading `cd <dir> &&` and trailing redirections
  * (`2>&1`, `> log`, `>>log`) are set aside; what remains must be words only: no other operator (`;`, `|`, `&&`, `||`, `&`, `(`, a
  * newline), no expansion, no comment, no group or negation, so no function, alias or trap can stand in for the command.
  */
-export function parseRun(command: string): PlainRun | undefined {
-	const tokens = lex(command.trim());
-	if (!tokens?.length) return undefined;
+function readPlainRun(command: string): PlainRun | Rejection {
+	const { tokens, why } = lex(command.trim());
+	if (why) return { why };
 	let from = 0;
 	let cd: string | undefined;
-	if (tokens[0].word === "cd" && tokens[1]?.word && tokens[2]?.op === "&&") {
+	if (tokens[0]?.word === "cd" && tokens[1]?.word && tokens[2]?.op === "&&") {
 		cd = unquote(tokens[1].word);
 		from = 3;
 	}
@@ -203,15 +215,29 @@ export function parseRun(command: string): PlainRun | undefined {
 		if (fd.word && /^\d+$/.test(fd.word) && fd.end === tokens[to].start && to - 1 > from) to -= 1;
 	}
 	const words = tokens.slice(from, to);
-	if (!words.length || words.some((t) => !t.word || t.word.startsWith("#") || t.word === "{" || t.word === "}" || t.word === "!")) return undefined;
+	if (!words.length) return { why: "missing check command" };
+	for (const { word, op } of words) {
+		if (!word) return { why: `shell operator ${JSON.stringify(op)} is not allowed in a plain check` };
+		if (word.startsWith("#") || word === "{" || word === "}" || word === "!") return { why: `shell token ${JSON.stringify(word)} is not allowed in a plain check` };
+	}
 	const list = words.map((t) => t.word!);
 	return { ...(cd === undefined ? {} : { cd }), words: list, core: list.join(" ") };
 }
 
-/** `command` as a plain run (parseRun) that asks for no help or version, else `undefined`. */
+export function parseRun(command: string): PlainRun | undefined {
+	const run = readPlainRun(command);
+	return "why" in run ? undefined : run;
+}
+
+function asCheck(run: PlainRun): PlainRun | Rejection {
+	const flag = run.words.find((w) => HELP.has(w));
+	return flag ? { why: `step ${JSON.stringify(run.core)} requests help or version (${flag}) instead of running the check` } : run;
+}
+
+/** A plain command that requests no help or version. */
 export function plainRun(command: string): PlainRun | undefined {
-	const run = parseRun(command);
-	return run && !run.words.some((w) => HELP.has(w)) ? run : undefined;
+	const run = readPlainRun(command);
+	return "why" in run || "why" in asCheck(run) ? undefined : run;
 }
 
 /**
@@ -235,37 +261,58 @@ export interface CheckRun {
 	steps: PlainRun[];
 }
 
-export function checkRun(command: string): CheckRun | undefined {
-	const one = plainRun(command);
-	if (one) return { cd: one.cd, steps: [one] };
-	// Deliberately not a shell interpreter. The batch grammar has no quoting, expansion or operator inside a
-	// step. Its sole substitution is the literal, read-only HEAD assertion used before long package checks.
+export function inspectCheckRun(command: string): CheckRun | Rejection {
+	const one = readPlainRun(command);
+	if (!("why" in one)) {
+		const step = asCheck(one);
+		return "why" in step ? step : { cd: one.cd, steps: [step] };
+	}
+	// No quoting, expansion or shell operators inside these steps. Only the literal HEAD assertion is stripped.
 	const segments = command.replace(/^[ \t]+|[ \t\n]+$/g, "").split(/[ \t]*&&[ \t]*/);
-	if (segments.length < 2) return undefined;
+	const reject = (step: string, why: string) => ({ why: `step ${JSON.stringify(step)}: ${why}` });
+	if (segments.length < 2) return reject(segments[0], one.why);
 	const cd = /^cd[ \t]+((?:\/|~\/|\.\.?\/)[\w./+@-]*)$/.exec(segments[0])?.[1];
 	if (cd) segments.shift();
-	const pin = /^test[ \t]+"\$\(git rev-parse HEAD\)"[ \t]+=[ \t]+([0-9a-f]{40}|[0-9a-f]{64})$/.exec(segments[0] ?? "")?.[1];
+	else if (/^cd(?:[ \t]|$)/.test(segments[0])) return reject(segments[0], "batch cd needs one unquoted literal path starting with /, ~/, ./ or ../");
+	const pin = /^test[ \t]+"\$\(git rev-parse HEAD\)"[ \t]+=[ \t]+([0-9a-f]{40}|[0-9a-f]{64})$/.exec(segments[0])?.[1];
 	if (pin) segments.shift();
-	if (!segments.length || (!pin && segments.length < 2)) return undefined;
+	else if (/^test(?:[ \t]|$)/.test(segments[0])) return reject(segments[0], 'HEAD pin must be test "$(git rev-parse HEAD)" = <full lowercase commit SHA>');
+	if (!segments.length || !segments[0]) return { why: "missing check command after && or HEAD pin" };
+	if (!pin && segments.length < 2) return reject(segments[0], one.why);
+	const singlePinned = !!pin && segments.length === 1;
 	const steps: PlainRun[] = [];
 	for (const segment of segments) {
-		if (!/^(?:npm|pnpm)(?:[ \t]+[\w@./:+-]+)+$/.test(segment)) return undefined;
-		const step = plainRun(segment);
-		if (!step) return undefined;
+		if (/^(?:cd|pushd|popd)(?:[ \t]|$)/.test(segment)) return reject(segment, "only a leading cd may change the checkout directory");
+		if (!/^[\w@./:+-]+(?:[ \t]+[\w@./:+-]+)*$/.test(segment)) return reject(segment, "a pinned or batch step must contain only literal words (letters, digits, _, @, ., /, :, + or -)");
+		const words = segment.split(/[ \t]+/);
+		if (!singlePinned && words[0] !== "npm" && words[0] !== "pnpm") return reject(segment, "every check in a batch must start with npm or pnpm; run setup in a separate call");
+		if (!singlePinned && words.length < 2) return reject(segment, "a batch package check needs an argument");
+		const step = asCheck({ words, core: words.join(" ") });
+		if ("why" in step) return step;
 		steps.push(step);
 	}
 	return { cd, pin, steps };
 }
 
+export function checkRun(command: string): CheckRun | undefined {
+	const run = inspectCheckRun(command);
+	return "why" in run ? undefined : run;
+}
+
 /** All steps must run declared parts of this anchor; unrelated setup is not a check. */
-export function matchedParts(run: CheckRun, parts: readonly string[]): number[] {
+export function matchSteps(run: CheckRun, parts: readonly string[]): { hits: number[] } | { missedStep: number } {
 	const hits = new Set<number>();
-	for (const step of run.steps) {
+	for (const [k, step] of run.steps.entries()) {
 		const matches = parts.flatMap((part, i) => matchesPart(step, part) ? [i] : []);
-		if (!matches.length) return [];
+		if (!matches.length) return { missedStep: k };
 		for (const i of matches) hits.add(i);
 	}
-	return [...hits];
+	return { hits: [...hits] };
+}
+
+export function matchedParts(run: CheckRun, parts: readonly string[]): number[] {
+	const match = matchSteps(run, parts);
+	return "hits" in match ? match.hits : [];
 }
 
 /** Whether evidence `command` (normalized) names witnessed `run`: its whole command, or its plain command without the leading cd and redirections. */

@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { anchorParts, parseRun, runsPart } from "../src/ledger/witness.ts";
+import { anchorParts, checkRun, parseRun, runsPart } from "../src/ledger/witness.ts";
 import { load, snapshots, text, type Harness } from "./harness.ts";
 
 const git = (cwd: string, ...args: string[]) =>
@@ -102,7 +102,8 @@ test("after reload a checkout-and-pipe explains the missing witness; a separate 
 	const note = await bash(h, `cd ${sibling} && ${change} && npm run check 2>&1 | tail -2`, 0,
 		() => git(sibling, "checkout", "-q", "--detach", r0.head));
 	assert.equal(witnesses(h).length, 0, "tail succeeding does not prove the check succeeded");
-	assert.match(note, /not witnessed:.*checkout.*separate.*pipe/i);
+	assert.ok(note.includes(change), note);
+	assert.match(note, /batch.*npm or pnpm/i);
 	assert.equal(await bash(h, "echo 'unrelated command'"), "");
 	await bash(h, `cd ${sibling} && npm run check`);
 	const done = await complete(h, "npm run check", r0.head);
@@ -114,16 +115,44 @@ test("near-miss runs explain a different selector or a setup step without record
 	const r0 = repo(t);
 	const selected = await bound(r0.wt, "`npm test -- tests/a.test.ts`");
 	const batch = await bound(r0.wt);
-	for (const [h, command] of [[selected, "npm test -- tests/b.test.ts"], [batch, "npm ci && npm test"]] as const) {
+	for (const [h, command, rejected, expected] of [[selected, "npm test -- tests/b.test.ts", "npm test -- tests/b.test.ts", "npm test -- tests/a.test.ts"], [batch, "npm ci && npm test", "npm ci", "npm test"]] as const) {
 		const hint = await bash(h, command);
-		assert.match(hint, /not witnessed:.*each && step/i);
-		assert.match(hint, /arguments/i);
-		assert.match(hint, /setup.*separate call/i);
+		assert.ok(hint.includes(`step "${rejected}"`), hint);
+		assert.match(hint, /not witnessed:.*open bound.*anchor/i);
+		assert.ok(hint.includes(expected), hint);
 		assert.equal(witnesses(h).length, 0);
 		assert.equal(await bash(h, 'grep -n "npm test" README.md'), "");
 	}
 	assert.equal(await bash(selected, "npm test -- tests/a.test.ts --reporter dot"), "", "extra arguments after a matching prefix are supported");
 	assert.equal(witnesses(selected).length, 1);
+});
+
+test("the train-accept selector and check are witnessed separately only when their anchor is bound", async (t) => {
+	const r = repo(t);
+	const selector = "npm run test:one -- tests/train-accept.test.ts";
+	const anchor = `\`${selector}\` and \`npm run check\``;
+	const h = await bound(r.wt, "`npm test` and `npm run check`");
+	await h.call({ action: "create", subject: "Acceptance", anchor });
+	const run = (step: string) => bash(h, `cd ${r.wt} && ${step}`);
+	const miss = await run(selector);
+	assert.ok(miss.includes(`step "${selector}"`), miss);
+	assert.match(miss, /open bound.*anchor/);
+	assert.equal(witnesses(h).length, 0);
+	const bind = await h.call({ action: "update", id: 2, metadata: { boundBranch: { repo: r.wt, ref: "feat/x" } } });
+	assert.equal(bind.isError, undefined, text(bind));
+	for (const step of [selector, "npm run check"]) assert.equal(await run(step), "");
+	assert.equal(witnesses(h).length, 2);
+	const done = await h.call({ action: "update", id: 2, status: "completed" });
+	assert.equal(done.isError, undefined, text(done));
+});
+
+test("a batch cannot borrow its second step from another open anchor", async (t) => {
+	const r = repo(t);
+	const h = await bound(r.wt);
+	await h.call({ action: "create", subject: "Check", anchor: "`pnpm check`", metadata: { boundBranch: { repo: r.wt, ref: "feat/x" } } });
+	const hint = await bash(h, "npm test && pnpm check");
+	assert.match(hint, /step "pnpm check".*open bound.*preceding steps/);
+	assert.equal(witnesses(h).length, 0);
 });
 
 test("mention hints ignore arguments, quoted separators, comments and here-document text", async (t) => {
@@ -505,6 +534,60 @@ test("a witnessed anchor on the head needs no matching hand-written evidence", a
 	assert.equal(done.isError, undefined, text(done));
 	assert.match(text(done), /witnessed: "npm test"/);
 	assert.equal((last(h).evidence as unknown[]).length, 1, "no evidence rewrite or duplicate");
+});
+
+test("an empty command or HEAD assertion without a check is not a run", () => {
+	const pin = `test "$(git rev-parse HEAD)" = ${"a".repeat(40)}`;
+	for (const command of ["", " ", pin, `cd ./wt && ${pin}`, `${pin} && `]) assert.equal(checkRun(command), undefined, command);
+});
+
+test("a literal HEAD pin witnesses one declared plain check regardless of its runner", async (t) => {
+	const r = repo(t);
+	const steps = ["uv run pytest tests/x", "dotnet test App.Tests", "./check.sh"];
+	const h = await bound(r.wt, steps.map((s) => `\`${s}\``).join(" and "));
+	const pin = `test "$(git rev-parse HEAD)" = ${r.head}`;
+	for (const [i, step] of steps.entries()) {
+		const cmd = `${i === 0 ? `cd ${r.wt} && ` : ""}${pin} && ${step}`;
+		assert.equal(await bash(h, cmd), "", cmd);
+		assert.equal(witnesses(h).length, i + 1, cmd);
+	}
+	const done = await h.call({ action: "update", id: 1, status: "completed" });
+	assert.equal(done.isError, undefined, text(done));
+});
+
+test("a pinned check cannot be a directory change, even if it was declared", async (t) => {
+	const r = repo(t);
+	for (const step of ["cd ./other", "pushd ./other", "popd +1"]) {
+		const h = await bound(r.wt, `\`${step}\``);
+		const hint = await bash(h, `test "$(git rev-parse HEAD)" = ${r.head} && ${step}`);
+		assert.match(hint, /not witnessed:.*leading cd/);
+		assert.equal(witnesses(h).length, 0);
+	}
+});
+
+test("rejected checks identify the offending step and rule, and prove nothing", async (t) => {
+	const r = repo(t);
+	const pin = `test "$(git rev-parse HEAD)" = ${r.head}`;
+	for (const [cmd, offender, rule] of [
+		["npm test && uv run pytest", "uv run pytest", /batch.*npm or pnpm/i],
+		[`${pin} && uv run pytest && npm test`, "uv run pytest", /batch.*npm or pnpm/i],
+		[`${pin} && uv run something`, "uv run something", /open bound.*anchor/i],
+		[`${pin} && uv run pytest > log`, "uv run pytest > log", /literal/i],
+		[`${pin} && uv run pytest --help`, "--help", /help/i],
+		[`${pin} && uv run pytest "$FILTER"`, "uv run pytest", /literal/i],
+		[`cd wt && ${pin} && uv run pytest`, "cd wt", /cd.*path/i],
+		[`cd $WT && ${pin} && uv run pytest`, "cd $WT", /cd.*path/i],
+		[`${pin.slice(0, -1)} && uv run pytest`, r.head.slice(0, -1), /HEAD pin.*full/i],
+		[`${pin.replace(r.head, r.base)} && uv run pytest`, r.base, /pin.*HEAD/i],
+		[`${pin} && cd ./other && uv run pytest`, "cd ./other", /cd.*(leading|first)/i],
+		["npm test | head", "|", /operator/i],
+	] as const) {
+		const h = await bound(r.wt, "`uv run pytest` and `npm test`");
+		const hint = await bash(h, cmd);
+		assert.ok(hint.includes(offender), `${cmd}: ${hint}`);
+		assert.match(hint, rule, cmd);
+		assert.equal(witnesses(h).length, 0, cmd);
+	}
 });
 
 test("Atlas monitor: a head-pinned fail-fast anchor counts only after its own successful finish", async (t) => {

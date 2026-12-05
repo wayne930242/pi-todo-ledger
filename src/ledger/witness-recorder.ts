@@ -17,7 +17,7 @@ import { getState, listGeneration, sid } from "../state/store.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import { cleanAt, commitOf, commonDirOf, GitReadError, headAt, statusAt } from "./git-branch.ts";
 import { type BoundBranch, boundBranchOf } from "./head-evidence.ts";
-import { anchorParts, checkRun, type CheckRun, matchedParts, MAX_WITNESSED_COMMAND, mentionedParts, parseRun, WITNESS_ENTRY_TYPE, type Witness, type WitnessHead } from "./witness.ts";
+import { anchorParts, type CheckRun, inspectCheckRun, matchSteps, MAX_WITNESSED_COMMAND, mentionedParts, parseRun, WITNESS_ENTRY_TYPE, type Witness, type WitnessHead } from "./witness.ts";
 
 const record = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
 
@@ -61,16 +61,31 @@ function openAnchors(session: string): OpenAnchor[] {
 	});
 }
 
-/** Every step must match the same anchor; read a matching repository and branch only once. */
-function openBindings(anchors: OpenAnchor[], run: CheckRun): BoundBranch[] {
-	const bindings = new Map<string, BoundBranch>();
-	for (const { binding, parts } of anchors) {
-		if (matchedParts(run, parts).length) bindings.set(`${binding.repo}\0${binding.ref}`, binding);
-	}
-	return [...bindings.values()];
-}
-
 const commandWord = (words: string[]) => words.find((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
+
+/** Read each matching binding once; on a near miss, name the step where the last possible anchor stopped matching. */
+function openBindings(anchors: OpenAnchor[], run: CheckRun): BoundBranch[] | Note | undefined {
+	const bindings = new Map<string, BoundBranch>();
+	let missedStep = -1;
+	let expected: string[] = [];
+	for (const { binding, parts } of anchors) {
+		const match = matchSteps(run, parts);
+		if ("hits" in match) bindings.set(`${binding.repo}\0${binding.ref}`, binding);
+		else if (match.missedStep >= missedStep) {
+			if (match.missedStep > missedStep) expected = [];
+			missedStep = match.missedStep;
+			expected.push(...parts);
+		}
+	}
+	if (bindings.size) return [...bindings.values()];
+	const runners = new Set(run.steps.map((step) => commandWord(step.words)));
+	const near = [...new Set(expected)].filter((part) => runners.has(commandWord(parseRun(part)!.words)));
+	if (!near.length) return undefined;
+	const where = missedStep ? " that also matches the preceding steps" : "";
+	const examples = near.slice(0, 3).map((p) => JSON.stringify(p)).join(" or ");
+	const advice = run.steps.length > 1 ? " Run setup in a separate call." : "";
+	return { note: `not witnessed: step ${JSON.stringify(run.steps[missedStep].core)} is not part of any open bound todo's anchor${where}. Declared checks include ${examples}.${advice}` };
+}
 
 /** Common git directories of bound repositories read so far, by `repo` path: a path's repository does not change under it. */
 const commonDirs = new Map<string, string>();
@@ -97,21 +112,18 @@ async function capture(session: string, cwd: string, toolCallId: string, command
 	if (command.length > MAX_WITNESSED_COMMAND) return undefined;
 	const anchors = openAnchors(session);
 	if (!anchors.length) return undefined;
-	const run = checkRun(command);
-	if (!run) {
+	const run = inspectCheckRun(command);
+	if ("why" in run) {
 		const mentions = mentionedParts(command, anchors.flatMap(({ parts }) => parts));
-		return mentions.length ? { mentions, note: "not witnessed: run checkout or setup in a separate call, then run the check without a pipe or wrapper." } : undefined;
+		return mentions.length ? { mentions, note: `not witnessed: ${run.why}.` } : undefined;
 	}
 	const bindings = openBindings(anchors, run);
-	if (!bindings.length) {
-		const runners = new Set(run.steps.map((step) => commandWord(step.words)).filter((word) => word !== undefined));
-		const near = anchors.flatMap(({ parts }) => parts).find((part) => runners.has(commandWord(parseRun(part)!.words) ?? ""));
-		return near ? { note: `not witnessed: each && step must match a command of the same anchor. Keep the declared arguments in order (e.g. ${near}); extra steps or different selectors do not match. Run setup in a separate call.` } : undefined;
-	}
+	if (!Array.isArray(bindings)) return bindings;
 	const dir = run.cd === undefined ? cwd : resolve(cwd, run.cd.replace(/^~(?=$|\/)/, homedir()));
 	try {
 		const here = await headAt(dir);
-		if (!here || (run.pin && run.pin !== here.head)) return undefined;
+		if (!here) return undefined;
+		if (run.pin && run.pin !== here.head) return { note: `not witnessed: pin ${run.pin} does not equal HEAD ${here.head} of ${dir}` };
 		// The bindings first, read in parallel; `git status`, the costly read, only for a checkout of a bound branch's head.
 		const matched = await Promise.all(
 			bindings.map(async (binding) =>

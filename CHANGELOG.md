@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- A literal HEAD pin can precede one declared check such as `uv run pytest tests/x` or `dotnet test App.Tests`.
+  Batches of two or more checks still require `npm` or `pnpm` at every step.
+- When a check is not witnessed, the note identifies the rejected step and says which shell or anchor rule it failed.
+
 ## 0.14.2
 
 - A bound todo can close without passing evidence when the completing update sets `metadata.void` to `{ "why": "…" }` or `metadata.sb.result.outcome` to `"void"`. A void marker beside another `metadata.sb.result.outcome` is refused.
