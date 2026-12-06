@@ -282,6 +282,36 @@ test("a launched branch deleted after its merge completes when a tested commit o
 	assert.equal(ok.isError, undefined, `a tested sha the repository does not have is skipped: ${text(ok)}`);
 });
 
+for (const scenario of ["pinned", "configured later", "wrong target", "missing target", "unconfigured"] as const) {
+	test(`integration base: deleted branch, ${scenario}`, async (t) => {
+		const r0 = repo(t, 0);
+		const configure = (name: string) => git(r0.main, "config", "--local", "pi-todo-ledger.base", name);
+		if (scenario !== "unconfigured" && scenario !== "configured later") configure("develop");
+		const h = await launched(r0);
+		const work = r0.commit("tested work");
+		await ran(h, r0.wt);
+		if (scenario === "pinned") configure("release"); // The recorded base wins.
+		if (scenario === "configured later") configure("develop"); // A binding with no base reads the setting.
+		git(r0.main, "switch", "-q", "-c", "develop");
+		git(r0.main, "merge", "-q", "--ff-only", "feat/x");
+		// Local develop contains the work in every case; only the last fetched remote ref counts.
+		if (scenario !== "missing target") git(r0.main, "update-ref", "refs/remotes/origin/develop", scenario === "wrong target" ? r0.base : work);
+		if (scenario === "wrong target" || scenario === "missing target") git(r0.main, "branch", "-f", "main", work);
+		git(r0.main, "worktree", "remove", r0.wt);
+		git(r0.main, "branch", "-d", "feat/x");
+		const result = await h.call({ action: "update", id: 1, status: "completed", evidence: [{ command: "npm test", sha: work, result: "pass" }] });
+		if (scenario === "pinned" || scenario === "configured later") {
+			assert.equal(result.isError, undefined, text(result));
+			assert.equal(last(h).status, "completed");
+			assert.equal(boundOf(h).base, scenario === "pinned" ? "refs/remotes/origin/develop" : undefined);
+		} else {
+			assert.equal(result.isError, true, text(result));
+			assert.match(text(result), scenario === "unconfigured" ? /own work in main/ : /origin\/develop/);
+			assert.notEqual(last(h).status, "completed");
+		}
+	});
+}
+
 test("a deleted branch does not count a tested commit from before its start, nor any for a hand-made binding (repro D)", async (t) => {
 	const r0 = repo(t, 0);
 	const h = await launched(r0);
@@ -532,6 +562,23 @@ test("a later launch rebinds a todo whose branch merged with a tested commit of 
 	await launch(h, last(h).uid as string, { cwd: next });
 	assert.equal(boundOf(h).ref, "feat/y");
 	assert.equal(boundOf(h).start, work);
+});
+
+test("integration base: a later launch rechecks a base-less binding before replacing it", async (t) => {
+	const r0 = repo(t, 0);
+	const h = await launched(r0);
+	git(r0.main, "config", "--local", "pi-todo-ledger.base", "develop");
+	const work = r0.commit("work");
+	await ran(h, r0.wt);
+	await h.call({ action: "update", id: 1, evidence: [{ command: "npm test", sha: work, result: "pass" }] });
+	const next = join(r0.dir, "next");
+	git(r0.main, "worktree", "add", "-q", "-b", "feat/y", next);
+	const ontoNext = () => launch(h, last(h).uid as string, { cwd: next });
+	assert.match(await ontoNext(), /stays bound.*origin\/develop/);
+	git(r0.main, "update-ref", "refs/remotes/origin/develop", work);
+	await ontoNext();
+	assert.equal(boundOf(h).ref, "feat/y");
+	assert.equal(boundOf(h).base, "refs/remotes/origin/develop");
 });
 
 test("metadata.boundBranch must name a repository and a branch", async () => {

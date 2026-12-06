@@ -11,7 +11,7 @@ import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { Task, TaskMutationParams } from "../tool/types.ts";
 import { declaresVoid, voidConflict } from "./void-completion.ts";
 import type { NamespaceValidator } from "./contract.ts";
-import { baseOf, commitOf, contains, GitReadError, isBranchItself, unreadableRepo } from "./git-branch.ts";
+import { baseOf, commitOf, contains, GitReadError, unreadableRepo } from "./git-branch.ts";
 import { anchorParts, coverage, type Witness } from "./witness.ts";
 
 export const BOUND_BRANCH = "boundBranch";
@@ -21,7 +21,7 @@ export interface BoundBranch {
 	repo: string;
 	/** The branch name, as `git branch` shows it. */
 	ref: string;
-	/** The branch it merges into; without one, `origin/HEAD`, else `main`, else `master`. */
+	/** The branch it merges into. Without one, use the repository setting, then the usual defaults. */
 	base?: string;
 	/** The worktree the launch ran in, for readers; the check does not need it. */
 	worktree?: string;
@@ -100,18 +100,20 @@ async function ownWorkInBase(binding: BoundBranch, shas: string[], base: string,
 }
 
 /**
- * Whether a launch onto another branch may replace `task`'s binding: the todo has none, its branch no longer exists, or the branch merged
+ * Why a launch onto another branch cannot replace `task`'s binding. It may if the todo has none, its branch no longer exists, or the branch merged
  * with a tested commit of its own work, one of the launching session's witnessed `runs`. Otherwise the binding stays, so a reviewer's
  * worktree never takes over a worker's todo. A git read that gives no answer throws a `GitReadError`.
  */
-export async function launchMayRebind(task: Task, runs: readonly Witness[]): Promise<boolean> {
+export async function rebindRefusal(task: Task, runs: readonly Witness[]): Promise<string | undefined> {
 	const binding = boundBranchOf(task);
-	if (!binding) return true;
-	if (await unreadableRepo(binding.repo)) return false;
+	if (!binding) return undefined;
+	const unreadable = await unreadableRepo(binding.repo);
+	if (unreadable) return unreadable;
 	const head = await commitOf(binding.repo, `refs/heads/${binding.ref}`);
-	if (!head) return true;
-	const base = await baseOf(binding.repo, binding.base);
-	return !!(base && (await contains(binding.repo, head, base.sha)) && (await ownWorkInBase(binding, coverage(task.evidence ?? [], task.anchor, runs).tested, base.sha, head)));
+	if (!head) return undefined;
+	const base = await baseOf(binding);
+	if (base.sha && await contains(binding.repo, head, base.sha) && await ownWorkInBase(binding, coverage(task.evidence ?? [], task.anchor, runs).tested, base.sha, head)) return undefined;
+	return `a launch rebinds it only once that branch is deleted, or merged into ${base.name} with a commit of its own work whose anchor run was witnessed in this session (the launching one)`;
 }
 
 /** Why a bound todo whose anchor has no command part cannot complete; a launch that binds one says it too. */
@@ -137,9 +139,7 @@ async function judgeRead(task: Task, binding: BoundBranch, runs: readonly Witnes
 	if (unreadable) {
 		return `${who} cannot complete: its bound ${branch} cannot be read: ${unreadable}. Restore the repository, or point metadata.boundBranch.repo at a clone that holds ${binding.ref}.`;
 	}
-	if (binding.base !== undefined && (await isBranchItself(binding.repo, binding.base, binding.ref))) {
-		return `${who} cannot complete: base ${binding.base} is the branch itself, so it cannot show ${binding.ref} merged. Delete the todo if its binding is wrong.`;
-	}
+	const base = await baseOf(binding);
 	const claimed = passingShas(task);
 	const head = await commitOf(binding.repo, `refs/heads/${binding.ref}`);
 	const cov = coverage(task.evidence ?? [], task.anchor, runs, (h) => h.sha === head && h.ref === binding.ref && h.repo === binding.repo);
@@ -149,13 +149,13 @@ async function judgeRead(task: Task, binding: BoundBranch, runs: readonly Witnes
 		report(sanitizeTerminalText(`#${task.id} completed on runs this session witnessed: ${checks.slice(0, MAX_LISTED).join("; ")}${checks.length > MAX_LISTED ? ` and ${checks.length - MAX_LISTED} more` : ""}.`));
 		return undefined;
 	};
-	const base = await baseOf(binding.repo, binding.base);
-	const baseWords = binding.base === undefined ? "no base branch (origin/HEAD, main or master)" : `no base ${binding.base}`;
+	const missingBase = `the repository has no base ${base.name} to show it merged`;
 	if (head) {
 		if (shas.includes(head)) return accept(head);
 		// Merged: the base holds the head and a tested commit of the branch's own work. A hand-made binding has no start.
-		const inBase = !!(binding.start && base && (await contains(binding.repo, head, base.sha)));
-		const mergedWork = inBase && await ownWorkInBase(binding, shas, base!.sha, head);
+		const baseSha = base.sha;
+		const inBase = !!binding.start && !!baseSha && await contains(binding.repo, head, baseSha);
+		const mergedWork = inBase && await ownWorkInBase(binding, shas, baseSha, head);
 		if (mergedWork) return accept(mergedWork);
 		const onHead = cov.misses.find((m) => head.startsWith(m.sha));
 		const left = cov.missing(head);
@@ -164,19 +164,19 @@ async function judgeRead(task: Task, binding: BoundBranch, runs: readonly Witnes
 			: onHead
 			? `Its passing evidence on that commit is no run this session witnessed: ${onHead.why}.`
 			: claimed.length ? `Its passing evidence names other commits: ${listed(claimed)}.` : "It has no passing evidence on that commit.";
-		const merged = !binding.start || !base ? "" : inBase ? ` ${base.name} holds the head, but no tested commit of the branch's own work that this session witnessed.` : ` The branch is not merged into ${base.name}.`;
+		const merged = !base.sha ? ` Without a tested head, ${missingBase}.` : !binding.start ? ` A hand-made binding cannot use a merge into ${base.name}.` : inBase ? ` ${base.name} holds the head, but no tested commit of the branch's own work that this session witnessed.` : ` The branch is not merged into ${base.name}.`;
 		const anchor = task.anchor ? `the anchor (${task.anchor})` : "the anchor";
 		return `${who} is bound to ${branch}, whose head is ${head}. ${seen}${merged} Run ${anchor} yourself in this session on the head ${head}; relayed results do not count. Run it on a clean checkout of the head; no matching hand-written evidence is needed. A failed or piped check does not count; a check longer than a bash call may take goes under MonitorCreate in this session, whose exit-0 finish counts the same.`;
 	}
 	// Deleted after a merge: a tested commit of the branch's own work (not the start or before it) is in the base.
-	const mergedWork = base && await ownWorkInBase(binding, shas, base.sha);
+	const mergedWork = base.sha && await ownWorkInBase(binding, shas, base.sha);
 	if (mergedWork) return accept(mergedWork);
 	let why: string;
-	if (!binding.start) why = "a binding made by hand has no start to tell the branch's own commits from the base's";
-	else if (!(await commitOf(binding.repo, binding.start))) why = `its start ${binding.start} is not in ${binding.repo}, so no commit there can show the branch's own work`;
-	else if (!base) why = `the repository has ${baseWords} to show it merged`;
+	if (!base.sha) why = missingBase;
+	else if (!binding.start) why = `a binding made by hand has no start to tell the branch's own commits from those in ${base.name}`;
+	else if (!(await commitOf(binding.repo, binding.start))) why = `its start ${binding.start} is not in ${binding.repo}, so no commit in ${base.name} can show the branch's own work`;
 	else if (shas.length) why = `none of the commits its witnessed runs tested (${listed(shas)}) is a commit of its own work in ${base.name}`;
-	else if (claimed.length) why = `none of its passing evidence (${listed(claimed)}) is a run this session witnessed: ${cov.misses[0]?.why ?? "no witnessed run covers every command of the anchor"}`;
+	else if (claimed.length) why = `none of its passing evidence (${listed(claimed)}) shows a witnessed run on its work in ${base.name}: ${cov.misses[0]?.why ?? "no witnessed run covers every command of the anchor"}`;
 	else why = `it has no passing evidence to show its work is in ${base.name}`;
 	// A squash or rebase merge leaves the branch's own commits out of the base: restoring the branch at its last head lets the head
 	// rule judge it.

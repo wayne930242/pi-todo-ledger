@@ -5,9 +5,9 @@ import { applyTaskMutation } from "../state/state-reducer.ts";
 import { getState, listGeneration, sid } from "../state/store.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { FinishCall } from "./finish-call.ts";
-import { commonDirOf, GitReadError, launchBranch } from "./git-branch.ts";
+import { commonDirOf, configuredBase, GitReadError, launchBranch } from "./git-branch.ts";
 import { runningGuard } from "./guards.ts";
-import { ANCHOR_MUST_NAME_A_COMMAND, BOUND_BRANCH, boundBranchOf, launchMayRebind } from "./head-evidence.ts";
+import { ANCHOR_MUST_NAME_A_COMMAND, BOUND_BRANCH, boundBranchOf, rebindRefusal } from "./head-evidence.ts";
 import { anchorParts, witnessesOn } from "./witness.ts";
 
 import { bindRun, history, runOfPath } from "./herdr-runs.ts";
@@ -85,20 +85,30 @@ export function registerHerdrOwner(pi: ExtensionAPI, finish: FinishCall) {
 				if (!task || task.status === "deleted") return;
 				const herdr = bindRun(task.metadata?.herdr, run);
 				// A launch onto the bound branch keeps the binding as it was. One onto another branch rebinds, with a new start, only when the
-				// todo has no binding or its branch was deleted or merged (launchMayRebind); else the binding stays and the launch is told so.
+				// todo has no binding or its branch was deleted or merged (rebindRefusal); else the binding stays and the launch is told so.
 				const current = boundBranchOf(task);
 				let rebind = false;
 				try {
 					const same = !!boundBranch && !!current && current.ref === boundBranch.ref && (await commonDirOf(current.repo)) === (await commonDirOf(boundBranch.repo));
-					rebind = !!boundBranch && !same && (await launchMayRebind(task, witnessesOn(ctx)));
-					if (boundBranch && !same && !rebind && current) {
-						notice = `the todo stays bound to branch ${current.ref} in ${current.repo}, not ${boundBranch.ref}; a launch rebinds it only once that branch is deleted, or merged with a commit of its own work whose anchor run was witnessed in this session (the launching one)`;
+					if (boundBranch && !same) {
+						const refusal = await rebindRefusal(task, witnessesOn(ctx));
+						rebind = !refusal;
+						if (refusal && current) notice = `the todo stays bound to branch ${current.ref} in ${current.repo}, not ${boundBranch.ref}; ${refusal}`;
 					}
 				} catch (error) {
 					if (!(error instanceof GitReadError)) throw error;
 					notice = `${error.message}; the todo keeps its binding`;
 				}
-				const params = { action: "update", id: task.id, owner: herdr.name, metadata: { herdr, ...(rebind ? { [BOUND_BRANCH]: boundBranch } : {}) } };
+				let base: string | undefined;
+				if (boundBranch && rebind) {
+					try {
+						base = await configuredBase(boundBranch.repo, boundBranch.ref);
+					} catch (error) {
+						if (!(error instanceof GitReadError)) throw error;
+						notice = `${error.message}; the branch binding has no recorded base and will recheck the repository setting`;
+					}
+				}
+				const params = { action: "update", id: task.id, owner: herdr.name, metadata: { herdr, ...(rebind ? { [BOUND_BRANCH]: { ...boundBranch, ...(base ? { base } : {}) } } : {}) } };
 				const result = await finish(session, ctx.cwd, "update", params, before, applyTaskMutation(before, "update", params), undefined, undefined, undefined, "launch");
 				if (result.details.error) return warn(notice ? `${notice}; ${result.details.error}` : result.details.error);
 				// A bound todo completes only on a witnessed run of its anchor's command: say so now, while the anchor can still gain one.

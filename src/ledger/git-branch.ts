@@ -90,24 +90,47 @@ export async function commitOf(repo: string, rev: string): Promise<string | unde
 	throw new GitReadError(`could not read ${rev} in ${repo} (${run.kind === "exit" ? run.stderr.split("\n")[0] || `git exited ${run.code}` : "no commit sha"})`);
 }
 
-/** Where a branch with no `base` of its own is merged: the remote's default branch as last fetched, else `main`, else `master`. */
+const BASE_KEY = "pi-todo-ledger.base";
+
+/** A repository-local setting names a branch on origin, not a local branch or a revision expression. */
+export async function configuredBase(repo: string, boundRef: string): Promise<string | undefined> {
+	const run = answered(await git(repo, ["config", "--local", "--get", BASE_KEY]), `${BASE_KEY} in ${repo}`);
+	if (run.kind === "exit") {
+		if (run.code === 1 && !run.stderr) return undefined;
+		throw new GitReadError(`could not read ${BASE_KEY} in ${repo} (${run.stderr || `git exited ${run.code}`})`);
+	}
+	const branch = run.stdout;
+	const ref = `refs/remotes/origin/${branch}`;
+	if (branch === "HEAD" || branch.startsWith("-") || /\s/.test(branch) || answered(await git(repo, ["check-ref-format", ref]), `${BASE_KEY} in ${repo}`).kind !== "ok") {
+		throw new GitReadError(`invalid ${BASE_KEY} in ${repo}: expected a branch name on origin, such as develop`);
+	}
+	if (branch === boundRef) throw new GitReadError(`base ${ref} is the branch itself, so it cannot show ${boundRef} merged`);
+	return ref;
+}
+
+/** Where a branch with neither an explicit nor a configured base is merged. */
 const DEFAULT_BASES = [
 	{ ref: "refs/remotes/origin/HEAD", name: "origin/HEAD" },
 	{ ref: "refs/heads/main", name: "main" },
 	{ ref: "refs/heads/master", name: "master" },
 ];
 
-/** The base a branch is judged merged into: `base` when given, else the first default that exists; `undefined` when none resolves. */
-export async function baseOf(repo: string, base: string | undefined): Promise<{ name: string; sha: string } | undefined> {
+/** Keep the attempted base name even when the clone lacks that ref, so the refusal identifies what to fetch. */
+export async function baseOf(binding: { repo: string; ref: string; base?: string }): Promise<{ name: string; sha?: string }> {
+	const { repo, ref } = binding;
+	const base = binding.base ?? await configuredBase(repo, ref);
+	if (base && await isBranchItself(repo, base, ref)) {
+		throw new GitReadError(`base ${base} is the branch itself, so it cannot show ${ref} merged`);
+	}
 	for (const candidate of base === undefined ? DEFAULT_BASES : [{ ref: base, name: base }]) {
 		const sha = await commitOf(repo, candidate.ref);
 		if (sha) return { name: candidate.name, sha };
 	}
-	return undefined;
+	return { name: base ?? DEFAULT_BASES.map(({ name }) => name).join(", ") };
 }
 
 /** Whether `base` names branch `ref` itself or one of its remote-tracking refs in `repo`. */
-export async function isBranchItself(repo: string, base: string, ref: string): Promise<boolean> {
+async function isBranchItself(repo: string, base: string, ref: string): Promise<boolean> {
 	const run = answered(await git(repo, ["rev-parse", "--symbolic-full-name", base]), `base ${base} in ${repo}`);
 	const full = run.kind === "ok" ? run.stdout : "";
 	return full === `refs/heads/${ref}` || (full.startsWith("refs/remotes/") && full.slice("refs/remotes/".length).split("/").slice(1).join("/") === ref);

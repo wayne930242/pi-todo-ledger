@@ -3,6 +3,24 @@
 Every option pi-todo-ledger reads, where the file lives, and exactly what
 happens when a value is wrong.
 
+## Repository integration branch
+
+In a repository that merges work into `develop`, run:
+
+```sh
+git config --local pi-todo-ledger.base develop
+```
+
+Use the branch name on `origin`, without the remote prefix.
+The ledger checks `refs/remotes/origin/develop` as last fetched; it does not fetch, consult local `develop`, or fall back to `main` if that ref is missing.
+Git stores the setting in the clone's local config, shared by its linked worktrees; run the command inside a submodule to set its base independently of the parent repository.
+The ledger does not read this key from the global Git config or the JSON file below.
+
+A launch records the configured ref in `metadata.boundBranch.base`.
+A binding without a recorded base reads the current setting when checked; a recorded base always wins.
+An invalid branch name or a base naming the bound branch itself cannot prove a merge.
+Use `git config --local --unset pi-todo-ledger.base` to restore the default (`origin/HEAD`, else `main`, else `master`) for bindings without a recorded base.
+
 ## Where the file lives
 
 The config file is optional. The extension reads the first of these files that

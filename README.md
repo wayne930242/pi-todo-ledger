@@ -72,7 +72,10 @@ A clean linked worktree of the same repository counts, even with a detached HEAD
 If you need to switch commits, do so in a separate call before running the check; do not pipe the check to `tail`, whose success can hide a failure.
 A run that failed, a run on another commit or in another session such as a worker's, and a result an agent relays do not count.
 Otherwise the ledger refuses the completion, names the head, and asks the agent to run the anchor itself on it.
-A launched branch merged into its base (`origin/HEAD`, else `main` or `master`) completes without evidence on its head only when the base also holds a tested commit of the branch's own work, made after the launch and tested by a recorded run.
+A launched branch merged into its base completes without evidence on its head only when the base also holds a commit made after launch and tested by a recorded run.
+If work merges into `develop` before release, run `git config --local pi-todo-ledger.base develop` in that repository (inside the submodule if it has its own branches).
+The ledger then checks `origin/develop` as last fetched, not local `develop`.
+A base already recorded in the binding wins; without either setting, the order stays `origin/HEAD`, `main`, `master`.
 A branch deleted after a squash or rebase merge is refused with the `git branch` command that restores it at its last head.
 A repository or branch that cannot be read, or a git command that times out, is refused with the reason.
 While the todo is open its binding stays. A later launch onto another branch, such as a reviewer's worktree, rebinds it only once the bound branch is deleted or merged; `repo` may move to another clone only when the bound one cannot be read.

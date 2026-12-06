@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Set `git config --local pi-todo-ledger.base develop` in a repository to check whether a bound branch merged into `origin/develop`, even after the branch was deleted.
+  Repositories without the setting keep their existing merge base order.
+
 ## 0.14.3
 
 - A literal HEAD pin can precede one declared check such as `uv run pytest tests/x` or `dotnet test App.Tests`.

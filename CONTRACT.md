@@ -296,7 +296,7 @@ The ledger owns this namespace:
 | --- | --- | --- |
 | `repo` | absolute path | Where git reads the branch: the repository's git directory, or any checkout of it. |
 | `ref` | branch name | The branch, as `git branch` names it. |
-| `base` | branch name, optional | The branch it merges into. Without one, the base is `origin/HEAD` as last fetched, else `main`, else `master`. It may not be the branch itself or one of its remote-tracking refs. |
+| `base` | branch name, optional | The branch it merges into. If absent, read the repository's [`pi-todo-ledger.base`](docs/configuration.md#repository-integration-branch); if unset, try `origin/HEAD` as last fetched, then `main`, then `master`. The base may not be the branch itself or one of its remote-tracking refs. |
 | `worktree` | absolute path, optional | The worktree the child was launched in; for readers, the check does not use it. |
 | `start` | full commit sha, optional | The branch's head when a launch bound it. Commits after it are the branch's own work. Only a launch records it. |
 
@@ -304,6 +304,7 @@ The binding is set two ways:
 
 - A `subagent` launch with an `item` (see [`metadata.herdr`](#optional-herdr-launch-identity-metadataherdr)) whose `cwd`, or acknowledged `details.worktree.path`, lies in a linked git worktree on a named branch binds the todo to that branch.
   It sets `repo` to the repository's shared git directory, so the branch stays readable after the worktree is removed, and `start` to the branch's head.
+  If the repository names an integration branch, the launch records its full remote-tracking ref as `base` (for example, `refs/remotes/origin/develop`).
   A launch without a `cwd`, into the launching session's own checkout, into a main checkout, or onto a detached head binds nothing and keeps the binding the todo has.
   A later launch onto the branch the todo is already bound to keeps the binding and its `start`.
   A later launch onto another branch replaces it, with that branch and a new `start`, only when the todo has no binding, its branch no longer exists, or the branch is merged with a tested commit of its own work (rule 2 below).
