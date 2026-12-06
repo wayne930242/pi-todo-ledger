@@ -115,11 +115,14 @@ const DEFAULT_BASES = [
 	{ ref: "refs/heads/master", name: "master" },
 ];
 
-/** Keep the attempted base name even when the clone lacks that ref, so the refusal identifies what to fetch. */
-export async function baseOf(binding: { repo: string; ref: string; base?: string }): Promise<{ name: string; sha?: string }> {
+/**
+ * Keep the attempted base name even when the clone lacks that ref, so the refusal identifies what to fetch.
+ * `selfBase: "allow"` keeps a recorded base that names the branch itself, as a launch's rebind check always did; completion refuses it.
+ */
+export async function baseOf(binding: { repo: string; ref: string; base?: string }, selfBase: "refuse" | "allow" = "refuse"): Promise<{ name: string; sha?: string }> {
 	const { repo, ref } = binding;
 	const base = binding.base ?? await configuredBase(repo, ref);
-	if (base && await isBranchItself(repo, base, ref)) {
+	if (selfBase === "refuse" && base && await isBranchItself(repo, base, ref)) {
 		throw new GitReadError(`base ${base} is the branch itself, so it cannot show ${ref} merged`);
 	}
 	for (const candidate of base === undefined ? DEFAULT_BASES : [{ ref: base, name: base }]) {

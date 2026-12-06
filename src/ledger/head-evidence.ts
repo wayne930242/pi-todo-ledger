@@ -111,7 +111,7 @@ export async function rebindRefusal(task: Task, runs: readonly Witness[]): Promi
 	if (unreadable) return unreadable;
 	const head = await commitOf(binding.repo, `refs/heads/${binding.ref}`);
 	if (!head) return undefined;
-	const base = await baseOf(binding);
+	const base = await baseOf(binding, "allow");
 	if (base.sha && await contains(binding.repo, head, base.sha) && await ownWorkInBase(binding, coverage(task.evidence ?? [], task.anchor, runs).tested, base.sha, head)) return undefined;
 	return `a launch rebinds it only once that branch is deleted, or merged into ${base.name} with a commit of its own work whose anchor run was witnessed in this session (the launching one)`;
 }

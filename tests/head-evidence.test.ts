@@ -514,6 +514,17 @@ test("a base naming the branch itself, or its remote-tracking ref, is refused", 
 	assert.match(text(r), /base origin\/feat\/x is the branch itself/);
 });
 
+test("a launch onto another branch reads a hand-made base naming the branch itself as before, with no read error (RV-F001)", async (t) => {
+	const r0 = repo(t, 1);
+	git(r0.main, "update-ref", "refs/remotes/origin/feat/x", r0.head);
+	const h = await bound(r0.wt, { base: "origin/feat/x" });
+	const review = join(r0.dir, "review");
+	git(r0.main, "worktree", "add", "-q", "-b", "review/x", review, r0.head);
+	const said = await launch(h, last(h).uid as string, { cwd: review });
+	assert.doesNotMatch(said, /is the branch itself/, "the rebind check keeps its old reading");
+	assert.doesNotMatch(said, /keeps its binding$/m);
+});
+
 test("a later launch keeps an open branch's binding, and the launch result names the branch kept (repro H)", async (t) => {
 	const r0 = repo(t, 0);
 	const h = await launched(r0);
