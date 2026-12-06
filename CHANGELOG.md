@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.15.0
 
 - Set `git config --local pi-todo-ledger.base develop` in a repository to check whether a bound branch merged into `origin/develop`, even after the branch was deleted.
   Repositories without the setting keep their existing merge base order.
