@@ -115,6 +115,52 @@ A launch with `item` already records the child run on the parent todo (`metadata
 - Phase derivation and completion rule above.
 - Events: `todo:changed` carries the phase so readers need not derive it.
 
+### Interfaces sb codes against (proposed 2026-12-10, before implementation)
+
+sb keeps its rule of reading the ledger through the contract only, never importing the package. sb's constraints: the validator is synchronous and pure over the check and the repository root (no spawn, no network, bounded file reads); the rollup is readable by uid without loading a child's list on every widget tick; a runner registers as data, not as a callback.
+
+**1. Validate at bind: event `todo:check` with a reply slot.**
+
+```ts
+const req: { v: 1; item: string; cwd: string; out?: CheckVerdict } = { v: 1, item, cwd };
+pi.events.emit("todo:check", req); // the ledger's handler fills req.out synchronously
+
+type CheckVerdict =
+  | { ok: true; phase: Phase; rendered: string }            // rendered: the instruction block, verbatim for the brief header
+  | { ok: true; phase: "none" }                               // the todo has no check: launch as today
+  | { ok: false; refusals: string[]; closest?: Record<string, string> }; // e.g. { "npm run typecheck": "npm run check" }
+```
+
+- `item` is the launch's `item` (uid or `<session8>#<id>`); the ledger resolves the todo in its in-memory list, so sb never reads `check` fields.
+- `cwd` is the launch's checkout; the ledger finds the repository root by walking up to `.git` (a file or directory read, no `git` process) and reads at most `package.json`, `Makefile`, and the paths the commands name.
+- `req.out` left `undefined` means no ledger is loaded: sb launches and warns, never refuses.
+- A verdict-only check returns `ok: true` with its rendered block.
+
+**2. Rollup: one small file per child, keyed by the parent's uid.**
+
+```text
+<agentDir>/todo-ledger/rollup/<parentUid>/<childSessionId>.json
+{ "v": 1, "parent": { "session": "…", "item": "t_…" }, "run": "<herdr run id>",
+  "done": 3, "total": 5, "phase": "armed", "head": "<40 hex or null>", "at": "<ISO UTC>" }
+```
+
+- The child's ledger writes its own file by atomic rename after every change of its list or witnesses; one writer per file.
+- The parent's ledger and sb's widget list `rollup/<parentUid>/` (a handful of files) and may cache by mtime; neither opens a child's session.
+- A child working the whole item writes `total: 0` and the phase of the parent's check as its witnesses stand (decision 7).
+- The files are removed when the parent todo is completed or deleted; a reader ignores files whose `parent` names another session.
+- `todo get <id>` (expand) reads the child's full list from its session file (`metadata.herdr.runs[].session`), on demand only.
+
+**3. Runner checks: data on the check.**
+
+```json
+"check": { "runner": "sb", "result": "metadata.sb.result" }
+```
+
+- `result` names where the outcome lives, in the shape sb already writes: `{ outcome: "passed" | "failed" | "void", head?, at }`. The ledger derives `shown` from `outcome === "passed"` (and, when the todo is bound, `head` equal to the bound head when present); `void` leaves the phase `locked`.
+- A runner check has no `commands`, `setup`, or `new`; it may carry `verdicts`. Its rendered block says "run by <runner>".
+
+**4. Phase on `todo:changed`.** Each change event carries `phases: Record<uid, Phase>` for the tasks it touched, so the close guard, sb's train wake, and the widget need not derive phases.
+
 ## sb section (owner: sb main)
 
 ### Binding and launch
