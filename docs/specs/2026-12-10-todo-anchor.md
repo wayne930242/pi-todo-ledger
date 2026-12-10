@@ -94,11 +94,15 @@ Check #12 (locked, bound to feat/parser @ 5f0c2a9)
 
 ## The nested ledger (owner: ledger, with sb for launches)
 
-A launch with `item` already records the child run on the parent todo (`metadata.herdr.runs`). The nested ledger adds the reverse link and the views:
+The boss, 2026-12-10: 「跟 sb 那邊弄清楚巢狀 todo 帳本如何設計，不要讓 todo 和 sub-todo 重複，但也不要讓整個帳本變得太亂，只要能讀而非永遠可見」
 
-- The child's list carries `parent: { session, item }` from the launch. The child sees its parent todo's subject, check, and rendered instructions as read-only, not the parent's siblings.
-- The parent sees each child's list under the todo it launched it on: count done/total, each child todo's phase, and the child's witnessed runs. A child's run never satisfies the parent's check (unchanged: relayed results do not count), but the parent can see which head the child showed green and run its own check there.
-- A child that launches its own subagents nests again; each level sees one level up (its parent item) and all levels down.
+A launch with `item` already records the child run on the parent todo (`metadata.herdr.runs`). The nested ledger adds the reverse link and an on-demand read:
+
+- **The parent item is the child's root, never copied.** The child's list carries `parent: { session, item }` from the launch and shows the parent item as its header (subject, check, rendered instructions), read-only. The child does not restate it as a todo of its own.
+- **Child todos only subdivide.** A child whose work is the parent item as a whole creates no todos and works the parent's check directly. A child todo exists only for a step smaller than the parent item; its check covers that step, never the parent's commands again.
+- **Readable, not always visible.** The parent's list, widget, and board show one rollup on the launched todo (`child: 3/5, shown`), nothing more. `todo get <id>` (or a list call with `expand: <id>`) reads the child's todos, phases, and witnessed runs on demand.
+- **Witnesses stay with their session.** A child's run never satisfies the parent's check (relayed results do not count); the expanded read shows which head the child showed green, so the parent runs its own check there.
+- A child that launches its own subagents nests again; each level sees its parent item as a header and reads lower levels only on demand.
 - sb's board keeps its cross-device rule (allies see only "<who> (done/total)").
 
 ## Ledger section (owner: anchorloop main drafts, ledger maintainer approves)
