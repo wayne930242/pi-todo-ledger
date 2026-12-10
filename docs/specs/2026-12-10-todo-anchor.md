@@ -115,14 +115,39 @@ A launch with `item` already records the child run on the parent todo (`metadata
 
 ## sb section (owner: sb main)
 
-From the sb main's reply, 2026-12-10, to be expanded by the sb main:
+### Binding and launch
 
-- sb owns binding only (`subagent item`, owner binding). At bind it calls the ledger's validator and returns its refusal or its rendered instructions; today sb binds first and the ledger refuses at close.
-- sb copies the rendered instructions into the child's brief header itself; mains stop writing the format in prose.
-- sb preflight's "no anchor" and "command set after binding" move into the ledger validator; sb relays the result.
-- The heavy-slot wrapper prints sb lines to stderr; the witness ignores them.
-- `metadata.sb.spec.check` (train checks: `run`, `git`, `report`, `notice`): <sb main: keep as train-only, or map onto `check`?>
-- Binding record also carries the worktree path and the branch's merged state for cleanup at wrap (pending the boss).
+- sb owns binding only: `subagent item`, `subagent_resume item`, owner binding of a todo to a branch, worktree and session. At bind it calls the ledger's validator (a library call, no process) and either returns the ledger's refusal or puts the rendered instructions on the tool result.
+- **Correction to the table above:** sb preflight only warns today, by design (0.83.0: "sb gates no dispatch on bookkeeping"). The "command set after binding" message comes from the ledger's owner-binding hook, which sb's launch result relays. Refusing a launch for an invalid check reverses 0.83.0 for bound todos only (Boss decision 6).
+- A launch whose bound todo has no check, or a verdict-only check, launches as today. Only a check that fails validation at bind is refused, before any pane opens or capacity slot is taken.
+- sb's preflight drops its own `anchorProblem` prose heuristics for todos that carry `check`; for legacy string anchors it keeps warning until the migration release ends.
+
+### Brief header
+
+- When a launch names `item`, sb prepends one block to the child's task: the parent todo's subject, its rendered check instructions (the same text as `todo get`), and the parent link (`parent: { session, item }`) the child's list starts with. Mains stop writing the witness format in briefs; a brief that also writes one is not refused, the header wins on conflict.
+- The header is the child's read-only view of its parent item (nested ledger, one level up).
+
+### Heavy-slot wrapper
+
+- sb's heavy-slot wrapper (`npm`, `tsc`, test runners) prints its own `sb: waited …` / `sb: amber, so this run gets …` lines to stderr before the command runs. The witness already ignores them today (12/10 runs of `npm run check` witnessed green with them present); the contract keeps this as a rule with a test: lines starting `sb: ` before the command's output are not the command's output.
+- The wrapper sets environment (`SB_JOB_THREADS`, test-runner worker caps). `env -u SB_HEAVY_HELD npm run test:one -- …` is the form sb's own anchors use; it must stay one command part.
+
+### Train checks (`metadata.sb.spec.check`)
+
+- These are not witnessed checks. The sb server runs them itself (`run` with `cwd`/`log`/`verify`/`poll`, `git` contains, `report` path, `notice` car states) and writes `metadata.sb.result.outcome`. The agent never runs them, so the witness matcher, `setup[]` and red runs do not apply.
+- Recommendation: keep the train schema train-only and owned by sb, but **register it with the ledger as a check of kind `runner: "sb"`**: the ledger derives phase `shown` from `sb.result.outcome === "passed"` on the bound head, renders "run by the sb server" as its instructions, and the close guard reads the phase like any other check. The close guard then stops reading `metadata.sb.spec.check.run` directly (the 4th reader goes away), and trains need no schema change.
+- Today's train stalls (a train idle with a step in progress after its monitor ended, 4 times on 12/10) are a wake problem in sb, fixed separately; the phase event (`todo:changed` carrying the phase) gives sb one place to notice "check shown, step still open" and wake the train.
+
+### Nested ledger: what sb adds
+
+- Launch records stay on the parent item (`metadata.herdr.runs`); sb adds the child's session id and its list path so the ledger can render the child's done/total and phases under the parent todo.
+- A launch queued for capacity shows on the parent item as `queued` (position, level), so the parent's view says why its child has not started.
+- Remote (Straw Link) children: the parent sees only "<who> (done/total)" per the cross-device board rule; no child todo text crosses devices.
+- sb's board line stays derived from the main's own todos; nested child lists do not add lines to the board.
+
+### Binding record for cleanup (pending the boss)
+
+- Binding already records repo and branch. Add the worktree path and, rendered on `todo list` and at `boss_wrap`, the branch state: unpushed, pushed, merged into the base, branch deleted. At wrap sb lists merged worktrees and branches with the exact `git worktree remove <path>` and `git branch -d <branch>` lines (no force forms; unmerged ones listed, never removed).
 
 ## anchorloop section (owner: anchorloop main)
 
@@ -141,5 +166,13 @@ From the sb main's reply, 2026-12-10, to be expanded by the sb main:
 1. Re-anchor once, recorded, after locking and before the first witnessed run (today: never after the first command part). Recommended: yes; the alternative is deleting a finished todo, as in failures 1 and 2.
 2. A command must exist in the repository at bind time (refuse), or only warn. Recommended: refuse at bind, warn before.
 3. Verdict-only checks on bound todos replace the "separate unbound todo" rule. Recommended: yes.
-4. sb's train `metadata.sb.spec.check` folds into `check`, or stays separate for trains. Recommended: decide after the sb main's section.
+4. sb's train `metadata.sb.spec.check` stays train-only, registered with the ledger as a `runner: "sb"` check whose phase the ledger derives from the server's result. Recommended: yes (no train schema change; the close guard's 4th reader goes away).
 5. Worktree path and merged state on the binding record, for cleanup at wrap. The sb main raised it as pending your go.
+6. A launch with `item` whose check fails validation is refused before any pane or capacity slot (reverses sb 0.83.0 "no dispatch gate on bookkeeping" for that case only). Recommended: yes; a launch without a check, or with a verdict-only check, is never refused.
+
+## Open
+
+- sb main: the "Which todos need a check" rule makes a check required on a branch-bound todo. sb binds a todo to a branch at `subagent item` for planning and research children too (worktree as cwd). Bind should require a check only when the child is a writer (role `worker`), or the rule should key on "has commits to show" at completion, not on binding. Proposed: key on commits; a bound todo whose branch gained no commits completes without a check.
+- sb main: Phases say `draft → locked` on bind *or* `in_progress`. A main often marks in_progress before it knows the covering test files; with one re-anchor allowed that is fine, but say explicitly that `setup[]` and `verdicts[]` stay editable after locking (only `commands[]` lock).
+- sb main: the red run for `new[]` must be allowed on a commit before the fix (the red-test commit), not only on the bound head; otherwise a worker that commits test and fix separately cannot show red on the locked branch. Proposed: red counts on any ancestor of the bound head that contains the new command's test file.
+
