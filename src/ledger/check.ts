@@ -132,6 +132,14 @@ export function renderAnchor(check: Check): string {
 const CHECK_FIELDS = ["setup", "commands", "verdicts", "new", "reanchor", "runner", "result"];
 const RUNNER_NAME = /^[a-z][a-z0-9-]*$/;
 const RESULT_PATH = /^metadata(\.[A-Za-z_][A-Za-z0-9_-]*)+$/;
+/** Cross-field rule on a complete check (after merging partial updates, or on import). */
+export function runnerResultError({ id, check }: Pick<Task, "id" | "check">): string | undefined {
+	const { runner, result } = check ?? {};
+	if ((runner === undefined) !== (result === undefined)) return `#${id}: check.runner and result go together: the runner, and the path under metadata where it writes its outcome`;
+	if (runner && !result?.startsWith(`metadata.${runner}.`)) return `#${id}: check.result for runner ${runner} must name a field below "metadata.${runner}", such as "metadata.${runner}.result"`;
+	return undefined;
+}
+
 const ONE_COMMAND =
 	"write one command per entry, with its arguments (\"npm test\", not \"npm test && npm run check\"): a path such as ./scripts/check.sh, or a lower-case name with at least one argument; no pipes, chains, expansions or backticks";
 
@@ -215,11 +223,8 @@ export function applyCheck(current: Task, input: CheckInput, now: string): Outco
 	if (input.runner !== undefined) next.runner = input.runner;
 	if (input.result !== undefined) next.result = input.result;
 	for (const field of ["setup", "commands", "verdicts", "new"] as const) if (next[field]?.length === 0) delete next[field];
-	if ((next.runner === undefined) !== (next.result === undefined)) return { error: `${who}: check.runner and result go together: the runner, and the path under metadata where it writes its outcome` };
-	// Updates may set just one field: check the namespace after merging the runner and result.
-	if (next.runner && !next.result?.startsWith(`metadata.${next.runner}.`)) {
-		return { error: `${who}: check.result for runner ${next.runner} must name a field below "metadata.${next.runner}", such as "metadata.${next.runner}.result"` };
-	}
+	const runnerError = runnerResultError({ id: current.id, check: next });
+	if (runnerError) return { error: runnerError };
 	if (next.runner !== undefined && (next.commands?.length || next.setup?.length || next.new?.length)) {
 		return { error: `${who}: a runner check has no commands, setup or new: its runner (${next.runner}) runs it, and the ledger reads its outcome at ${next.result}` };
 	}

@@ -87,6 +87,14 @@ test("a separate target appends a moved chain, keeping uid, fields and status; s
 	assert.equal(b.events("todo:changed").length, 4);
 });
 
+test("move import refuses a runner result outside its namespace without writing a receipt", async () => {
+	const b = load();
+	const task = { id: 5, subject: "Runner task", status: "in_progress", check: { runner: "sb", result: "metadata.mine.result" } };
+	const path = file(b.sessionId, [task]);
+	assert.match(text(await b.call({ action: "import", path, append: true })), /^Error: .*metadata\.sb/s);
+	assert.deepEqual(snapshots(b.branch), []);
+});
+
 test("crossing edges in both directions need explicit removal", async () => {
 	const a = load();
 	await a.call({ action: "create", subject: "begin" });

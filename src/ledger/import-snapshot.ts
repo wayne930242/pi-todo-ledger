@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import type { TaskState } from "../state/state.ts";
 import { newUid, withLegacyGraph } from "../state/state-reducer.ts";
 import type { Check, Task } from "../tool/types.ts";
-import { renderAnchor } from "./check.ts";
+import { renderAnchor, runnerResultError } from "./check.ts";
 import { isSnapshotV1 } from "./schema.ts";
 import { readSessionSnapshot } from "./session-source.ts";
 
@@ -45,6 +45,8 @@ export async function readImport(before: TaskState, cwd: string, source: ImportS
 		ids.add(id);
 	}
 	for (const task of snapshot.tasks) {
+		const error = runnerResultError(task);
+		if (error) throw new Error(error);
 		for (const dep of task.blockedBy ?? []) {
 			if (!ids.has(dep)) throw new Error(`#${task.id} blockedBy: #${dep} not found`);
 		}
@@ -101,5 +103,9 @@ export function prepareAppend(before: TaskState, items: readonly AppendItem[]): 
 	});
 	const state = { ...before, tasks: [...before.tasks, ...added], nextId: first + added.length };
 	if (!isSnapshotV1({ v: 1, tasks: added, nextId: state.nextId })) throw new Error("the appended tasks do not match the todo/v1 snapshot schema");
+	for (const task of added) {
+		const error = runnerResultError(task);
+		if (error) throw new Error(error);
+	}
 	return { state, taskIds: added.map((t) => t.id) };
 }

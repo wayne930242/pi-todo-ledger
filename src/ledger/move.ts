@@ -3,6 +3,7 @@ import type { TaskState } from "../state/state.ts";
 import type { ApplyResult } from "../state/state-reducer.ts";
 import { detectCycle } from "../state/task-graph.ts";
 import type { Task, TaskMutationParams } from "../tool/types.ts";
+import { runnerResultError } from "./check.ts";
 import { isMoveFile } from "./schema.ts";
 
 // Pi formats its journal as <24-byte ISO timestamp>_<sessionId>.jsonl. Reserve those 31 bytes of NAME_MAX.
@@ -22,6 +23,8 @@ export function checkedMove(value: unknown): MoveFile {
 	const ids = new Set<number>(),
 		uids = new Set<string>();
 	for (const t of value.tasks) {
+		const error = runnerResultError(t);
+		if (error) throw new Error(error);
 		if (t.status === "deleted" || t.moved) throw new Error(`move contains tombstone #${t.id}`);
 		if (!Number.isSafeInteger(t.id) || ids.has(t.id)) throw new Error(`invalid or duplicate task id #${t.id}`);
 		if (t.uid && uids.has(t.uid)) throw new Error(`duplicate task uid ${t.uid}`);

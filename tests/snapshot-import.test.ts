@@ -40,6 +40,14 @@ test("import commits one verbatim snapshot and replay restores its tasks and nex
 	assert.match(text(await restarted.call({ action: "create", subject: "Next" })), /Created #15:/);
 });
 
+test("snapshot import refuses a runner result outside its namespace before writing any tasks", async (t) => {
+	const { h, file } = setup(t);
+	const check = { runner: "sb", result: "metadata.mine.result" };
+	writeFileSync(file, JSON.stringify({ ...snapshot, tasks: [tasks[0], { ...tasks[1], check }] }));
+	assert.match(text(await h.call(params)), /^Error: .*metadata\.sb/s);
+	assert.deepEqual(snapshots(h.branch), []);
+});
+
 test("import refuses even a list containing only a tombstone", async (t) => {
 	const { h } = setup(t);
 	await h.call({ action: "create", subject: "Existing" });

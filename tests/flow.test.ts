@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, beforeEach, test } from "node:test";
+import { prepareAppend } from "../src/ledger/import-snapshot.ts";
 import { isSnapshotV1 } from "../src/ledger/schema.ts";
 import { replayFromBranch } from "../src/state/replay.ts";
 import { type Harness, load, snapshots, text, type ToolResult } from "./harness.ts";
@@ -165,6 +166,11 @@ test("expanding on a list of 3 appends #4–#9 chained, with fresh uids and para
 	assert.equal(h.events("todo:changed").length, 2);
 	// Replay restores the appended list from the snapshot.
 	assert.equal(replayFromBranch(h.ctx as never).tasks.length, 9);
+});
+
+test("flow append refuses a runner result outside its namespace", () => {
+	const check = { runner: "sb", result: "metadata.mine.result" };
+	assert.throws(() => prepareAppend({ tasks: [], nextId: 1 }, [{ subject: "Runner step", check }]), /metadata\.sb/);
 });
 
 test("a registered guard sees one import-kind create of the appended list", async () => {
