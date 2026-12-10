@@ -27,6 +27,7 @@ import { checkChangeNotes, checksSet } from "./ledger/check-set.ts";
 import { checkFacts } from "./ledger/check-status.ts";
 import { renderCheckBlock } from "./ledger/check-view.ts";
 import { childProof, childrenView, parentHeader } from "./ledger/nested-view.ts";
+import { launchedFiles } from "./ledger/launch-record.ts";
 import { rollupLabel } from "./ledger/rollup-read.ts";
 import type { Task } from "./tool/types.ts";
 import { formatContent } from "./tool/response-envelope.ts";
@@ -134,8 +135,10 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 				// A completion of a bound todo counts this session's witnessed runs, read from the branch when it is judged, and those of the
 				// children launched on it, read from their session files (Boss decision 7).
 				const target = action === "update" ? before.tasks.find((t) => t.id === input.id) : undefined;
+				const launcher = { file: ctx.sessionManager.getSessionFile?.(), session: sessionId };
+				const proofOf = (task: Task | undefined) => childProof(task, launchedFiles(ctx, task?.uid), launcher);
 				let kids: ReturnType<typeof childProof> | undefined;
-				const ofKids = () => (kids ??= childProof(target));
+				const ofKids = () => (kids ??= proofOf(target));
 				const done = await finish(sessionId, ctx.cwd, action, input, before, result, signal, transfer ? onOriginalBranch : undefined, journal, "tool",
 					() => [...witnessesOn(ctx), ...ofKids().runs], () => [...failuresOn(ctx), ...ofKids().fails]);
 				if (("isError" in done && done.isError) || done.details.error) return done;
@@ -154,7 +157,7 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 					: checksSet(result.op, before, after, input).map(({ next }) => next.id);
 				for (const id of shown) {
 					const task = after.tasks.find((t) => t.id === id);
-					const proof = task ? childProof(task) : { runs: [], fails: [] };
+					const proof = proofOf(task);
 					const facts = task && (await checkFacts(task, [...witnessesOn(ctx), ...proof.runs], [...failuresOn(ctx), ...proof.fails]));
 					const block = task && facts && renderCheckBlock(task, facts, ctx.cwd);
 					if (block) notes.push(block);

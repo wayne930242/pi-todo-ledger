@@ -10,6 +10,7 @@ import { runningGuard } from "./guards.ts";
 import { ANCHOR_MUST_NAME_A_COMMAND, BOUND_BRANCH, boundBranchOf, rebindRefusal } from "./head-evidence.ts";
 import { anchorParts, failuresOn, witnessesOn } from "./witness.ts";
 import { launchVerdict } from "./check-launch.ts";
+import { recordLaunch } from "./launch-record.ts";
 import { legacyCheck } from "./check.ts";
 import { checkFacts } from "./check-status.ts";
 import { renderCheckBlock } from "./check-view.ts";
@@ -123,6 +124,8 @@ export function registerHerdrOwner(pi: ExtensionAPI, finish: FinishCall) {
 				const params = { action: "update", id: task.id, owner: herdr.name, metadata: { herdr, ...(rebind ? { [BOUND_BRANCH]: { ...boundBranch, ...(base ? { base } : {}) } } : {}) } };
 				const result = await finish(session, ctx.cwd, "update", params, before, applyTaskMutation(before, "update", params), undefined, undefined, undefined, "launch");
 				if (result.details.error) return warn(notice ? `${notice}; ${result.details.error}` : result.details.error);
+				// The child's session file, as this hook saw the launch acknowledge it: the only files whose witnessed runs count for the todo.
+				recordLaunch(pi, session, task.uid, d.id as string, nonblank(path) ? path : undefined);
 				// Say now, while the todo can still gain a command, how a bound todo without one completes: a prose anchor reads as a
 				// verdict-only check (Boss decision 3), legal on a bound todo; with no check at all it completes only while its branch gains no commits.
 				const after = getState(session).tasks.find((t) => t.id === task.id);

@@ -60,14 +60,32 @@ function childFiles(task: Task): Array<{ name: string; id: string; file: string 
 	return out;
 }
 
-/** The witnessed passing and failing runs that `task`'s children recorded in their own session files (Boss decision 7). */
-export function childProof(task: Task | undefined): { runs: Witness[]; fails: Witness[] } {
+/** The launching session as a child's link names it: its session file and id. */
+export interface Launcher {
+	file: string | undefined;
+	session: string;
+}
+
+/** Whether `link`, a child's `parent`, names `task` in `launcher`'s session: its uid, or `<session8>#<id>` of that session. */
+function linksTo(link: { session: string; item: string } | undefined, task: Task, launcher: Launcher): boolean {
+	if (!link || !launcher.file || resolve(link.session) !== resolve(launcher.file)) return false;
+	if (typeof task.uid === "string" && link.item === task.uid) return true;
+	const local = /^([a-f0-9]{8})#([1-9]\d*)$/i.exec(link.item);
+	return !!local && launcher.session.slice(0, 8).toLowerCase() === local[1].toLowerCase() && Number(local[2]) === task.id;
+}
+
+/**
+ * The witnessed passing and failing runs that `task`'s children recorded in their own session files (Boss decision 7). Only the files the
+ * launch hook recorded for the todo (`files`, launch-record.ts) are read, never paths in `metadata.herdr`, which any `todo` call may
+ * rewrite; and only a file whose list links to this todo in `launcher`'s session counts.
+ */
+export function childProof(task: Task | undefined, files: readonly string[], launcher: Launcher): { runs: Witness[]; fails: Witness[] } {
 	const runs: Witness[] = [];
 	const fails: Witness[] = [];
 	if (!task) return { runs, fails };
-	for (const { file } of childFiles(task)) {
+	for (const file of files) {
 		const ledger = readSessionLedger(file);
-		if (typeof ledger === "string") continue;
+		if (typeof ledger === "string" || !linksTo(ledger.snapshot?.parent, task, launcher)) continue;
 		runs.push(...ledger.runs);
 		fails.push(...ledger.fails);
 	}

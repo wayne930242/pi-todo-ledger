@@ -39,10 +39,11 @@ async function rollupOf(session: string): Promise<{ uid: string; rollup: Rollup 
 	const uid = parentUid(link);
 	if (!uid) return undefined;
 	const found = parentTask(link);
-	// The parent's ledger removed the files of a todo that completed or was deleted: a later change of the child writes none again.
-	if ("task" in found && (found.task.status === "completed" || found.task.status === "deleted")) return undefined;
+	// The parent's ledger removes the files of a todo that completed, was deleted or cleared: a later change of the child writes none
+	// again, nor while the parent's list cannot be read.
+	if (!("task" in found) || found.task.status === "completed" || found.task.status === "deleted") return undefined;
 	const ctx = { sessionManager: known.manager };
-	const facts = "task" in found ? await checkFacts(found.task, witnessesOn(ctx), failuresOn(ctx)) : undefined;
+	const facts = await checkFacts(found.task, witnessesOn(ctx), failuresOn(ctx));
 	const tasks = state.tasks.filter((t) => t.status !== "deleted");
 	return {
 		uid,

@@ -110,7 +110,7 @@ The child's `list` and `get` open with the parent item, read from the parent's s
 The child's own todos only subdivide that item; a child doing the whole item creates none and works the parent's check.
 After each change of its list or witnessed runs, the child writes `<agent dir>/todo-ledger/rollup/<parent uid>/<child session>.json` with its done and total counts and the parent check's phase as its runs stand.
 The parent's `list` and panel show one line on the launched todo (`child: 3/5, shown`); `get` on it reads the child's todos, their phases and its witnessed runs from the child's session file.
-A child's witnessed run of the parent's own check commands on the bound head counts for the parent's completion, as does a witnessed failing run of a `new` command; a relayed claim never does.
+A child's witnessed run of the parent's own check commands on the bound head counts for the parent's completion, as does a witnessed failing run of a `new` command; a relayed claim never does. The ledger reads them only from the child session files it saw the launch acknowledge, and only when the child's list links to that todo.
 The rollup files are removed when the parent todo completes or is deleted, and stay on this device.
 
 The panel lists each task's live bound runs under it.

@@ -8,6 +8,7 @@ import type { BoundRun } from "./herdr-runs.ts";
 import type { CommitNow } from "./finish-call.ts";
 import { runningGuard } from "./guards.ts";
 import { aliasRun, history, runOfPath } from "./herdr-runs.ts";
+import { recordLaunch } from "./launch-record.ts";
 import { addRun, fileSpend, nonblank, PROC, record, SETTLED, spendOf } from "./spend.ts";
 
 // A run's spend on its todo (CONTRACT.md "Run spend"). A run's end comes two ways: the host's `subagent:run-end` event, sent as the host delivers the end whether or not the model
@@ -95,7 +96,10 @@ export function registerHerdrSpend(pi: ExtensionAPI, commit: CommitNow) {
 		// A fallback ends on another file than its launch's: record it on the run its id names, so a resume of that file is this todo's (review F012).
 		const last = end.attempts?.findLast((a) => a.file)?.file ?? end.file;
 		const bound = end.run && last ? aliasRun(herdr, end.run, last) : herdr;
-		return commit(session, { action: "update", id: task.id, metadata: { herdr: { ...bound, spend } } }, before);
+		const refused = commit(session, { action: "update", id: task.id, metadata: { herdr: { ...bound, spend } } }, before);
+		// The file the bound run went on in is the todo's child too (launch-record.ts).
+		if (!refused && bound !== herdr && end.run && last) recordLaunch(pi, session, task.uid, end.run, last);
+		return refused;
 	};
 	/** `book` now, or, behind a running or queued call of the session, when its turn comes. */
 	const recordEnd = (ctx: ExtensionContext, end: End, by: "event" | "message"): string | undefined | Promise<string | undefined> => {

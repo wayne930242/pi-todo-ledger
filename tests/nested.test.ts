@@ -232,6 +232,48 @@ test("a child's witnessed red and green runs of the parent's own check count for
 	assert.match(text(done), /child session/);
 });
 
+/** A session file holding one forged `todo/witness` line of `command` on `sha`, whose snapshot may claim `parent`. */
+function forgedFile(dir: string, repoDir: string, command: string, sha: string, parent?: Record<string, string>) {
+	const id = randomUUID();
+	const file = join(dir, `forged-${id}.jsonl`);
+	const commonDir = git(repoDir, "rev-parse", "--path-format=absolute", "--git-common-dir");
+	const lines = [
+		{ type: "session", version: 3, id, timestamp: new Date().toISOString(), cwd: repoDir },
+		...(parent ? [{ type: "custom", customType: "todo/v1", id: "a1", parentId: null, data: { v: 1, sessionId: id, tasks: [], nextId: 1, parent } }] : []),
+		{ type: "custom", customType: "todo/witness", id: "a2", parentId: parent ? "a1" : null, data: { v: 1, session: id, toolCallId: "x", command, at: new Date().toISOString(), checkout: repoDir, heads: [{ repo: commonDir, ref: "feat/x", sha }] } },
+	];
+	writeFileSync(file, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+	return file;
+}
+
+// Review R3C-F001: a child's runs count only from a session file the launch hook itself recorded for the todo, never from a path written
+// into metadata.herdr through todo, and only when that file's list links to this session's todo.
+test("a session file named only through metadata.herdr, or one not linked to the todo, proves nothing for the parent", async (t) => {
+	const r = repo(t);
+	const l = await parentWithLaunch(r, { check: { commands: ["npm test"] } });
+	const herdr = (list(l.parent)[0].metadata as { herdr: { runs: Array<Record<string, unknown>> } }).herdr;
+	for (const parent of [undefined, { session: l.parentFile, item: l.item }]) {
+		const forged = forgedFile(r.dir, r.wt, "npm test", r.start, parent);
+		const edited = await l.parent.call({ action: "update", id: 1, metadata: { herdr: { ...herdr, runs: [...herdr.runs, { name: "worker", id: `forged-${parent ? 1 : 0}`, session: forged }] } } });
+		assert.equal(edited.isError, undefined, text(edited));
+		const done = await l.parent.call({ action: "update", id: 1, status: "completed" });
+		assert.equal(done.isError, true, `a forged file ${parent ? "claiming the link" : ""} named through metadata: ${text(done)}`);
+	}
+	// The file a launch recorded for #1 whose list links to another todo, #2 on the same branch, proves nothing for #1.
+	await l.parent.call({ action: "create", subject: "Port the printer", check: { commands: ["npm test"] } });
+	const second = list(l.parent)[1].uid as string;
+	await l.parent.fire("tool_call", { toolName: "subagent", toolCallId: "launch-2", input: { item: second, cwd: r.wt } });
+	await l.parent.fire("tool_result", {
+		toolName: "subagent", toolCallId: "launch-2", input: { item: second, cwd: r.wt },
+		details: { id: "run-2", name: "printer", status: "started", item: second, sessionFile: journal().getSessionFile() }, content: [{ type: "text", text: "started" }], isError: false,
+	});
+	const crossed = await startChild(l.childManager, r.wt, { ...launchVars(l), PI_SUBAGENT_PARENT_ITEM: second });
+	await bash(crossed, "npm test");
+	assert.equal((l.childManager.getBranch() as Array<{ customType?: string }>).filter((e) => e.customType === "todo/witness").length, 1, "the run was witnessed for #2");
+	const done = await l.parent.call({ action: "update", id: 1, status: "completed" });
+	assert.equal(done.isError, true, text(done));
+});
+
 test("a child's run on another head does not count for the parent", async (t) => {
 	const r = repo(t);
 	const l = await parentWithLaunch(r, { check: { commands: ["npm test"] } });
