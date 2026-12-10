@@ -4,8 +4,8 @@
  */
 
 import { execFile } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
 
 /** How long one git command may take: a completion waits on a few of them inside the session's call queue. */
 export const GIT_TIMEOUT_MS = 5000;
@@ -73,11 +73,41 @@ export async function launchBranch(dir: string, parentCwd: string): Promise<{ re
 	return { repo: commonDir, ref: ref.stdout, worktree, start };
 }
 
-/** True only when git confirms the checkout is on the named local branch; a detached HEAD or failed read is not confirmation. */
-export async function checkedOutAt(dir: string, ref: string): Promise<boolean> {
-	if (!existsSync(dir)) return false;
-	const run = await git(dir, ["symbolic-ref", "--quiet", "HEAD"]);
-	return run.kind === "ok" && run.stdout === `refs/heads/${ref}`;
+/** The gitfile may be replaced when a worktree path is reused. */
+function gitfileStamp(dir: string): string | undefined {
+	const st = statSync(join(dir, ".git"), { bigint: true, throwIfNoEntry: false });
+	return st && `${st.dev}:${st.ino}:${st.ctimeNs}`;
+}
+
+export interface CheckoutRead {
+	onBranch: boolean;
+	/** A cached positive must not outlive a checkout switch. False means ask git again. */
+	reusable(): boolean;
+}
+
+/** Ask git for the branch and its HEAD file together. A detached HEAD or failed read never confirms a branch. */
+export async function readCheckout(dir: string, ref: string): Promise<CheckoutRead> {
+	const no = { onBranch: false, reusable: () => true };
+	try {
+		const stamp = gitfileStamp(dir);
+		const run = await git(dir, ["rev-parse", "--path-format=absolute", "--git-path", "HEAD", "--symbolic-full-name", "HEAD"]);
+		if (run.kind !== "ok") return no;
+		// The path can contain newlines; the ref on the last line cannot.
+		const separator = run.stdout.lastIndexOf("\n");
+		const headFile = run.stdout.slice(0, separator), fullRef = run.stdout.slice(separator + 1);
+		if (separator < 0 || !isAbsolute(headFile) || fullRef !== `refs/heads/${ref}`) return no;
+		const expected = `ref: ${fullRef}\n`;
+		return {
+			onBranch: true,
+			reusable() {
+				try {
+					if (!stamp || gitfileStamp(dir) !== stamp) return false;
+					const st = statSync(headFile, { throwIfNoEntry: false });
+					return !!st?.isFile() && st.size === Buffer.byteLength(expected) && readFileSync(headFile, "utf8") === expected;
+				} catch { return false; }
+			},
+		};
+	} catch { return no; }
 }
 
 /** Why `repo` cannot be read as a git repository, or `undefined` when it can. */

@@ -10,7 +10,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { getState, sessionIds } from "../state/store.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { Task, TaskStatus } from "../tool/types.ts";
-import { baseOf, checkedOutAt, commitOf, contains, GitReadError, mapLimited, pathIdentity, unreadableRepo, upstreamOf } from "./git-branch.ts";
+import { baseOf, type CheckoutRead, commitOf, contains, GitReadError, mapLimited, pathIdentity, readCheckout, unreadableRepo, upstreamOf } from "./git-branch.ts";
 import { type BoundBranch, boundBranchOf } from "./head-evidence.ts";
 
 export const BRANCHES_EVENT = "todo:branches";
@@ -95,10 +95,21 @@ function openBindings() {
 	return { branches, worktrees };
 }
 
+// A refreshed or expired branch has a new BranchRead, so its checkout results expire with it.
+const checkouts = new WeakMap<BranchRead, Map<string, CheckoutRead>>();
+
 async function cleanupRead(task: Task, binding: BoundBranch, fresh = false) {
 	const read = await branchOf(binding, fresh);
-	const onBranch = task.status === "completed" && read.state === "merged" && !!binding.worktree && await checkedOutAt(binding.worktree, binding.ref);
-	return { read, onBranch };
+	if (task.status !== "completed" || read.state !== "merged" || !binding.worktree) return { read, onBranch: false };
+	let byPath = checkouts.get(read);
+	if (!byPath) checkouts.set(read, byPath = new Map());
+	const path = pathIdentity(binding.worktree);
+	let checkout = byPath.get(path);
+	if (!checkout?.reusable()) {
+		checkout = await readCheckout(path, binding.ref);
+		byPath.set(path, checkout);
+	}
+	return { read, onBranch: checkout.onBranch };
 }
 
 /** Check the live bindings after the git reads; sharing only the path does not reserve the old branch. */

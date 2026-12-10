@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { BRANCH_STATE_TTL_MS } from "../src/ledger/branch-state.ts";
 import { load, snapshots, text, type Harness } from "./harness.ts";
 
 // The binding record for cleanup (spec 2026-12-10-todo-anchor, sb section "Binding record for cleanup", Boss decision 5): a bound todo
@@ -117,6 +118,34 @@ for (const scenario of ["same-list path", "other-session path", "other-session b
 		assert.deepEqual([...got.matchAll(/^ {4}cleanup: (.+)$/gm)].map((m) => m[1]), expected);
 	});
 }
+
+test("get reuses the worktree git read until the branch cache expires; fresh bypasses it", async (t) => {
+	const r = repo(t);
+	const h = load({ cwd: r.main });
+	await h.call({ action: "create", subject: "Merged", metadata: { boundBranch: { repo: r.common, ref: "feat/x", worktree: r.wt } }, check: { verdicts: [{ kind: "review", text: "Reviewed" }] } });
+	const done = await h.call({ action: "update", id: 1, status: "completed", verdict: { index: 0, who: "reviewer", result: "pass", head: git(r.wt, "rev-parse", "HEAD") } });
+	assert.equal(done.isError, undefined, text(done));
+	const trace = join(r.dir, "git-trace");
+	const prev = process.env.GIT_TRACE2_EVENT;
+	process.env.GIT_TRACE2_EVENT = trace;
+	t.after(() => { if (prev === undefined) delete process.env.GIT_TRACE2_EVENT; else process.env.GIT_TRACE2_EVENT = prev; });
+	const worktreeReads = () => readFileSync(trace, "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((e) => e.event === "start" && e.argv.includes(r.wt)).length;
+	const get = async () => assert.match(text(await h.call({ action: "get", id: 1 })), /cleanup: .*worktree remove/);
+	await get();
+	const first = worktreeReads();
+	assert.ok(first > 0);
+	await get();
+	assert.equal(worktreeReads(), first, "no repeat git lookup in the worktree");
+	await branches(h, { fresh: true });
+	const fresh = worktreeReads();
+	assert.ok(fresh > first, "fresh rereads the checkout");
+	await get();
+	assert.equal(worktreeReads(), fresh, "fresh refreshed the cache");
+	const later = Date.now() + BRANCH_STATE_TTL_MS + 1;
+	t.mock.method(Date, "now", () => later);
+	await get();
+	assert.ok(worktreeReads() > fresh, "TTL expiration rereads the checkout");
+});
 
 test("todo:branches: an unpushed branch is listed, never cleaned; another version is left unanswered", async (t) => {
 	const r = repo(t);
