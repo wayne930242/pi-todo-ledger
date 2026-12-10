@@ -470,7 +470,12 @@ A monitor is recorded when pi-loop-monitor's `monitor:finished` event on `pi.eve
 `monitor:started` names no tool call, so the ledger ties a monitor to the one `MonitorCreate` call of the session pending on the same command; when two calls are pending on the same command, neither monitor is recorded.
 A `bash` call is tied to its result by its tool call id.
 
-**sb's wrapper forms.** pi-straw-boss's heavy-slot guard rewrites a heavy command in place in its own `tool_call` handler, so `monitor:started`, and the ledger's `tool_call` handler when it runs after sb's, see the rewritten command. The ledger reads the command the agent wrote out of exactly these two forms, and matches, ties and records that command (`command` in the entry is the agent's); any other text, however close, is read as written. sb's tests pin both forms.
+**sb's wrapper forms.** pi-straw-boss's heavy-slot guard rewrites a heavy command in place, on the call's input object, in its own `tool_call` handler; the tool then runs the rewritten command. The ledger's handler must run before sb's (pi runs them in load order) so it reads the command the agent wrote, which it matches and records (`command` in the entry is the agent's). It keeps the call's input:
+
+- a `bash` call stays tied to its result by its tool call id;
+- a monitor is tied to its `MonitorCreate` call when `monitor:started` names the command the agent wrote, or names that call's input as it ran and that text is exactly sb's `MonitorCreate` form around the command the agent wrote.
+
+A command the ledger's handler first sees in one of these forms, written so by hand or wrapped by a handler that ran before the ledger's, is not witnessed, and its result says so: the text alone cannot show that sb wrote it or what runs inside it. Any text only near these forms is read as written. sb's tests pin both forms.
 
 - `MonitorCreate`: `<q node> <q cli> heavy run --class <c> --tier <t> --session <q> --name <q> --label <q> [--bypass <b>] -- sh -c <q command>`, where `<c>`, `<t>` and `<b>` are words of letters, digits, `_`, `.` and `-`.
 - `bash`: a first line `export SB_HEAVY_HELD=<digits> SB_HEAVY_ID=<lowercase hex>`, then zero or more lines `export <NAME>=<value>` (`<NAME>` upper-case letters, digits and `_`; `<value>` such a word, or `<q>`), each ended by a newline, then the command.

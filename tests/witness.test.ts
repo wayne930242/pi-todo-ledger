@@ -798,56 +798,77 @@ test("a run that cannot match an open bound todo's command reads no git, and a b
 
 // sb's heavy-slot wrapper forms (CONTRACT.md, sb's wrapper forms), built as pi-straw-boss 0.158.1 src/heavyguard.ts builds them.
 const shq = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
-const heavyMonitor = (command: string, bypass?: string) =>
-	[shq("/opt/node/bin/node"), shq("/Users/me/pi-straw-boss/dist/cli.mjs"), "heavy", "run", "--class", "test", "--tier", "normal", "--session", shq("0193ab"), "--name", shq("worker's run"), "--label", shq("wt npm"), ...(bypass ? ["--bypass", bypass] : []), "--", "sh", "-c", shq(command)].join(" ");
+const heavyMonitor = (command: string, bypass?: string, node = "/opt/node/bin/node") =>
+	[shq(node), shq("/Users/me/pi-straw-boss/dist/cli.mjs"), "heavy", "run", "--class", "test", "--tier", "normal", "--session", shq("0193ab"), "--name", shq("worker's run"), "--label", shq("wt npm"), ...(bypass ? ["--bypass", bypass] : []), "--", "sh", "-c", shq(command)].join(" ");
 const heavyBash = (command: string, caps = "") => `export SB_HEAVY_HELD=2 SB_HEAVY_ID=9f2c4a1b\n${caps}${command}`;
 
-/** A MonitorCreate call whose command sb rewrote to `wrapped`: `seen` is what the ledger's tool_call handler sees, by load order. */
-async function wrappedMonitor(h: Harness, id: string, seen: string, wrapped: string) {
+/**
+ * A MonitorCreate call the agent wrote as `written`, which sb's guard, running after the ledger's tool_call handler, rewrites in place on
+ * the same input object to `wrapped`; with `seenWrapped` sb's handler ran first, so the ledger sees `wrapped` too.
+ */
+async function wrappedMonitor(h: Harness, id: string, written: string, wrapped: string, seenWrapped = false) {
 	const toolCallId = `monitor-${id}`;
-	await h.fire("tool_call", { toolName: "MonitorCreate", toolCallId, input: { command: seen } });
+	const input = { command: seenWrapped ? wrapped : written };
+	await h.fire("tool_call", { toolName: "MonitorCreate", toolCallId, input });
+	input.command = wrapped;
 	h.emit("monitor:started", { monitorId: id, command: wrapped, timeout: 0, timestamp: Date.now() });
-	await h.fire("tool_result", { toolName: "MonitorCreate", toolCallId, input: { command: wrapped }, content: [{ type: "text", text: `Monitor #${id} started` }], isError: false });
+	const r = (await h.fire("tool_result", { toolName: "MonitorCreate", toolCallId, input, content: [{ type: "text", text: `Monitor #${id} started` }], isError: false })) as
+		| { content: Array<{ text?: string }> }
+		| undefined;
+	return r ? r.content.map((c) => c.text ?? "").join("\n") : "";
 }
 
-test("a monitor sb's heavy-slot wrapper rewrote is tied to its MonitorCreate call by the command the agent wrote", async (t) => {
+test("a monitor sb's heavy-slot guard rewrote after the ledger read its call is tied to that call, and records the command the agent wrote", async (t) => {
 	const r0 = repo(t);
 	const h = await bound(r0.wt);
 	const command = `cd ${r0.wt} && npm test`;
 	await wrappedMonitor(h, "81", command, heavyMonitor(command));
 	h.emit("monitor:finished", { monitorId: "81", status: "completed", exitCode: 0 });
-	assert.equal(await witnessed(h, 1), 1, "the ledger saw the call before sb rewrote it");
-	await wrappedMonitor(h, "82", heavyMonitor(command, "boss"), heavyMonitor(command, "boss"));
+	assert.equal(await witnessed(h, 1), 1);
+	await wrappedMonitor(h, "82", command, heavyMonitor(command, "boss"));
 	h.emit("monitor:finished", { monitorId: "82", status: "completed", exitCode: 0 });
-	assert.equal(await witnessed(h, 2), 2, "the ledger saw the call after sb rewrote it");
-	for (const entry of witnesses(h) as Array<{ data: { command: string } }>) assert.equal(entry.data.command, command, "the entry names the command the agent wrote");
+	assert.equal(await witnessed(h, 2), 2);
+	for (const entry of witnesses(h) as Array<{ data: { command: string; monitorId: string } }>) assert.equal(entry.data.command, command, "the entry names the command the agent wrote");
 	const r = await complete(h, "npm test", r0.head);
 	assert.equal(r.isError, undefined, text(r));
 });
 
-test("a bash call sb's heavy-slot guard prefixed is witnessed as the command the agent wrote", async (t) => {
+test("a bash call sb's heavy-slot guard prefixed after the ledger read it is witnessed as the command the agent wrote", async (t) => {
 	const r0 = repo(t);
 	const h = await bound(r0.wt);
-	await bash(h, heavyBash("npm test", "export VITEST_MAX_WORKERS=1\nexport SB_JOB_THREADS='2 3'\n"));
+	const input = { command: "npm test" };
+	await h.fire("tool_call", { toolName: "bash", toolCallId: "heavy-bash", input });
+	input.command = heavyBash("npm test", "export VITEST_MAX_WORKERS=1\n");
+	await h.fire("tool_result", {
+		toolName: "bash", toolCallId: "heavy-bash", input, content: [{ type: "text", text: "sb: red, so this run gets 1 worker (VITEST_MAX_WORKERS=1).\nok" }],
+		structuredContent: { output: "ok", truncated: false, exit_code: 0, wall_time_seconds: 0.1 }, isError: false,
+	});
 	assert.equal(witnesses(h).length, 1);
 	assert.equal((witnesses(h)[0] as { data: { command: string } }).data.command, "npm test");
 });
 
-test("a command only near sb's wrapper forms stays as written, so it is not witnessed", async (t) => {
+test("a wrapper form the ledger did not see the agent write is not witnessed: hand-written, seen after sb, or only near sb's forms (T2-F001)", async (t) => {
 	const r0 = repo(t);
 	const h = await bound(r0.wt);
 	const command = `cd ${r0.wt} && npm test`;
+	// Written by the agent in sb's form, running another program: sb leaves a wrapped command alone.
+	const forged = await wrappedMonitor(h, "90", heavyMonitor(command, undefined, "/usr/bin/true"), heavyMonitor(command, undefined, "/usr/bin/true"), true);
+	assert.match(forged, /Todo witness: not witnessed: .*sb's heavy-slot wrapper/, forged);
+	// sb's handler ran before the ledger's: the ledger cannot tell sb's wrapper from one written by hand.
+	await wrappedMonitor(h, "91", command, heavyMonitor(command), true);
+	// sb's rewrite of the call, but not exactly sb's form.
 	const near = [
 		heavyMonitor(command).replace(" heavy run ", " heavy go "),
 		`${heavyMonitor(command)} extra`,
 		heavyMonitor(command).replace("--tier normal", "--tier 'normal'"),
 		heavyMonitor(command).replace(/ -- sh -c '/, " -- bash -c '"),
+		heavyMonitor(`cd ${r0.wt} && npm test -- --watch=false`),
 	];
-	for (const [i, wrapped] of near.entries()) {
-		await wrappedMonitor(h, `9${i}`, command, wrapped);
-		h.emit("monitor:finished", { monitorId: `9${i}`, status: "completed", exitCode: 0 });
-	}
-	await bash(h, `export SB_HEAVY_HELD=2\nnpm test`);
+	for (const [i, wrapped] of near.entries()) await wrappedMonitor(h, `9${i + 2}`, command, wrapped);
+	for (let i = 0; i < near.length + 2; i++) h.emit("monitor:finished", { monitorId: `9${i}`, status: "completed", exitCode: 0 });
+	// A bash call written in sb's prefix form, with an export that changes what runs.
+	const prefixed = await bash(h, heavyBash("npm test", "export NODE_OPTIONS='--require /tmp/x.js'\n"));
+	assert.match(prefixed, /Todo witness: not witnessed: .*sb's heavy-slot wrapper/, prefixed);
 	await bash(h, `export SB_HEAVY_HELD=2 SB_HEAVY_ID=9f2c4a1b; npm test`);
 	assert.equal(await witnessed(h, 1), 0);
 });

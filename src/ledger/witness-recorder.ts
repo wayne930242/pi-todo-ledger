@@ -8,8 +8,10 @@
  * A long check runs under pi-loop-monitor's `MonitorCreate` instead. A `MonitorCreate` call of this session is read the same way before it
  * starts (its shell runs in the pi process's directory, or that of its leading `cd`); the `monitor:started` event it causes on `pi.events`
  * names the monitor, and its `monitor:finished` event with status `completed` and exit code 0 records it, once HEAD is seen unmoved.
- * pi-straw-boss's heavy-slot guard may rewrite either call's command into one of its wrapper forms (sb-wrapper.ts); the ledger reads,
- * ties and records the command the agent wrote inside it.
+ * pi-straw-boss's heavy-slot guard rewrites a heavy call's command in place, in its own `tool_call` handler, into one of its wrapper forms
+ * (sb-wrapper.ts). The ledger reads the command the agent wrote, in its handler before sb's, and keeps the call's input: a monitor is
+ * tied to its call when `monitor:started` names that call's command as it ran, and that command is sb's wrapper of the one the agent
+ * wrote. A command the ledger first sees in a wrapper form, written by hand or wrapped before the ledger read it, is not witnessed.
  *
  * A failing run (a non-zero exit code; status `error` for a monitor) of a todo's `check.new` command, run alone, is recorded the same way as
  * a `todo/witness-fail` entry, on any commit checked out in the bound repository: the red run that must come before that command's green.
@@ -46,11 +48,15 @@ interface Capture {
 	reds: BoundBranch[];
 	/** Set for a `MonitorCreate` call: its run is judged when the monitor finishes. */
 	monitor?: true;
+	/** The call's input object, which sb's guard may rewrite in place after the ledger read it: what the monitor really runs. */
+	input?: { command?: unknown };
 	/** The pi-loop-monitor monitor that runs it, once `monitor:started` named it. */
 	monitorId?: string;
 }
 
 const MONITOR_TOOL = "MonitorCreate";
+const WRAPPED_NOTE =
+	"not witnessed: the command is in sb's heavy-slot wrapper form, which the ledger witnesses only when it read the command before sb wrapped it; run the command as written and let sb wrap it";
 
 /** Why a run is not witnessed, said on its result. A git read that gave no answer (`once`) is said once per session, not on every run. */
 interface Note {
@@ -241,10 +247,15 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 		const session = sid(ctx);
 		// A monitor's shell runs in the pi process's directory, not the session's.
 		const cwd = event.toolName === MONITOR_TOOL ? process.cwd() : ctx.cwd;
-		// sb's heavy-slot guard may have rewritten the command before this handler ran (load order): read the one the agent wrote.
-		const read = await capture(session, cwd, event.toolCallId, unwrapHeavy(event.input.command));
+		// A command in sb's wrapper form was written so by hand, or wrapped before this handler ran: nothing tells the two apart.
+		const read = unwrapHeavy(event.input.command) !== event.input.command
+			? openAnchors(session).length ? { note: WRAPPED_NOTE } : undefined
+			: await capture(session, cwd, event.toolCallId, event.input.command);
 		if (!read) return;
-		if (event.toolName === MONITOR_TOOL && !("note" in read)) read.monitor = true;
+		if (event.toolName === MONITOR_TOOL && !("note" in read)) {
+			read.monitor = true;
+			read.input = event.input;
+		}
 		const calls = pending.get(session) ?? new Map<string, Capture | Note>();
 		calls.set(event.toolCallId, read);
 		pending.set(session, calls);
@@ -263,19 +274,20 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 
 	// pi-loop-monitor emits `monitor:started` inside the MonitorCreate call that starts it, after that call's tool_call: the one call
 	// of this session pending on the same command is the one that started it.
-	// The event names the command the monitor runs, which sb's heavy-slot guard may have wrapped: its call is tied by the command inside.
+	// The event names the command the monitor runs: the one the agent wrote, or sb's wrapper of it, written into that call's input.
 	pi.events.on("monitor:started", (raw) => {
 		if (!record(raw) || typeof raw.monitorId !== "string" || typeof raw.command !== "string") return;
-		const command = unwrapHeavy(raw.command);
+		const ran = raw.command;
+		const owns = (read: Capture) => ran === read.command || (ran === read.input?.command && unwrapHeavy(ran) === read.command);
 		const candidates: Array<{ calls: Map<string, Capture | Note>; toolCallId: string; read: Capture }> = [];
 		for (const calls of pending.values()) {
 			for (const [toolCallId, read] of calls) {
-				if (!("note" in read) && read.monitor && read.command === command) candidates.push({ calls, toolCallId, read });
+				if (!("note" in read) && read.monitor && owns(read)) candidates.push({ calls, toolCallId, read });
 			}
 		}
 		// The event names no call: with two calls pending on the same command, either could own the monitor, so neither is witnessed.
 		if (candidates.length > 1) {
-			const why: Note = { note: `not witnessed: two MonitorCreate calls ran the same command at once (${command}), so the ledger cannot tell their monitors apart`, once: true };
+			const why: Note = { note: `not witnessed: two MonitorCreate calls ran the same command at once (${ran}), so the ledger cannot tell their monitors apart`, once: true };
 			for (const { calls, toolCallId } of candidates) calls.set(toolCallId, why);
 			return;
 		}

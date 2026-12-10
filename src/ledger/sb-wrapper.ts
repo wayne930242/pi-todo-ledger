@@ -1,7 +1,8 @@
 /**
  * sb's heavy-slot wrapper forms (CONTRACT.md, sb's wrapper forms): pi-straw-boss rewrites a heavy command in place at pi's `tool_call`,
- * before it runs, so the command a monitor or a shell runs is not the one the agent wrote. The ledger reads the agent's command back out
- * of exactly these two shapes; anything else, however close, stays as written and is matched as written.
+ * before it runs, so the command a monitor or a shell runs is not the one the agent wrote. These are the only two shapes the ledger reads
+ * as sb's; anything else, however close, is no wrapper. The parse alone proves nothing about who wrote the text: the witness recorder
+ * trusts it only for a call whose unwrapped command it read itself (witness-recorder.ts).
  *
  * - `MonitorCreate`: `<q node> <q cli> heavy run --class <c> --tier <t> --session <q> --name <q> --label <q> [--bypass <b>] -- sh -c <q command>`
  * - `bash`: `export SB_HEAVY_HELD=<k> SB_HEAVY_ID=<hex>`, then zero or more `export NAME=<value>` lines, each on its own line, then the command.
