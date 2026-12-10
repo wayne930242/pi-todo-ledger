@@ -12,7 +12,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { getState, sessionIds } from "../state/store.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { Task } from "../tool/types.ts";
-import { checkOf, isLocked, requirementOf, verdictsPassed } from "./check.ts";
+import { checkOf, isLocked, requirementOf, runnerOutcome, verdictsPassed } from "./check.ts";
 import { missingCommands, repoRoot } from "./check-repo.ts";
 import type { CheckFacts, Phase } from "./check-status.ts";
 import { renderCheckBlock } from "./check-view.ts";
@@ -82,9 +82,11 @@ export function launchVerdict(task: Task, cwd: string): CheckReply {
 	}
 	const binding = boundBranchOf(task);
 	const binds = !binding && linkedWorktree(root);
-	const phase: Phase = !binding && !binds && !isLocked(task) ? "draft" : req.fresh.length ? "locked" : "armed";
+	const runner = req.runner ? runnerOutcome(task) ?? null : undefined;
+	const phase: Phase = !binding && !binds && !isLocked(task) ? "draft" : req.fresh.length || runner?.outcome === "void" ? "locked" : "armed";
 	const facts: CheckFacts = {
 		phase,
+		...(runner !== undefined ? { runner } : {}),
 		...(binding ? { binding } : {}),
 		green: req.commands.map(() => false),
 		red: req.commands.map(() => false),

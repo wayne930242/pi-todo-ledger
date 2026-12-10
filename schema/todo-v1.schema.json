@@ -127,7 +127,7 @@
       }
     },
     "check": {
-      "description": "How done is shown (CONTRACT.md, Task check). At least one command or verdict.",
+      "description": "How done is shown (CONTRACT.md, Task check). At least one command or verdict, or a runner.",
       "type": "object",
       "properties": {
         "setup": { "description": "Commands that prepare the checkout; run, never witnessed.", "type": "array", "items": { "type": "string", "minLength": 1 } },
@@ -143,6 +143,16 @@
             "at": { "type": "string" },
             "why": { "type": "string", "minLength": 1 }
           }
+        },
+        "runner": {
+          "description": "A runner check: who runs it, such as sb. It has no setup, commands or new.",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]*$"
+        },
+        "result": {
+          "description": "With runner: the path under metadata where the runner writes its outcome { outcome: passed | failed | void, head?, at }.",
+          "type": "string",
+          "pattern": "^metadata(\\.[A-Za-z_][A-Za-z0-9_-]*)+$"
         },
         "recorded": {
           "description": "Recorded verdicts, oldest first. Append-only.",

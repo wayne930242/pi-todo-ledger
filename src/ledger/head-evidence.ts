@@ -9,8 +9,8 @@ import type { Op } from "../state/state-reducer.ts";
 import type { TaskState } from "../state/state.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { Task, TaskMutationParams, VerdictRecord } from "../tool/types.ts";
-import { commandsOf, type Requirement, requirementOf, verdictsPassed } from "./check.ts";
-import { redsSeen } from "./check-status.ts";
+import { commandsOf, type Requirement, requirementOf, runnerOutcome, verdictsPassed } from "./check.ts";
+import { redsSeen, runnerShows } from "./check-status.ts";
 import { declaresVoid, voidConflict } from "./void-completion.ts";
 import type { NamespaceValidator } from "./contract.ts";
 import { baseOf, commitOf, contains, GitReadError, unreadableRepo } from "./git-branch.ts";
@@ -146,6 +146,7 @@ async function judge(task: Task, binding: BoundBranch, proof: Proof, report: (no
 		if (!req) return await judgeUnchecked(task, binding, report);
 		const records = verdictsPassed(req.verdicts, proof.records);
 		const unrecorded = req.verdicts.filter((_, i) => records[i]?.result !== "pass");
+		if (req.runner) return await judgeRunner(task, req, unrecorded, binding, report);
 		if (!req.commands.length) {
 			const legacy = req.legacy ? ` Its anchor names no command to witness; to have one witnessed, set check: { commands: ["npm test"] }, one command per code span or entry (\`npm test\` and \`npm run check\`, not \`npm test && npm run check\`).` : "";
 			if (unrecorded.length) return `#${task.id} "${task.subject}" cannot complete: its check's verdicts ${unrecorded.map(verdictName).join(", ")} are not recorded as passing. ${RECORD_HOW}${legacy}`;
@@ -175,6 +176,40 @@ async function judgeUnchecked(task: Task, binding: BoundBranch, report: (note: s
 	}
 	const why = !head ? "no longer exists" : !start ? `has a start ${binding.start} the repository does not know` : `gained commits since its start ${binding.start}`;
 	return `${who} has no check, and its bound ${branch} ${why}: a bound todo whose branch has commits of its own completes only on a check. ${setOne}`;
+}
+
+/**
+ * A bound runner check (`runner`, `result`): it completes when its runner's outcome passed on the branch's head (or names no head), and
+ * its verdicts are recorded; or by the merged-branch rules, with the commit the outcome names as the tested commit of the branch's own
+ * work. A void outcome completes by the void rule before this.
+ */
+async function judgeRunner(task: Task, req: Requirement, unrecorded: Requirement["verdicts"], binding: BoundBranch, report: (note: string) => void): Promise<string | undefined> {
+	const runner = req.runner!;
+	const who = `#${task.id} "${task.subject}"`;
+	const branch = `branch ${binding.ref} in ${binding.repo}`;
+	const by = `run by ${runner.name}`;
+	const unreadable = await unreadableRepo(binding.repo);
+	if (unreadable) return `${who} cannot complete: its bound ${branch} cannot be read: ${unreadable}.`;
+	const outcome = runnerOutcome(task);
+	if (outcome?.outcome !== "passed") {
+		return `${who} is bound to ${branch}, and its check is ${by}: ${runner.result} has no passed outcome (${outcome ? outcome.outcome : "none yet"}). ${runner.name} writes it when its run passes; a void outcome completes with the void rule.`;
+	}
+	const head = await commitOf(binding.repo, `refs/heads/${binding.ref}`);
+	const passedOn = outcome.head ? await commitOf(binding.repo, outcome.head) : head;
+	const accept = (sha: string) => {
+		if (unrecorded.length) return `${who}'s check, ${by}, passed on ${sha.slice(0, 12)}, but its verdicts ${unrecorded.map(verdictName).join(", ")} are not recorded as passing. ${RECORD_HOW}`;
+		report(sanitizeTerminalText(`#${task.id} completed on ${runner.name}'s passed outcome on ${sha.slice(0, 12)} (${runner.result}).`));
+		return undefined;
+	};
+	if (head && runnerShows(outcome, true, head)) return accept(head);
+	const base = await baseOf(binding);
+	if (passedOn && base.sha && (!head || await contains(binding.repo, head, base.sha))) {
+		const merged = await ownWorkInBase(binding, [passedOn], base.sha, head);
+		if (merged) return accept(merged);
+	}
+	const on = outcome.head ? `passed on ${outcome.head.slice(0, 12)}` : "passed";
+	const where = head ? `not on the head ${head}` : "and the branch no longer exists";
+	return `${who} is bound to ${branch}: its check, ${by}, ${on}, ${where}, and ${base.name} holds no commit of the branch's own work that it passed on. Have ${runner.name} run it on the head.`;
 }
 
 async function judgeRead(task: Task, req: Requirement, unrecorded: Requirement["verdicts"], binding: BoundBranch, proof: Proof, report: (note: string) => void): Promise<string | undefined> {

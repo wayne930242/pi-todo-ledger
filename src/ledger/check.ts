@@ -9,6 +9,7 @@ import {
 	type Check,
 	type CheckInput,
 	type CheckVerdict,
+	type RunnerOutcome,
 	type Task,
 	VERDICT_KINDS,
 	type VerdictInput,
@@ -60,6 +61,8 @@ export function commandsOf(task: Task | undefined): string[] | undefined {
 /** What completing the task asks for. */
 export interface Requirement {
 	commands: string[];
+	/** A runner check: who runs it and where its outcome lives. It has no commands. */
+	runner?: { name: string; result: string };
 	/** Indexes of `commands` that need a recorded failing run first. */
 	fresh: number[];
 	/** The verdicts that must be recorded as passing. */
@@ -78,7 +81,25 @@ export function requirementOf(task: Task): Requirement | undefined {
 	const commands = commandsOf(task) ?? [];
 	const verdicts = read.legacy && commands.length ? [] : (read.check.verdicts ?? []);
 	const fresh = read.legacy ? [] : (read.check.new ?? []).filter((i) => i < commands.length);
-	return { commands, fresh, verdicts, legacy: read.legacy };
+	const { runner, result } = read.check;
+	return { commands, fresh, verdicts, legacy: read.legacy, ...(runner && result ? { runner: { name: runner, result } } : {}) };
+}
+
+/**
+ * The outcome a runner check's runner wrote on `task`, read at its `result` path: `undefined` when the task has no runner check or the
+ * path holds no outcome of the shape sb writes (`{ outcome: "passed" | "failed" | "void", head?, at }`).
+ */
+export function runnerOutcome(task: Task): RunnerOutcome | undefined {
+	const path = task.check?.runner ? task.check.result : undefined;
+	if (!path) return undefined;
+	let value: unknown = task;
+	for (const key of path.split(".")) value = isRecord(value) ? value[key] : undefined;
+	if (!isRecord(value) || !["passed", "failed", "void"].includes(value.outcome as string)) return undefined;
+	return {
+		outcome: value.outcome as RunnerOutcome["outcome"],
+		...(typeof value.head === "string" && SHA.test(value.head) ? { head: value.head.toLowerCase() } : {}),
+		...(typeof value.at === "string" ? { at: value.at } : {}),
+	};
 }
 
 /** For each verdict, whether its latest record passed: a later fail overrides an earlier pass. */
@@ -101,13 +122,16 @@ const verdictLabel = (kind: VerdictKind) => `${kind[0].toUpperCase()}${kind.slic
  */
 export function renderAnchor(check: Check): string {
 	const parts: string[] = [];
+	if (check.runner) parts.push(`Run by ${clean(check.runner)}, outcome in ${clean(check.result ?? "")}`);
 	if (check.commands?.length) parts.push(check.commands.map((c) => `\`${c}\``).join(" "));
 	if (check.verdicts?.length) parts.push(check.verdicts.map((v) => `${verdictLabel(v.kind)}: ${clean(v.text)}`).join("; "));
 	if (check.setup?.length) parts.push(`setup: ${check.setup.map(clean).join("; ")}`);
 	return parts.join(" · ");
 }
 
-const CHECK_FIELDS = ["setup", "commands", "verdicts", "new", "reanchor"];
+const CHECK_FIELDS = ["setup", "commands", "verdicts", "new", "reanchor", "runner", "result"];
+const RUNNER_NAME = /^[a-z][a-z0-9-]*$/;
+const RESULT_PATH = /^metadata(\.[A-Za-z_][A-Za-z0-9_-]*)+$/;
 const ONE_COMMAND =
 	"write one command per entry, with its arguments (\"npm test\", not \"npm test && npm run check\"): a path such as ./scripts/check.sh, or a lower-case name with at least one argument; no pipes, chains, expansions or backticks";
 
@@ -122,7 +146,7 @@ function commandListError(value: unknown, field: string): string | undefined {
 
 /** Why `value` is no `check` a caller may set, by shape alone. */
 export function checkInputError(value: unknown): string | undefined {
-	if (!isRecord(value)) return "check must be an object { setup?, commands?, verdicts?, new?, reanchor? }";
+	if (!isRecord(value)) return "check must be an object { setup?, commands?, verdicts?, new?, reanchor? } or { runner, result, verdicts? }";
 	const extra = Object.keys(value).filter((k) => !CHECK_FIELDS.includes(k));
 	if (extra.length) {
 		const owned = extra.includes("recorded") ? "; recorded verdicts are written with the verdict parameter" : "";
@@ -147,6 +171,10 @@ export function checkInputError(value: unknown): string | undefined {
 	}
 	if (value.reanchor !== undefined && !(isRecord(value.reanchor) && Object.keys(value.reanchor).join() === "why" && typeof value.reanchor.why === "string" && value.reanchor.why.trim())) {
 		return "check.reanchor must be { why }: the ledger records the commands it replaces and the time";
+	}
+	if (value.runner !== undefined && !(typeof value.runner === "string" && RUNNER_NAME.test(value.runner))) return 'check.runner must be a lowercase name, such as "sb"';
+	if (value.result !== undefined && !(typeof value.result === "string" && RESULT_PATH.test(value.result))) {
+		return 'check.result must name a path under metadata where the runner writes its outcome, such as "metadata.sb.result"';
 	}
 	return undefined;
 }
@@ -184,10 +212,19 @@ export function applyCheck(current: Task, input: CheckInput, now: string): Outco
 	if (input.commands !== undefined) next.commands = [...new Set(input.commands.map(normalize))];
 	if (input.verdicts !== undefined) next.verdicts = input.verdicts.map((v) => ({ kind: v.kind, text: v.text.trim() }));
 	if (input.new !== undefined) next.new = [...new Set(input.new)].sort((a, b) => a - b);
+	if (input.runner !== undefined) next.runner = input.runner;
+	if (input.result !== undefined) next.result = input.result;
 	for (const field of ["setup", "commands", "verdicts", "new"] as const) if (next[field]?.length === 0) delete next[field];
+	if ((next.runner === undefined) !== (next.result === undefined)) return { error: `${who}: check.runner and result go together: the runner, and the path under metadata where it writes its outcome` };
+	if (next.runner !== undefined && (next.commands?.length || next.setup?.length || next.new?.length)) {
+		return { error: `${who}: a runner check has no commands, setup or new: its runner (${next.runner}) runs it, and the ledger reads its outcome at ${next.result}` };
+	}
+	if (checkOf(current) && isLocked(current) && (base.runner !== next.runner || base.result !== next.result)) {
+		return { error: `${who} is locked: a runner check's runner and result lock with it, and a check cannot become or stop being one while the todo is open` };
+	}
 	const outOfRange = (next.new ?? []).find((i) => i >= (next.commands?.length ?? 0));
 	if (outOfRange !== undefined) return { error: `${who}: check.new names index ${outOfRange}, but check.commands has ${next.commands?.length ?? 0} entries; set new with the commands it indexes` };
-	if (!next.commands?.length && !next.verdicts?.length) return { error: `${who}: a check needs at least one command or verdict; setup alone shows nothing` };
+	if (!next.commands?.length && !next.verdicts?.length && !next.runner) return { error: `${who}: a check needs at least one command or verdict (or a runner); setup alone shows nothing` };
 	const was = commandsOf(current) ?? [];
 	const now_ = commandsOf({ ...current, check: next }) ?? [];
 	const changed = !sameSet(was, now_) || !sameSet(freshCommands(base), freshCommands(next));

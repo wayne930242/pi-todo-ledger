@@ -23,12 +23,17 @@ export function renderCheckBlock(task: Task, facts: CheckFacts, cwd: string, lau
 	const where = facts.binding
 		? `bound to ${clean(facts.binding.ref)}${facts.head ? ` @ ${facts.head.slice(0, 7)}` : ""}`
 		: binds ? `bound at launch to the branch checked out in ${clean(launch)}` : "not bound";
-	const lines = [`Check #${task.id} (${facts.phase}, ${where})${legacy ? ", read from its anchor" : ""}`];
+	const lines = [`Check #${task.id} (${facts.phase}, ${where})${legacy ? ", read from its anchor" : ""}${req.runner ? `, run by ${clean(req.runner.name)}` : ""}`];
 	const list = (label: string, items: string[]) => {
 		const head = `  ${label}`;
 		const first = head.length >= PAD.length ? `${head} ` : head.padEnd(PAD.length);
 		items.forEach((item, i) => lines.push(`${i ? " ".repeat(first.length) : first}${item}`));
 	};
+	if (req.runner) {
+		const r = facts.runner;
+		const said = r ? `${r.outcome}${r.head ? ` @ ${r.head.slice(0, 7)}` : ""}${r.at ? ` at ${clean(r.at)}` : ""}` : "no outcome yet";
+		lines.push(`  result: ${clean(req.runner.result)}: ${said}`);
+	}
 	if (check.setup?.length) list("setup:", check.setup.map(clean));
 	if (req.commands.length) {
 		list("run:", req.commands.map((command, i) => {

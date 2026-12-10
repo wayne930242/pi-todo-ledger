@@ -104,6 +104,18 @@ export interface Check {
 	reanchor?: Reanchor;
 	/** Recorded verdicts, oldest first. Append-only; written through the tool's `verdict` parameter. */
 	recorded?: VerdictRecord[];
+	/** A runner check: the runner that runs it, such as sb's train server. It has no `setup`, `commands` or `new`. */
+	runner?: string;
+	/** With `runner`: where the task holds the runner's outcome, a path under `metadata`, such as `metadata.sb.result`. */
+	result?: string;
+}
+
+/** The outcome a runner writes at its check's `result` path: sb's `metadata.sb.result` shape. */
+export interface RunnerOutcome {
+	outcome: "passed" | "failed" | "void";
+	/** The commit it ran on, when the runner names one. */
+	head?: string;
+	at?: string;
 }
 
 /** `check` as a caller sets it: each given field replaces that field; `reanchor` carries only the reason. */
@@ -113,6 +125,8 @@ export interface CheckInput {
 	verdicts?: CheckVerdict[];
 	new?: number[];
 	reanchor?: { why: string };
+	runner?: string;
+	result?: string;
 }
 
 /** A verdict as a caller records it on `update`. */
@@ -248,9 +262,11 @@ const CheckSchema = Type.Object({
 	verdicts: Type.Optional(Type.Array(Type.Object({ kind: StringEnum(VERDICT_KINDS), text: Type.String({ minLength: 1 }) }))),
 	new: Type.Optional(Type.Array(Type.Integer({ minimum: 0 }))),
 	reanchor: Type.Optional(Type.Object({ why: Type.String({ minLength: 1 }) })),
+	runner: Type.Optional(Type.String({ minLength: 1 })),
+	result: Type.Optional(Type.String({ minLength: 1 })),
 });
 const CHECK_DESCRIPTION =
-	"How done is shown; replaces anchor. commands: one command per entry, witnessed on the bound head; setup: run first, never witnessed; verdicts: {kind: review|visual|acceptance|other, text}; new: indexes of commands written for this todo (show each failing once first); reanchor: {why}, once, to change locked commands. Update replaces each given field.";
+	"How done is shown; replaces anchor. commands: one command per entry, witnessed on the bound head; setup: run first, never witnessed; verdicts: {kind: review|visual|acceptance|other, text}; new: indexes of commands written for this todo (show each failing once first); reanchor: {why}, once, to change locked commands; runner + result: a check another runner runs (runner: \"sb\", result: \"metadata.sb.result\"), no commands. Update replaces each given field.";
 const VerdictSchema = Type.Object({
 	index: Type.Integer({ minimum: 0 }),
 	who: Type.String({ minLength: 1 }),

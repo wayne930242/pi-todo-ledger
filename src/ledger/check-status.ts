@@ -6,8 +6,8 @@
  *   required verdict recorded as passing.
  */
 
-import type { Task, VerdictRecord } from "../tool/types.ts";
-import { checkOf, isLocked, type Requirement, requirementOf, verdictsPassed } from "./check.ts";
+import type { RunnerOutcome, Task, VerdictRecord } from "../tool/types.ts";
+import { checkOf, isLocked, type Requirement, requirementOf, runnerOutcome, verdictsPassed } from "./check.ts";
 import { commitOf, contains, GitReadError } from "./git-branch.ts";
 import { type BoundBranch, boundBranchOf } from "./head-evidence.ts";
 import { checkRun, coverage, matchedParts, type Witness } from "./witness.ts";
@@ -27,6 +27,17 @@ export interface CheckFacts {
 	red: boolean[];
 	/** Per verdict of the check: its latest record. */
 	records: Array<VerdictRecord | undefined>;
+	/** A runner check: the outcome its runner wrote, `null` when none yet. */
+	runner?: RunnerOutcome | null;
+}
+
+/**
+ * Whether a runner's outcome shows its check: it passed, and on a bound todo it names no head or the bound head `head`. A void outcome
+ * never shows it.
+ */
+export function runnerShows(outcome: RunnerOutcome | undefined | null, bound: boolean, head: string | undefined): boolean {
+	if (outcome?.outcome !== "passed") return false;
+	return !bound || !outcome.head || (!!head && head.startsWith(outcome.head));
 }
 
 /** Whether witnessed failing run `run` ran command `command` alone. A failing batch cannot say which step failed. */
@@ -73,10 +84,12 @@ export async function checkFacts(task: Task, runs: readonly Witness[], fails: re
 		red: req.commands.map(() => false),
 		records: verdictsPassed(read.check.verdicts ?? [], read.check.recorded),
 	};
+	if (req.runner) facts.runner = runnerOutcome(task) ?? null;
 	if (binding) {
 		try {
 			const head = await commitOf(binding.repo, `refs/heads/${binding.ref}`);
-			if (head) {
+			if (head && req.runner) facts.head = head;
+			else if (head) {
 				facts.head = head;
 				const cov = coverage([], req.commands, runs, (h) => h.sha === head && h.ref === binding.ref && h.repo === binding.repo);
 				const left = cov.missing(head);
@@ -90,6 +103,9 @@ export async function checkFacts(task: Task, runs: readonly Witness[], fails: re
 	}
 	if (!isLocked(task)) return facts;
 	if (!req.fresh.every((i) => facts.red[i])) return { ...facts, phase: "locked" };
+	// A runner check: a void outcome leaves it locked, as the runner will not show it; a passed one on the bound head shows it.
+	if (req.runner && facts.runner?.outcome === "void") return { ...facts, phase: "locked" };
 	const passed = verdictsPassed(req.verdicts, read.check.recorded).every((r) => r?.result === "pass");
-	return { ...facts, phase: facts.green.every(Boolean) && passed ? "shown" : "armed" };
+	const ran = req.runner ? runnerShows(facts.runner, !!binding, facts.head) : facts.green.every(Boolean);
+	return { ...facts, phase: ran && passed ? "shown" : "armed" };
 }
