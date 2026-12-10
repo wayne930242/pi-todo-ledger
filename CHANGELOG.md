@@ -8,6 +8,7 @@
 - Setting a check, recording a verdict and `get` show the check's instructions and its phase (`draft`, `locked`, `armed`, `shown`).
 - Locking (bound or in progress) fixes `commands` and `new`, with one recorded re-anchor before their first witnessed run. `setup` stays editable. Verdicts may be added; removing one is allowed and named on the result as a gate change.
 - A failing run of a `new` command, run alone on a clean checkout of any commit in the bound repository, is recorded as a `todo/witness-fail` entry. Its green counts only after such a run on a commit after the binding's start, up to the head.
+- A `MonitorCreate` or `bash` call that pi-straw-boss's heavy-slot guard rewrote (`… heavy run … -- sh -c '<command>'`, or an `export SB_HEAVY_HELD=… SB_HEAVY_ID=…` prefix) is witnessed as the command the agent wrote; the two wrapper forms are part of the contract, and anything near them is read as written.
 - Behaviour change for bound todos: a check completes only once its commands are green on the head, its `new` commands were seen failing and its verdicts are recorded as passing, or by the merged-branch rules. A verdict-only check, including a prose anchor, completes on its recorded verdicts and no longer needs a separate unbound todo. A bound todo with no check completes while its branch has no commits since the launch's start.
 
 ## 0.15.0

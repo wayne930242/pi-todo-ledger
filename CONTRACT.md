@@ -444,6 +444,14 @@ Only for a match does it run `git status --porcelain --untracked-files=normal`, 
 A `bash` run is recorded when the call ends with exit 0 (no error result, `exit_code` 0).
 A monitor is recorded when pi-loop-monitor's `monitor:finished` event on `pi.events` says status `completed` and exit code 0.
 `monitor:started` names no tool call, so the ledger ties a monitor to the one `MonitorCreate` call of the session pending on the same command; when two calls are pending on the same command, neither monitor is recorded.
+A `bash` call is tied to its result by its tool call id.
+
+**sb's wrapper forms.** pi-straw-boss's heavy-slot guard rewrites a heavy command in place in its own `tool_call` handler, so `monitor:started`, and the ledger's `tool_call` handler when it runs after sb's, see the rewritten command. The ledger reads the command the agent wrote out of exactly these two forms, and matches, ties and records that command (`command` in the entry is the agent's); any other text, however close, is read as written. sb's tests pin both forms.
+
+- `MonitorCreate`: `<q node> <q cli> heavy run --class <c> --tier <t> --session <q> --name <q> --label <q> [--bypass <b>] -- sh -c <q command>`, where `<c>`, `<t>` and `<b>` are words of letters, digits, `_`, `.` and `-`.
+- `bash`: a first line `export SB_HEAVY_HELD=<digits> SB_HEAVY_ID=<lowercase hex>`, then zero or more lines `export <NAME>=<value>` (`<NAME>` upper-case letters, digits and `_`; `<value>` such a word, or `<q>`), each ended by a newline, then the command.
+
+`<q …>` is POSIX single quoting: `'` and `'` around the text, each `'` in it written `'\''`. The wrapper's own `sb: ` lines on stderr are not read; only the exit code counts.
 Either way, when the run ends, `HEAD` must still be that head, and `git status` may list only new untracked paths: output the run wrote itself, such as a coverage report, since the checkout had none when it started. Any other line, a changed, staged or deleted tracked file, refuses.
 A stopped or failed monitor, and a monitor this session did not start, are not recorded.
 The ledger then appends one custom entry to the session branch:
