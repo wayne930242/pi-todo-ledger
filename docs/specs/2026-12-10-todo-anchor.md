@@ -132,7 +132,8 @@ type CheckVerdict =
 ```
 
 - `item` is the launch's `item` (uid or `<session8>#<id>`); the ledger resolves the todo in its in-memory list, so sb never reads `check` fields.
-- `cwd` is the launch's checkout; the ledger finds the repository root by walking up to `.git` (a file or directory read, no `git` process) and reads at most `package.json`, `Makefile`, and the paths the commands name.
+- `cwd` is the child's launch checkout (the worktree), not the parent's. A `subagent_resume` passes `resume: true`; the ledger keeps the child's first `parent` and refuses a different one.
+- From `cwd` the ledger finds the repository root by walking up to `.git` (a file or directory read, no `git` process) and reads at most `package.json`, `Makefile`, and the paths the commands name.
 - `req.out` left `undefined` means no ledger is loaded: sb launches and warns, never refuses.
 - A verdict-only check returns `ok: true` with its rendered block.
 
@@ -148,6 +149,7 @@ type CheckVerdict =
 - The parent's ledger and sb's widget list `rollup/<parentUid>/` (a handful of files) and may cache by mtime; neither opens a child's session.
 - A child working the whole item writes `total: 0` and the phase of the parent's check as its witnesses stand (decision 7).
 - The files are removed when the parent todo is completed or deleted; a reader ignores files whose `parent` names another session.
+- They stay on the device: sb never ships them over Straw Link, where a remote parent sees only "<who> (done/total)".
 - `todo get <id>` (expand) reads the child's full list from its session file (`metadata.herdr.runs[].session`), on demand only.
 
 **3. Runner checks: data on the check.**
