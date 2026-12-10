@@ -5,6 +5,7 @@
 
 import { execFile } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
+import { resolve } from "node:path";
 
 /** How long one git command may take: a completion waits on a few of them inside the session's call queue. */
 export const GIT_TIMEOUT_MS = 5000;
@@ -42,13 +43,14 @@ function answered(run: GitRun, what: string): Exclude<GitRun, { kind: "died" }> 
 	return run;
 }
 
-const real = (path: string) => {
+/** Compare recorded paths by their targets, or by normalized absolute path if the target is gone. */
+export function pathIdentity(path: string): string {
 	try {
 		return realpathSync(path);
 	} catch {
-		return path;
+		return resolve(path);
 	}
-};
+}
 
 /**
  * The branch a child launched into `dir` works on: `{ repo, ref, worktree }` when `dir` is in a linked worktree (not a main checkout)
@@ -61,9 +63,9 @@ export async function launchBranch(dir: string, parentCwd: string): Promise<{ re
 	const paths = answered(await git(dir, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"]), what);
 	if (paths.kind !== "ok") return undefined;
 	const [worktree, gitDir, commonDir] = paths.stdout.split("\n");
-	if (!worktree || !gitDir || !commonDir || real(gitDir) === real(commonDir)) return undefined;
+	if (!worktree || !gitDir || !commonDir || pathIdentity(gitDir) === pathIdentity(commonDir)) return undefined;
 	const parent = existsSync(parentCwd) ? answered(await git(parentCwd, ["rev-parse", "--path-format=absolute", "--show-toplevel"]), parentCwd) : undefined;
-	if (parent?.kind === "ok" && real(parent.stdout) === real(worktree)) return undefined;
+	if (parent?.kind === "ok" && pathIdentity(parent.stdout) === pathIdentity(worktree)) return undefined;
 	const ref = answered(await git(dir, ["symbolic-ref", "--short", "-q", "HEAD"]), what);
 	if (ref.kind !== "ok" || !ref.stdout) return undefined;
 	const start = await commitOf(dir, "HEAD");
@@ -150,7 +152,7 @@ async function isBranchItself(repo: string, base: string, ref: string): Promise<
 export async function commonDirOf(path: string): Promise<string | undefined> {
 	if (!existsSync(path)) return undefined;
 	const run = answered(await git(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"]), path);
-	return run.kind === "ok" && run.stdout ? real(run.stdout) : undefined;
+	return run.kind === "ok" && run.stdout ? pathIdentity(run.stdout) : undefined;
 }
 
 /** The shared git directory and HEAD commit of the checkout at `dir`; `undefined` when `dir` is no git checkout or HEAD names no commit. */

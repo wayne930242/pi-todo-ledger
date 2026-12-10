@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -89,11 +89,13 @@ test("a bound todo shows its branch's state on list and get, cached; todo:branch
 	assert.deepEqual(gone.cleanup, []);
 });
 
-for (const scenario of ["same-list path", "other-session path", "other-session branch", "checkout switched", "checkout detached"] as const) {
+for (const scenario of ["same-list path", "other-session path", "other-session branch", "worktree trailing slash", "repo symlink", "checkout switched", "checkout detached"] as const) {
 	test(`get and session-filtered todo:branches suppress unsafe cleanup: ${scenario}`, async (t) => {
 		const r = repo(t);
 		const h = load({ cwd: r.main });
-		const binding = { repo: r.common, ref: "feat/x", worktree: r.wt };
+		const repoPath = scenario === "repo symlink" ? join(r.dir, "linked-repo") : r.common;
+		if (scenario === "repo symlink") symlinkSync(r.common, repoPath, "dir");
+		const binding = { repo: repoPath, ref: "feat/x", worktree: r.wt };
 		const created = await h.call({ action: "create", subject: "Merged", metadata: { boundBranch: binding }, check: { verdicts: [{ kind: "review", text: "Reviewed" }] } });
 		assert.equal(created.isError, undefined, text(created));
 		const done = await h.call({ action: "update", id: 1, status: "completed", verdict: { index: 0, who: "reviewer", result: "pass", head: git(r.wt, "rev-parse", "HEAD") } });
@@ -103,11 +105,13 @@ for (const scenario of ["same-list path", "other-session path", "other-session b
 		else if (scenario === "checkout detached") git(r.wt, "switch", "-q", "--detach");
 		else {
 			const owner = scenario === "same-list path" ? h : load({ cwd: r.main });
-			const boundBranch = scenario === "other-session branch" ? { repo: r.common, ref: binding.ref } : { ...binding, ref: "feat/y" };
+			const boundBranch = scenario === "other-session branch" || scenario === "repo symlink"
+				? { repo: r.common, ref: binding.ref }
+				: { ...binding, ref: "feat/y", worktree: scenario === "worktree trailing slash" ? `${r.wt}/` : r.wt };
 			const open = await owner.call({ action: "create", subject: "Still working", metadata: { boundBranch } });
 			assert.equal(open.isError, undefined, text(open));
 		}
-		const expected = scenario === "other-session branch" ? [] : [`git -C '${r.common}' branch -d 'feat/x'`];
+		const expected = scenario === "other-session branch" || scenario === "repo symlink" ? [] : [`git -C '${r.common}' branch -d 'feat/x'`];
 		assert.deepEqual((await branches(h))[0].cleanup, expected);
 		const got = text(await h.call({ action: "get", id: 1 }));
 		assert.deepEqual([...got.matchAll(/^ {4}cleanup: (.+)$/gm)].map((m) => m[1]), expected);

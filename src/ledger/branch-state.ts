@@ -10,7 +10,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { getState, sessionIds } from "../state/store.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { Task, TaskStatus } from "../tool/types.ts";
-import { baseOf, checkedOutAt, commitOf, contains, GitReadError, mapLimited, unreadableRepo, upstreamOf } from "./git-branch.ts";
+import { baseOf, checkedOutAt, commitOf, contains, GitReadError, mapLimited, pathIdentity, unreadableRepo, upstreamOf } from "./git-branch.ts";
 import { type BoundBranch, boundBranchOf } from "./head-evidence.ts";
 
 export const BRANCHES_EVENT = "todo:branches";
@@ -77,6 +77,8 @@ export function branchOf(binding: BoundBranch, fresh = false): Promise<BranchRea
 /** `text` as one POSIX shell word. */
 const q = (text: string) => `'${text.replace(/'/g, "'\\''")}'`;
 
+const branchIdentity = (binding: BoundBranch) => `${pathIdentity(binding.repo)}\0${binding.ref}`;
+
 /** All open bindings in this process, even when the caller asks to see only one session. */
 function openBindings() {
 	const branches = new Set<string>();
@@ -86,8 +88,8 @@ function openBindings() {
 			if (task.status !== "pending" && task.status !== "in_progress") continue;
 			const binding = boundBranchOf(task);
 			if (!binding) continue;
-			branches.add(`${binding.repo}\0${binding.ref}`);
-			if (binding.worktree) worktrees.add(binding.worktree);
+			branches.add(branchIdentity(binding));
+			if (binding.worktree) worktrees.add(pathIdentity(binding.worktree));
 		}
 	}
 	return { branches, worktrees };
@@ -101,9 +103,9 @@ async function cleanupRead(task: Task, binding: BoundBranch, fresh = false) {
 
 /** Check the live bindings after the git reads; sharing only the path does not reserve the old branch. */
 function cleanupLines(task: Task, binding: BoundBranch, { read, onBranch }: Awaited<ReturnType<typeof cleanupRead>>, open: ReturnType<typeof openBindings>): string[] {
-	if (read.state !== "merged" || task.status !== "completed" || open.branches.has(`${binding.repo}\0${binding.ref}`)) return [];
+	if (read.state !== "merged" || task.status !== "completed" || open.branches.has(branchIdentity(binding))) return [];
 	const lines: string[] = [];
-	if (onBranch && binding.worktree && !open.worktrees.has(binding.worktree)) lines.push(`git -C ${q(binding.repo)} worktree remove ${q(binding.worktree)}`);
+	if (onBranch && binding.worktree && !open.worktrees.has(pathIdentity(binding.worktree))) lines.push(`git -C ${q(binding.repo)} worktree remove ${q(binding.worktree)}`);
 	lines.push(`git -C ${q(binding.repo)} branch -d ${q(binding.ref)}`);
 	return lines;
 }
