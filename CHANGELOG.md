@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.17.0
 
 - `todo:phase` on `pi.events` (contract v1, additive): a reply slot `{ v: 1, session, items, fresh?, out? }` whose `out` is a promise of `{ items: Record<uid, PhaseReport> }`. Each report gives the todo's phase, whether it is bound and its head, whether `update { status: "completed" }` would be accepted now, with the refusal as `reason`, and what blocks it, empty when completable: commands, `new` commands without their red run (both as stored), unrecorded verdicts, and a missing runner outcome. `completable` comes from the same function that judges a real completion, on the same runs, including those of children launched on the todo. Git reads are cached for a minute (`fresh: true` reads again); a git failure gives a reason, never a rejection. Unknown uids are left out; malformed requests and other versions get no `out`.
 
