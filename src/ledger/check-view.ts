@@ -1,0 +1,59 @@
+/**
+ * The instruction block a check carries on the result of a call that sets it, and on `get` (CONTRACT.md, Rendered instructions).
+ */
+
+import { sanitizeTerminalText } from "../tool/sanitize.ts";
+import type { Task } from "../tool/types.ts";
+import { checkOf, requirementOf } from "./check.ts";
+import type { CheckFacts } from "./check-status.ts";
+
+const PAD = "          ";
+
+export function renderCheckBlock(task: Task, facts: CheckFacts, cwd: string): string | undefined {
+	const read = checkOf(task);
+	const req = requirementOf(task);
+	if (!read || !req) return undefined;
+	const { check, legacy } = read;
+	const clean = (text: string) => sanitizeTerminalText(text);
+	const where = facts.binding
+		? `bound to ${clean(facts.binding.ref)}${facts.head ? ` @ ${facts.head.slice(0, 7)}` : ""}`
+		: "not bound";
+	const lines = [`Check #${task.id} (${facts.phase}, ${where})${legacy ? ", read from its anchor" : ""}`];
+	const list = (label: string, items: string[]) => {
+		const head = `  ${label}`;
+		const first = head.length >= PAD.length ? `${head} ` : head.padEnd(PAD.length);
+		items.forEach((item, i) => lines.push(`${i ? " ".repeat(first.length) : first}${item}`));
+	};
+	if (check.setup?.length) list("setup:", check.setup.map(clean));
+	if (req.commands.length) {
+		list("run:", req.commands.map((command, i) => {
+			const marks: string[] = [];
+			if (req.fresh.includes(i)) marks.push(facts.red[i] ? "new: red seen" : "new: run it failing first");
+			if (facts.green[i]) marks.push("green on head");
+			return `${clean(command)}${marks.length ? `  [${marks.join("; ")}]` : ""}`;
+		}));
+		const dir = facts.binding?.worktree ?? (facts.binding ? `a checkout of ${facts.binding.ref}` : cwd);
+		lines.push(
+			"  how:    commit first; run each line alone with bash or MonitorCreate in",
+			`${PAD}${clean(dir)} on a clean head;`,
+			`${PAD}one leading \`cd <dir> &&\` and trailing redirections are allowed;`,
+			`${PAD}pipes, chains, other prefixes and expansions do not count.`,
+		);
+		if (!facts.binding) lines.push(`${PAD}Runs are witnessed only while the todo is bound to a branch.`);
+		if (req.fresh.length) lines.push(`  new:    run each [new] line once failing on a commit after the binding's start (the red-test commit), before the fix.`);
+	}
+	if (check.verdicts?.length) {
+		const informational = legacy && req.commands.length > 0;
+		list("verdicts:", check.verdicts.map((v, i) => {
+			const r = facts.records[i];
+			const status = informational ? "read from the anchor text; does not gate" : r ? `${r.result} by ${clean(r.who)}${r.head ? ` @ ${r.head.slice(0, 7)}` : ""}` : "not recorded";
+			return `${i} ${v.kind} (${clean(v.text)}): ${status}`;
+		}));
+		if (!informational) lines.push(`  record: update { id: ${task.id}, verdict: { index, who, result${facts.binding ? ", head" : ""} } }`);
+	}
+	if (check.reanchor) {
+		lines.push(`  re-anchored at ${clean(check.reanchor.at)} from ${check.reanchor.from.map((c) => `"${clean(c)}"`).join(", ")}: ${clean(check.reanchor.why)}`);
+	}
+	if (facts.readError) lines.push(`  branch: ${clean(facts.readError)}`);
+	return lines.join("\n");
+}

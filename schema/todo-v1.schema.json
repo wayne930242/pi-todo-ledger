@@ -85,10 +85,11 @@
           "maximum": 10
         },
         "anchor": {
-          "description": "The check that shows the task is done, e.g. a test command.",
+          "description": "The check that shows the task is done, e.g. a test command. Rendered from check when the task has one.",
           "type": "string",
           "minLength": 1
         },
+        "check": { "$ref": "#/$defs/check" },
         "graph": {
           "description": "The work graph of the plan the task belongs to.",
           "enum": ["single-loop", "fan-out/fan-in", "orchestrator-worker"]
@@ -98,6 +99,51 @@
           "type": "array",
           "items": { "$ref": "#/$defs/evidence" }
         }
+      }
+    },
+    "check": {
+      "description": "How done is shown (CONTRACT.md, Task check). At least one command or verdict.",
+      "type": "object",
+      "properties": {
+        "setup": { "description": "Commands that prepare the checkout; run, never witnessed.", "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "commands": { "description": "Each one witnessed check, one command part per entry.", "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "verdicts": { "type": "array", "items": { "$ref": "#/$defs/checkVerdict" } },
+        "new": { "description": "Indexes of commands written for this task; each needs one recorded failing run before its green counts.", "type": "array", "items": { "type": "integer", "minimum": 0 } },
+        "reanchor": {
+          "description": "The one change of commands after locking, recorded by the ledger.",
+          "type": "object",
+          "required": ["from", "at", "why"],
+          "properties": {
+            "from": { "type": "array", "items": { "type": "string" } },
+            "at": { "type": "string" },
+            "why": { "type": "string", "minLength": 1 }
+          }
+        },
+        "recorded": {
+          "description": "Recorded verdicts, oldest first. Append-only.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["kind", "text", "who", "result", "at"],
+            "properties": {
+              "kind": { "$ref": "#/$defs/verdictKind" },
+              "text": { "type": "string", "minLength": 1 },
+              "who": { "type": "string", "minLength": 1 },
+              "result": { "enum": ["pass", "fail"] },
+              "head": { "type": "string", "pattern": "^[0-9a-f]{7,64}$" },
+              "at": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "verdictKind": { "enum": ["review", "visual", "acceptance", "other"] },
+    "checkVerdict": {
+      "type": "object",
+      "required": ["kind", "text"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/verdictKind" },
+        "text": { "type": "string", "minLength": 1 }
       }
     },
     "evidence": {

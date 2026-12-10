@@ -9,6 +9,12 @@ import type { NamespaceValidator } from "./contract.ts";
 
 export const WITNESS_ENTRY_TYPE = "todo/witness";
 
+/**
+ * A failing run of a check command written for its todo (`check.new`), recorded the same way as a passing one. A separate entry type, so
+ * a reader that knows only `todo/witness` never takes a failure for a pass.
+ */
+export const WITNESS_FAIL_ENTRY_TYPE = "todo/witness-fail";
+
 /** A bound branch's head, read right after the run finished. */
 export interface WitnessHead {
 	repo: string;
@@ -53,15 +59,26 @@ function isWitness(data: unknown): data is Witness {
 	);
 }
 
-/** This session's witnessed runs on the branch pi is on, oldest first. */
-export function witnessesOn(ctx: { sessionManager: { getSessionId(): string; getBranch(): Iterable<unknown> } }): Witness[] {
+type SessionCtx = { sessionManager: { getSessionId(): string; getBranch(): Iterable<unknown> } };
+
+function entriesOn(ctx: SessionCtx, type: string): Witness[] {
 	const session = sid(ctx);
 	const runs: Witness[] = [];
 	for (const entry of ctx.sessionManager.getBranch()) {
-		if (!record(entry) || entry.type !== "custom" || entry.customType !== WITNESS_ENTRY_TYPE) continue;
+		if (!record(entry) || entry.type !== "custom" || entry.customType !== type) continue;
 		if (isWitness(entry.data) && entry.data.session === session) runs.push(entry.data);
 	}
 	return runs;
+}
+
+/** This session's witnessed runs on the branch pi is on, oldest first. */
+export function witnessesOn(ctx: SessionCtx): Witness[] {
+	return entriesOn(ctx, WITNESS_ENTRY_TYPE);
+}
+
+/** This session's witnessed failing runs of `check.new` commands on the branch pi is on, oldest first. */
+export function failuresOn(ctx: SessionCtx): Witness[] {
+	return entriesOn(ctx, WITNESS_FAIL_ENTRY_TYPE);
 }
 
 /** `text` with every run of whitespace made one space. */
@@ -73,7 +90,7 @@ export const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
  * `-`; no `.` or `/`) followed by at least one argument. A span such as `feat/x`, `package.json`, `metadata.boundBranch`, or one word
  * (`main`, `src`, `true`) names no command.
  */
-function namesCommand(span: string): boolean {
+export function namesCommand(span: string): boolean {
 	const run = parseRun(span);
 	if (!run) return false;
 	const words = run.words.slice(run.words.findIndex((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)));
@@ -322,8 +339,7 @@ const names = (command: string, run: Witness) => normalize(run.command) === comm
  * A commit is tested when witnessed runs cover every anchor part on it. Direct head witnesses need no evidence pointer;
  * for the existing merge exemptions and relocated repositories, a passing entry must still name the run and commit.
  */
-export function coverage(evidence: readonly Evidence[], anchor: string | undefined, runs: readonly Witness[], direct?: (head: WitnessHead) => boolean) {
-	const parts = anchorParts(anchor);
+export function coverage(evidence: readonly Evidence[], parts: readonly string[] | undefined, runs: readonly Witness[], direct?: (head: WitnessHead) => boolean) {
 	const covered = new Map<string, Set<number>>();
 	const used = new Map<string, Array<{ command: string; checkout?: string }>>();
 	const misses: Array<{ sha: string; why: string }> = [];

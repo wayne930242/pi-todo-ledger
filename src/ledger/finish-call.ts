@@ -8,6 +8,7 @@ import { CHANGED_EVENT, type GuardOp, SNAPSHOT_ENTRY_TYPE, toChangedEvent, toSna
 import type { TransferJournal } from "./transfer-journal.ts";
 import type { GuardRegistry } from "./guards.ts";
 import { type BindingWriter, headEvidenceRefusal } from "./head-evidence.ts";
+import { reviewCheckSet } from "./check-set.ts";
 import type { Witness } from "./witness.ts";
 import { changedTasks, type NamespaceRegistry } from "./namespaces.ts";
 
@@ -23,7 +24,7 @@ export function refuse(action: TaskAction, input: TaskMutationParams, state: Tas
 
 /** Shared commit boundary for tool calls and acknowledged Herdr launches. Caller holds the session lock. */
 export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, guards: GuardRegistry) {
-	return async (sessionId: string, cwd: string, action: TaskAction, input: TaskMutationParams, before: TaskState, result: ApplyResult, signal?: AbortSignal, onOriginalBranch?: () => boolean, journal?: TransferJournal, writer: BindingWriter = "tool", runs?: () => readonly Witness[]) => {
+	return async (sessionId: string, cwd: string, action: TaskAction, input: TaskMutationParams, before: TaskState, result: ApplyResult, signal?: AbortSignal, onOriginalBranch?: () => boolean, journal?: TransferJournal, writer: BindingWriter = "tool", runs?: () => readonly Witness[], fails?: () => readonly Witness[]) => {
 		const blocked = blockedWrite(sessionId);
 		if (blocked && action !== "list" && action !== "get") return refuse(action, input, before, blocked);
 		const guardChange = {
@@ -44,9 +45,12 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 			return buildToolResult(action, input, result.state, result.op);
 		}
 		let witnessNote: string | undefined;
+		// The commands a `todo` call sets must exist in the repository; a launch's own write sets no check.
+		const set = writer === "tool" ? reviewCheckSet(result.op, before, result.state, input, cwd) : { notes: [] };
 		const refusal =
 			namespaces.check(changedTasks(result.op, input, result.state, before)) ??
-			(await headEvidenceRefusal(result.op, before, result.state, input, writer, runs, (note) => { witnessNote = note; })) ??
+			set.refusal ??
+			(await headEvidenceRefusal(result.op, before, result.state, input, writer, runs, (note) => { witnessNote = note; }, fails)) ??
 			(await guards.check(guardChange));
 		if (refusal) return refuse(action, input, before, refusal);
 		if (signal?.aborted) return refuse(action, input, before, ABORTED);
@@ -77,7 +81,8 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 		else commitState(sessionId, result.state);
 		pi.events.emit(CHANGED_EVENT, toChangedEvent(sessionId, result.state));
 		const done = buildToolResult(action, input, result.state, result.op);
-		return witnessNote ? { ...done, content: [...done.content, { type: "text" as const, text: witnessNote }] } : done;
+		const notes = [...set.notes, ...(witnessNote ? [witnessNote] : [])];
+		return notes.length ? { ...done, content: [...done.content, ...notes.map((text) => ({ type: "text" as const, text }))] } : done;
 	};
 }
 

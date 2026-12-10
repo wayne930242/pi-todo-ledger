@@ -42,6 +42,21 @@ The new fields are optional parameters of `create` (and of each `tasks[]` item) 
 `evidence` items are appended after the existing ones; `at` defaults to the time of the call.
 `get` shows all three fields.
 
+A todo can instead carry a [`check`](CONTRACT.md#task-check), which says how done is shown in fields rather than prose:
+
+```text
+{ "action": "create", "subject": "Port the parser", "check": {
+  "setup": ["npm ci"], "commands": ["npm test -- parser", "npm run check"], "new": [0],
+  "verdicts": [{ "kind": "review", "text": "fresh reviewer, P0/P1 = 0" }] } }
+{ "action": "update", "id": 1, "verdict": { "index": 0, "who": "reviewer", "result": "pass", "head": "5f0c2a9" } }
+```
+
+The ledger renders `anchor` from it, and the result of setting it (and of `get`) shows the steps to run it, with its phase: `draft`, `locked`, `armed` or `shown`.
+Each command must be one command and, when it names a package script, Makefile target or `./path`, must exist in the repository: a bound todo is refused with the closest match, an unbound one gets a warning.
+Once the todo is bound or in progress its commands lock; one re-anchor (`check.reanchor: { why }`) is allowed before their first witnessed run. `setup` stays editable, and removing a verdict is named as a gate change.
+A `new` command (one written for this todo) must be seen failing once, on a commit after the launch's start, before its green counts.
+A todo with a string `anchor` reads as a check: its commands in backticks, and the rest as one verdict that gates only when there is no command.
+
 `create`, `update`, `get`, and `list` print each task's stable `uid` if it has one (for example, `t_k7wrx2jzfq`).
 Pass that value as a Herdr `subagent`'s `item` (or use `<session8>#<id>` from the same session).
 Once the launch is acknowledged, the ledger sets `owner` to the child's full name and records its run id in [`metadata.herdr`](CONTRACT.md#optional-herdr-launch-identity-metadataherdr).
@@ -66,7 +81,8 @@ A bound todo's anchor must name its check as commands in code spans, one command
 You can run the checks separately or join declared `npm` or `pnpm` checks with `&&`, for example `pnpm typecheck && pnpm test`. A nonzero exit records none of the batch.
 The batch may start with `test "$(git rev-parse HEAD)" = <full-sha>` after the optional `cd`; other shell substitutions do not count.
 Completing a bound todo lists the witnessed runs that tested it.
-A bound todo whose anchor names no command cannot complete; put a check that is no command, such as a visual check or the boss's acceptance, in a separate todo that is not bound.
+A bound todo whose check has only verdicts (or whose anchor names no command) completes once each verdict is recorded as passing, with no run. A bound todo with no check completes only while its branch has no commits since the launch's start.
+A bound todo with commands also needs its verdicts recorded and each `new` command seen failing first.
 A bound anchor without a command may gain its commands once (a launch into a worktree warns when it binds such a todo); after that they cannot change while the todo is open.
 A clean linked worktree of the same repository counts, even with a detached HEAD at the bound commit.
 If you need to switch commits, do so in a separate call before running the check; do not pipe the check to `tail`, whose success can hide a failure.

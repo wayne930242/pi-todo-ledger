@@ -8,11 +8,13 @@ import { isAbsolute } from "node:path";
 import type { Op } from "../state/state-reducer.ts";
 import type { TaskState } from "../state/state.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
-import type { Task, TaskMutationParams } from "../tool/types.ts";
+import type { Task, TaskMutationParams, VerdictRecord } from "../tool/types.ts";
+import { commandsOf, type Requirement, requirementOf, verdictsPassed } from "./check.ts";
+import { redsSeen } from "./check-status.ts";
 import { declaresVoid, voidConflict } from "./void-completion.ts";
 import type { NamespaceValidator } from "./contract.ts";
 import { baseOf, commitOf, contains, GitReadError, unreadableRepo } from "./git-branch.ts";
-import { anchorParts, coverage, type Witness } from "./witness.ts";
+import { anchorParts, checkRun, coverage, matchedParts, type Witness } from "./witness.ts";
 
 export const BOUND_BRANCH = "boundBranch";
 
@@ -112,27 +114,69 @@ export async function rebindRefusal(task: Task, runs: readonly Witness[]): Promi
 	const head = await commitOf(binding.repo, `refs/heads/${binding.ref}`);
 	if (!head) return undefined;
 	const base = await baseOf(binding, "allow");
-	if (base.sha && await contains(binding.repo, head, base.sha) && await ownWorkInBase(binding, coverage(task.evidence ?? [], task.anchor, runs).tested, base.sha, head)) return undefined;
+	if (base.sha && await contains(binding.repo, head, base.sha) && await ownWorkInBase(binding, coverage(task.evidence ?? [], commandsOf(task), runs).tested, base.sha, head)) return undefined;
 	return `a launch rebinds it only once that branch is deleted, or merged into ${base.name} with a commit of its own work whose anchor run was witnessed in this session (the launching one)`;
 }
 
-/** Why a bound todo whose anchor has no command part cannot complete; a launch that binds one says it too. */
+/** What a launch that binds a todo without a command to witness tells the launcher. */
 export const ANCHOR_MUST_NAME_A_COMMAND =
-	"a branch-bound todo's anchor must name its check as a command in backticks (e.g. `npm test`); put a non-command check (visual check, the boss's acceptance) in a separate todo that is not bound. Write one command per code span, with its arguments (`npm test` and `npm run check`, not `npm test && npm run check`, and not one word such as `main`)";
+	"once its branch gains commits, a bound todo completes only on its check: a command witnessed green on the head, or, for a verdict-only check, its verdicts recorded as passing. Name the command with check: { commands: [\"npm test\"] } (or in the anchor's backticks), one command per code span or entry (`npm test` and `npm run check`, not `npm test && npm run check`, and not one word such as `main`)";
 
-/** Why bound `task` may not complete, or `undefined` when it may; a git read that gave no answer refuses. */
-async function judge(task: Task, binding: BoundBranch, runs: readonly Witness[], report: (note: string) => void): Promise<string | undefined> {
-	// Only a run of a command the anchor names can show the check passed; a prose anchor names none.
-	if (!anchorParts(task.anchor)) return `#${task.id} "${task.subject}" cannot complete: ${ANCHOR_MUST_NAME_A_COMMAND}.`;
+/** What a judged completion reads: this session's witnessed passing and failing runs, and the task's verdict records. */
+interface Proof {
+	runs: readonly Witness[];
+	fails: readonly Witness[];
+	records: readonly VerdictRecord[] | undefined;
+}
+
+const verdictName = (v: { kind: string; text: string }) => `${v.kind} (${v.text})`;
+const RECORD_HOW = `Record each with update (verdict: { index, who, result: "pass", head }) once it is given.`;
+
+/**
+ * Why bound `task` may not complete, or `undefined` when it may; a git read that gave no answer refuses. A task with a check completes
+ * once its commands are witnessed green on the head, each `new` command was seen failing first, and its verdicts are recorded as
+ * passing; or by the merged-branch rules. A verdict-only check needs no run. A task with no check completes only while its branch has
+ * no commits of its own since the launch's start.
+ */
+async function judge(task: Task, binding: BoundBranch, proof: Proof, report: (note: string) => void): Promise<string | undefined> {
+	const req = requirementOf(task);
 	try {
-		return await judgeRead(task, binding, runs, report);
+		if (!req) return await judgeUnchecked(task, binding, report);
+		const records = verdictsPassed(req.verdicts, proof.records);
+		const unrecorded = req.verdicts.filter((_, i) => records[i]?.result !== "pass");
+		if (!req.commands.length) {
+			const legacy = req.legacy ? ` Its anchor names no command to witness; to have one witnessed, set check: { commands: ["npm test"] }, one command per code span or entry (\`npm test\` and \`npm run check\`, not \`npm test && npm run check\`).` : "";
+			if (unrecorded.length) return `#${task.id} "${task.subject}" cannot complete: its check's verdicts ${unrecorded.map(verdictName).join(", ")} are not recorded as passing. ${RECORD_HOW}${legacy}`;
+			report(sanitizeTerminalText(`#${task.id} completed on recorded verdicts: ${req.verdicts.map((v, i) => `${verdictName(v)} by ${records[i]!.who}${records[i]!.head ? ` @ ${records[i]!.head!.slice(0, 12)}` : ""}`).join("; ")}.`));
+			return undefined;
+		}
+		return await judgeRead(task, req, unrecorded, binding, proof, report);
 	} catch (error) {
 		if (!(error instanceof GitReadError)) throw error;
 		return `#${task.id} "${task.subject}" cannot complete: ${error.message} for its bound branch ${binding.ref}. Nothing changed; try again.`;
 	}
 }
 
-async function judgeRead(task: Task, binding: BoundBranch, runs: readonly Witness[], report: (note: string) => void): Promise<string | undefined> {
+/** A bound task with no check: it completes only while its branch has no commits of its own since a launch's `start`. */
+async function judgeUnchecked(task: Task, binding: BoundBranch, report: (note: string) => void): Promise<string | undefined> {
+	const who = `#${task.id} "${task.subject}"`;
+	const branch = `branch ${binding.ref} in ${binding.repo}`;
+	const setOne = `Set a check (check: { commands: ["npm test"] }, or verdicts) and show it on the head in this session.`;
+	if (!binding.start) return `${who} is bound to ${branch} and has no check. A bound todo completes without one only while its branch has no commits since a launch's start, and a binding made by hand records none. ${setOne}`;
+	const unreadable = await unreadableRepo(binding.repo);
+	if (unreadable) return `${who} cannot complete: its bound ${branch} cannot be read: ${unreadable}.`;
+	const head = await commitOf(binding.repo, `refs/heads/${binding.ref}`);
+	const start = await commitOf(binding.repo, binding.start);
+	if (head && start && (head === start || (await contains(binding.repo, head, start)))) {
+		report(sanitizeTerminalText(`#${task.id} completed without a check: branch ${binding.ref} has no commits since its start ${binding.start.slice(0, 12)}.`));
+		return undefined;
+	}
+	const why = !head ? "no longer exists" : !start ? `has a start ${binding.start} the repository does not know` : `gained commits since its start ${binding.start}`;
+	return `${who} has no check, and its bound ${branch} ${why}: a bound todo whose branch has commits of its own completes only on a check. ${setOne}`;
+}
+
+async function judgeRead(task: Task, req: Requirement, unrecorded: Requirement["verdicts"], binding: BoundBranch, proof: Proof, report: (note: string) => void): Promise<string | undefined> {
+	const { runs } = proof;
 	const who = `#${task.id} "${task.subject}"`;
 	const branch = `branch ${binding.ref} in ${binding.repo}`;
 	const unreadable = await unreadableRepo(binding.repo);
@@ -142,7 +186,7 @@ async function judgeRead(task: Task, binding: BoundBranch, runs: readonly Witnes
 	const base = await baseOf(binding);
 	const claimed = passingShas(task);
 	const head = await commitOf(binding.repo, `refs/heads/${binding.ref}`);
-	const cov = coverage(task.evidence ?? [], task.anchor, runs, (h) => h.sha === head && h.ref === binding.ref && h.repo === binding.repo);
+	const cov = coverage(task.evidence ?? [], req.commands, runs, (h) => h.sha === head && h.ref === binding.ref && h.repo === binding.repo);
 	const shas = cov.tested;
 	const accept = (sha: string) => {
 		const checks = cov.used(sha).map((r) => `"${r.command}" on ${sha.slice(0, 12)}${r.checkout ? ` in ${r.checkout}` : ""}`);
@@ -151,7 +195,17 @@ async function judgeRead(task: Task, binding: BoundBranch, runs: readonly Witnes
 	};
 	const missingBase = `the repository has no base ${base.name} to show it merged`;
 	if (head) {
-		if (shas.includes(head)) return accept(head);
+		if (shas.includes(head)) {
+			// Green on the head shows the check once each new command was seen failing first and every verdict is recorded.
+			const gaps: string[] = [];
+			const red = req.fresh.length ? await redsSeen(req, binding, head, proof.fails) : [];
+			const lacking = req.fresh.filter((i) => !red[i]).map((i) => `"${req.commands[i]}"`);
+			if (lacking.length) gaps.push(`its new command ${lacking.join(" and ")} has no witnessed failing run on a commit of the branch's own work up to the head: run it alone, failing, on the commit that adds its test (before the fix), in a clean checkout of that commit`);
+			if (unrecorded.length) gaps.push(`its verdicts ${unrecorded.map(verdictName).join(", ")} are not recorded as passing. ${RECORD_HOW}`);
+			const but = gaps.join("; and ");
+			if (gaps.length) return `${who} is bound to ${branch}, whose head ${head} was witnessed green, but ${but}${but.endsWith(".") ? "" : "."}`;
+			return accept(head);
+		}
 		// Merged: the base holds the head and a tested commit of the branch's own work. A hand-made binding has no start.
 		const baseSha = base.sha;
 		const inBase = !!binding.start && !!baseSha && await contains(binding.repo, head, baseSha);
@@ -187,10 +241,10 @@ async function judgeRead(task: Task, binding: BoundBranch, runs: readonly Witnes
 }
 
 /**
- * Tell the caller when its update set the anchor's command after binding (the one edit anchorChange allows).
+ * Tell the caller when its update set a legacy anchor's command after binding (the one edit anchorChange allows).
  */
 export function anchorChangeNote(prev: Task | undefined, next: Task | undefined): string | undefined {
-	if (!prev || !next || !boundBranchOf(prev)) return undefined;
+	if (!prev || !next || next.check || !boundBranchOf(prev)) return undefined;
 	const gained = !anchorParts(prev.anchor) && anchorParts(next.anchor);
 	return gained ? sanitizeTerminalText(`#${next.id}: its anchor's command was set after binding: ${gained.map((p) => `"${p}"`).join(" and ")}. It cannot change while the todo is open, and only witnessed runs of it complete the todo.`) : undefined;
 }
@@ -247,6 +301,7 @@ export async function headEvidenceRefusal(
 	writer: BindingWriter = "tool",
 	runs: () => readonly Witness[] = () => [],
 	report: (note: string) => void = () => {},
+	fails: () => readonly Witness[] = () => [],
 ): Promise<string | undefined> {
 	if (op.kind === "create" && writer === "tool") {
 		for (const id of op.taskIds) {
@@ -264,8 +319,11 @@ export async function headEvidenceRefusal(
 		const was = prev.metadata?.[BOUND_BRANCH], now = next.metadata?.[BOUND_BRANCH];
 		const why = bindingChange(was, now) ?? (await repoChange(was, now));
 		if (why) return `#${next.id} is still open: ${why}. A binding (metadata.boundBranch) stays as it was made until the todo completes; delete the todo if it is wrong.`;
-		const anchor = boundBranchOf(prev) ? anchorChange(prev.anchor, next.anchor) : undefined;
+		// A legacy anchor keeps its rule; a check's commands lock in the reducer, and may be re-anchored once before their first witnessed run.
+		const anchor = boundBranchOf(prev) && !next.check ? anchorChange(prev.anchor, next.anchor) : undefined;
 		if (anchor) return `#${next.id} is still open and bound to a branch: ${anchor}. A witnessed run must run the anchor's command as it stood; delete the todo if it is wrong.`;
+		const reanchored = next.check?.reanchor && !prev.check?.reanchor ? witnessedBefore(prev, [...runs(), ...fails()]) : undefined;
+		if (reanchored) return `#${next.id}: its check's command was already witnessed ("${reanchored.command}" at ${reanchored.at}); a re-anchor is allowed only before the first witnessed run. Delete the todo if its commands are wrong.`;
 	}
 	if (next.status !== "completed") return undefined;
 	if (declaresVoid(next.metadata)) {
@@ -279,7 +337,21 @@ export async function headEvidenceRefusal(
 		return declaresVoid(prev.metadata) ? `#${next.id}: a completed void todo must keep its void outcome.` : undefined;
 	}
 	const binding = boundBranchOf(next);
-	// Judged against the anchor as it stood before this call: a completing update cannot bring its own anchor.
-	const reason = binding ? await judge({ ...next, anchor: prev.anchor }, binding, runs(), report) : undefined;
+	// Judged against the check as it stood before this call: a completing update cannot bring its own commands or drop a verdict. It
+	// may record a verdict.
+	const judged: Task = { ...next, anchor: prev.anchor, ...(prev.check ? { check: prev.check } : {}) };
+	if (!prev.check) delete judged.check;
+	const reason = binding ? await judge(judged, binding, { runs: runs(), fails: fails(), records: next.check?.recorded }, report) : undefined;
 	return reason && sanitizeTerminalText(reason);
+}
+
+/** The first witnessed run, passing or failing, of one of bound `task`'s commands on its branch, if any. */
+function witnessedBefore(task: Task, runs: readonly Witness[]): Witness | undefined {
+	const binding = boundBranchOf(task);
+	const commands = commandsOf(task);
+	if (!binding || !commands) return undefined;
+	return runs.find((run) => {
+		const plan = checkRun(run.command);
+		return !!plan && matchedParts(plan, commands).length > 0 && run.heads.some((h) => h.repo === binding.repo && h.ref === binding.ref);
+	});
 }

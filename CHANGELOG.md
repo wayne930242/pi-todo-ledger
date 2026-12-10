@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Tasks gain an optional `check` (contract v1, additive): `setup`, `commands`, `verdicts` (`review`, `visual`, `acceptance`, `other`), `new` and a ledger-recorded `reanchor`. `anchor` is rendered from it. The `todo` tool takes `check` on `create`, each `tasks[]` item and `update`, and `verdict: { index, who, result, head?, at? }` on `update`.
+- A string `anchor` reads as a check: command parts become `commands`, the rest one `other` verdict. A legacy anchor with commands completes as before; one with none is verdict-only.
+- Setting a check refuses entries that are not one command, and looks each command up in the repository by file reads (package.json scripts, Makefile targets, `./paths`). A bound todo is refused with the closest match; an unbound one gets a warning.
+- Setting a check, recording a verdict and `get` show the check's instructions and its phase (`draft`, `locked`, `armed`, `shown`).
+- Locking (bound or in progress) fixes `commands` and `new`, with one recorded re-anchor before their first witnessed run. `setup` stays editable. Verdicts may be added; removing one is allowed and named on the result as a gate change.
+- A failing run of a `new` command, run alone on a clean checkout of any commit in the bound repository, is recorded as a `todo/witness-fail` entry. Its green counts only after such a run on a commit after the binding's start, up to the head.
+- Behaviour change for bound todos: a check completes only once its commands are green on the head, its `new` commands were seen failing and its verdicts are recorded as passing, or by the merged-branch rules. A verdict-only check, including a prose anchor, completes on its recorded verdicts and no longer needs a separate unbound todo. A bound todo with no check completes while its branch has no commits since the launch's start.
+
 ## 0.15.0
 
 - Set `git config --local pi-todo-ledger.base develop` in a repository to check whether a bound branch merged into `origin/develop`, even after the branch was deleted.

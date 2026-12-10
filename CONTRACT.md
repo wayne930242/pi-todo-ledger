@@ -26,7 +26,8 @@ The schema's `$defs/task` is the exact definition.
 | `owner` | string, optional | Who works on the task. |
 | `metadata` | object, optional | Free-form fields; each top-level key is a namespace (see [Namespaces](#3-namespaces)). |
 | `points` | number from 0 to 10, optional | Effort estimate. |
-| `anchor` | non-empty string, optional | The check that shows the task is done, such as a test command. |
+| `anchor` | non-empty string, optional | The check that shows the task is done, such as a test command. On a task with a `check`, the ledger renders it from the check. |
+| `check` | object, optional | How the task shows it is done, as witnessed commands and recorded verdicts (see [Task check](#task-check)). |
 | `graph` | `single-loop`, `fan-out/fan-in`, `orchestrator-worker`, optional | Since 0.4.0: the work graph of the plan the task belongs to. Update replaces it; `null` on update clears it. A reader that finds no `graph` but a `metadata.graph` holding one of these names may treat it as the graph, as this extension does on replay and import. |
 | `evidence` | Evidence[], optional | Runs of checks, oldest first. |
 
@@ -42,7 +43,7 @@ An evidence entry is `{ command, sha?, ref?, result, at }`:
 
 `evidence` is append-only.
 A `todo` `update` call adds its `evidence` items after the existing ones, and no call removes or rewrites an entry; only `clear`, which empties the whole list, drops them.
-`points` and `anchor` are replaced by an update that sets them, and cannot be removed.
+`points` and `anchor` are replaced by an update that sets them, and cannot be removed. A `check`, once set, cannot be removed either.
 
 > [!IMPORTANT]
 > Evidence is self-reported bookkeeping, not proof.
@@ -53,6 +54,81 @@ A `todo` `update` call adds its `evidence` items after the existing ones, and no
 > A consumer that judges whether a check passed after the last change, such as a guard that blocks closing a task, keeps the session's real tool results (the command's own output on the branch) as the source of truth and treats evidence only as a pointer to them.
 
 The agent sets these fields through the `todo` tool's `points`, `anchor`, and `evidence` parameters on `create` (also on each `tasks[]` item) and `update`.
+
+### Task check
+
+A task holds at most one `check`, its own record of how done is shown. The schema's `$defs/check` is the exact definition.
+
+| Field | Meaning |
+| --- | --- |
+| `setup` | Commands that prepare the checkout (`npm ci`). They are run, never witnessed, and never satisfy the check. |
+| `commands` | Each one witnessed check: one [command part](#anchor-command-parts) per entry, written without backticks. |
+| `verdicts` | Non-command checks: `{ kind, text }`, where `kind` is `review`, `visual`, `acceptance` or `other`. Each closes with a recorded verdict, not a run. |
+| `new` | Indexes of `commands` written or changed for this task. Each needs one witnessed failing run before its green counts. |
+| `reanchor` | `{ from, at, why }`: the one change of `commands` after locking, recorded by the ledger. |
+| `recorded` | Recorded verdicts, oldest first: `{ kind, text, who, result, head?, at }`. Append-only, like `evidence`. |
+
+A check holds at least one command or verdict.
+The ledger renders `anchor` from it, so readers of version 1 keep working: each command in its own code span, then the verdicts as `kind: text` (backticks turned into `'`) and `setup: …`, neither in a code span, joined by ` · `.
+An update cannot set `anchor` on a task that has a check, and a call cannot set both.
+
+The agent sets it through the `todo` tool's `check` parameter on `create`, each `tasks[]` item, and `update`. On update each given field replaces that field, and the others stay; `recorded` is not a parameter, and `reanchor` takes only `{ why }`.
+
+**A legacy anchor.** A task with a string `anchor` and no `check` reads as a check: the anchor's command parts are its `commands`, and the text around them, if any, one `other` verdict. An anchor with no command part reads as verdict-only.
+So existing sessions replay and complete as before, a legacy check that names commands keeps the legacy completion rule: its commands alone complete it, and its `other` verdict does not gate.
+The first `check` an update sets on such a task starts from that reading. A legacy anchor changed through the `anchor` parameter keeps the [legacy rule](#anchor-command-parts).
+
+**Validation when set.** A call that sets a check refuses an entry of `commands` or `setup` that is no command part.
+It also looks each command of `commands` up in the repository, when the call changes them. It walks up from the bound worktree (`metadata.boundBranch.worktree`) or the session's directory to the directory holding `.git`, and reads only files: no `PATH` lookup, no child process.
+
+- `npm run <script>`, `npm test`, `pnpm run <script>`, `pnpm test`, and `pnpm <script>` where `<script>` is no pnpm command need the script in the nearest `package.json` up to that root.
+- `make <target>` needs the target in a `Makefile`, `makefile` or `GNUmakefile` of the command's directory.
+- `./path` and `../path` must exist inside the repository.
+
+A relative leading `cd <dir> &&` moves the lookup there. Options before the subcommand (`npm --prefix x test`, `make -C x`), absolute and home paths, and other commands are not looked up.
+On a task bound to a branch, a missing command refuses the call, naming the closest one the repository has (`npm run typecheck` → `npm run check`). Unbound, the call succeeds and its result carries a `Todo check:` line saying the same.
+
+**Locking.** A check is locked once its task is bound to a branch or is no longer `pending`. Locking fixes only `commands` and `new`:
+
+- They change once more, before their first witnessed run (passing or failing) on the bound branch, when the update sends `check.reanchor: { why }` with them. The ledger records `{ from, at, why }`, and later changes are refused. A `reanchor` sent while nothing locked changes is refused.
+- A locked check with no command may gain commands once without a re-anchor.
+- `setup` stays editable.
+- `verdicts` may gain entries. Removing or rewording one is allowed, and is a gate change: the update's result names it (`gate change: verdict review (…) removed from its locked check`).
+
+**Recording a verdict.** `update` takes `verdict: { index, who, result, head?, at? }` for `check.verdicts[index]`. The ledger appends `{ kind, text, who, result, head, at }` to `check.recorded`; `at` follows the [evidence](#task) time rules.
+On a bound task `head` is required: the commit the verdict judged (seven to 64 hex digits). The ledger does not compare it with the bound head.
+A verdict passes when its latest record, matched by `kind` and `text`, says `pass`, so a later failing record overrides an earlier pass. A task with only a legacy anchor gains a `check` on its first recorded verdict.
+
+**Phases.** The ledger derives a check's phase from the task, the session's witnessed runs and the bound branch; nothing stores it.
+
+| Phase | When |
+| --- | --- |
+| `none` | No check (and no anchor). |
+| `draft` | A check that is not locked. |
+| `locked` | Locked, and a `new` command still lacks its failing run. |
+| `armed` | Locked, and every `new` command was seen failing (or there is none). |
+| `shown` | Armed, every command witnessed green on the bound head, and every verdict recorded as passing. |
+
+A failing run of a `new` command counts on a commit that descends from the binding's `start` without being it and is an ancestor of the bound head (or is the head), so a red-test commit before the fix commit shows it. A binding made by hand has no `start`: there any ancestor of the head counts.
+Only a task bound to a branch can show its commands; an unbound task's phase stops at `armed` while it has commands.
+
+**Rendered instructions.** The result of a call that sets a check or records a verdict, and of `get`, carries the check's instructions:
+
+```text
+Check #12 (locked, bound to feat/parser @ 5f0c2a9)
+  setup:  npm ci
+  run:    npm test -- parser  [new: run it failing first]
+          npm run check
+  how:    commit first; run each line alone with bash or MonitorCreate in
+          /Users/me/.herdr/worktrees/app/feat-parser on a clean head;
+          one leading `cd <dir> &&` and trailing redirections are allowed;
+          pipes, chains, other prefixes and expansions do not count.
+  new:    run each [new] line once failing on a commit after the binding's start (the red-test commit), before the fix.
+  verdicts: 0 review (fresh reviewer, P0/P1 = 0): not recorded
+  record: update { id: 12, verdict: { index, who, result, head } }
+```
+
+Completion with a check is a rule of [branch binding](#branch-binding-metadataboundbranch): a bound task completes only once its check is shown, or by the merged-branch rules. An unbound task completes as before, whatever its check says.
 
 ## 1. Snapshot entry `todo/v1`
 
@@ -285,7 +361,7 @@ The figures are an estimate from what pi wrote in the child's transcript, bookke
 
 ### Branch binding (`metadata.boundBranch`)
 
-A todo can be bound to a git branch. To complete it, run the anchor on the current head in the session that owns the todo (see [Witnessed runs](#witnessed-runs-todowitness)); the merge exceptions are below.
+A todo can be bound to a git branch. To complete it, show its [check](#task-check) on the current head in the session that owns the todo (see [Witnessed runs](#witnessed-runs-todowitness)); the merge exceptions are below.
 The ledger owns this namespace:
 
 ```json
@@ -312,13 +388,17 @@ The binding is set two ways:
   If git does not answer while the launch is read (a timeout, a signal), the owner is still bound and the launch's result carries a warning that the todo is not bound to a branch.
 - An agent may set it through `metadata` on `create` or `update`, for example when it created the worktree itself. A binding made by hand has no `start`: an agent cannot set one.
 
-While the todo is open, a `todo` call cannot remove the binding or change its `ref`, `base` or `start`; only a launch can rebind. Nor can it change the anchor's command parts (see [Witnessed runs](#witnessed-runs-todowitness)).
+While the todo is open, a `todo` call cannot remove the binding or change its `ref`, `base` or `start`; only a launch can rebind. Nor can it change the check's commands, except by the one re-anchor [locking](#task-check) allows, or a legacy anchor's command parts (see [Witnessed runs](#witnessed-runs-todowitness)).
 `repo` may change, while the branch stays the same, only when the bound repository cannot be read (a clone that moved), and `worktree` may change.
 Deleting the todo, with `delete` or an `update` to `deleted`, stays allowed.
 
-An `update` that moves a bound todo to `completed` reads the branch, after the namespace validators and before the change guards, and commits only if one of these holds:
+An `update` that moves a bound todo to `completed` reads the branch, after the namespace validators and before the change guards. It judges the check as it stood before the call; the completing call may record a verdict, but cannot change the commands or verdicts it is judged on.
 
-1. The branch exists and the session witnessed every command of the anchor on its current head. A witness for this binding (`repo`, `ref`, full head sha) needs no hand-written evidence. An explicit passing entry can also identify a witnessed run on the same commit, as below.
+- A todo whose check has only verdicts completes once each verdict is recorded as passing. No run is asked of it and no git is read.
+- A todo with no check (and no anchor) completes only while its branch has no commits of its own since the binding's `start`: its head is the start or an ancestor of it. The result says it completed without a check. A binding made by hand has no `start`, so its todo needs a check.
+- A todo whose check has commands commits only if one of these holds:
+
+1. The branch exists and the session witnessed every command of the check on its current head, each `new` command was seen failing first (see [Task check](#task-check)), and every verdict is recorded as passing. A witness for this binding (`repo`, `ref`, full head sha) needs no hand-written evidence. An explicit passing entry can also identify a witnessed run on the same commit, as below.
 2. The branch exists, the base holds its head (`git merge-base --is-ancestor`), and the base holds a tested commit of the branch's own work, defined below.
 3. The branch no longer exists (deleted after a merge), and the base holds a tested commit of the branch's own work.
 
@@ -371,6 +451,12 @@ The ledger then appends one custom entry to the session branch:
 ```
 
 `heads` names each open binding whose branch head the checkout had, all with that one sha. Bindings of other branches and repositories are left out.
+
+A failing run of a check's `new` command is recorded too, as the red run that must come before that command's green.
+It is the same entry with `customType` `todo/witness-fail` and an `exitCode`; a reader that knows only `todo/witness` never takes it for a pass.
+It must run that command alone (a plain run or a single pinned step; a failing batch cannot say which step failed), under the same clean-checkout rules, and end with a numeric non-zero exit: a `bash` result with `exit_code` above 0, or a monitor that finished with status `error` and an `exitCode` above 0. A run killed by a signal or a timeout has no exit code and records nothing.
+Its checkout may hold any commit of the bound repository, such as a detached worktree at the red-test commit; `heads` then names each open binding whose `new` command it ran, with the checkout's sha. Whether that commit counts is judged at completion (see [Task check](#task-check)).
+A failing run of any other command records nothing.
 A run on a dirty checkout, one whose checkout changed or whose `HEAD` moved while it ran, and two monitors told apart by nothing are not recorded; a `bash` result (or the `MonitorCreate` result, where the reason is known at the start) gets a `Todo witness:` line saying why. A git read that gives no answer is said the same way, once per session.
 A clean detached worktree with the same shared git directory and the bound head qualifies. Check out that head in a separate call, so the ledger can read the target checkout before the check starts.
 If a parsed run uses an anchor's command word but its steps or arguments do not match, the result explains why and suggests running setup separately.
@@ -411,8 +497,9 @@ These do not count:
 
 #### Matching evidence to runs
 
-When a bound todo completes, it is judged against its anchor as it stood before the completing call.
-A bound todo whose anchor has no command part cannot complete; the refusal, and the notice of a launch that binds such a todo, say: "a branch-bound todo's anchor must name its check as a command in backticks (e.g. `npm test`); put a non-command check (visual check, the boss's acceptance) in a separate todo that is not bound. Write one command per code span, with its arguments (`npm test` and `npm run check`, not `npm test && npm run check`, and not one word such as `main`)".
+When a bound todo completes, it is judged against its check (or anchor) as it stood before the completing call.
+The commands it reads are the check's `commands`, or a legacy anchor's command parts.
+A bound legacy anchor with no command part reads as a verdict-only check: it completes when its verdict is recorded, never on a run. A launch that binds such a todo says so on its result, and how to name a command.
 A recorded run on the bound head counts directly for the anchor parts it ran. The caller need not copy its command or sha into `evidence`.
 A passing evidence entry can identify a witnessed run for a merged commit or a binding moved to another clone. A pointer counts only when:
 
@@ -431,6 +518,9 @@ So `` `npm test` ``, `` `make check` ``, `` `./scripts/check.sh` `` and `` `CI=1
 Text outside code spans is never a command: `npm test passes` written without backticks has no part.
 Nothing is looked up on `PATH`, so the same anchor reads the same on every machine.
 
+The same rule reads each entry of a check's `commands` and `setup`, written without backticks.
+
+The rest of this section is the legacy rule for an anchor set through the `anchor` parameter on a task without a check; a check's commands follow [locking](#task-check), which allows one recorded re-anchor.
 While a bound todo is open, a `todo` call cannot change its anchor's command parts. Text around the same spans may change. An anchor with no part may gain parts once, so a todo bound with a prose anchor can still name its check; after that the parts stay. The update that does so says on its result that the anchor's command was set after binding.
 A launch that binds a todo whose anchor has no part says so on its result, so the launcher can set the command before the worker finishes.
 That one edit is no weaker than the alternative: a todo that could not gain a command would be deleted and redone unbound, with no check at all. The anchor stays visible on the todo.

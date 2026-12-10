@@ -8,6 +8,9 @@
  * A long check runs under pi-loop-monitor's `MonitorCreate` instead. A `MonitorCreate` call of this session is read the same way before it
  * starts (its shell runs in the pi process's directory, or that of its leading `cd`); the `monitor:started` event it causes on `pi.events`
  * names the monitor, and its `monitor:finished` event with status `completed` and exit code 0 records it, once HEAD is seen unmoved.
+ *
+ * A failing run (a non-zero exit code; status `error` for a monitor) of a todo's `check.new` command, run alone, is recorded the same way as
+ * a `todo/witness-fail` entry, on any commit checked out in the bound repository: the red run that must come before that command's green.
  */
 
 import { homedir } from "node:os";
@@ -16,8 +19,9 @@ import type { ExtensionAPI, ToolResultEvent } from "@earendil-works/pi-coding-ag
 import { getState, listGeneration, sid } from "../state/store.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import { cleanAt, commitOf, commonDirOf, GitReadError, headAt, statusAt } from "./git-branch.ts";
+import { commandsOf, requirementOf } from "./check.ts";
 import { type BoundBranch, boundBranchOf } from "./head-evidence.ts";
-import { anchorParts, type CheckRun, inspectCheckRun, matchSteps, MAX_WITNESSED_COMMAND, mentionedParts, parseRun, WITNESS_ENTRY_TYPE, type Witness, type WitnessHead } from "./witness.ts";
+import { type CheckRun, inspectCheckRun, matchSteps, MAX_WITNESSED_COMMAND, mentionedParts, parseRun, WITNESS_ENTRY_TYPE, WITNESS_FAIL_ENTRY_TYPE, type Witness, type WitnessHead } from "./witness.ts";
 
 const record = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
 
@@ -32,6 +36,11 @@ interface Capture {
 	head: string;
 	/** The open bound todos' bindings whose branch head is that HEAD. */
 	bindings: BoundBranch[];
+	/**
+	 * Bindings in the same repository whose `check.new` command this run runs alone, whatever commit is checked out: a failing run
+	 * records on them, to show the command red on a commit before the fix.
+	 */
+	reds: BoundBranch[];
 	/** Set for a `MonitorCreate` call: its run is judged when the monitor finishes. */
 	monitor?: true;
 	/** The pi-loop-monitor monitor that runs it, once `monitor:started` named it. */
@@ -51,14 +60,24 @@ interface Note {
 interface OpenAnchor {
 	binding: BoundBranch;
 	parts: string[];
+	/** The parts written for this todo (`check.new`), which a failing run may show red. */
+	fresh: string[];
 }
 
 function openAnchors(session: string): OpenAnchor[] {
 	return getState(session).tasks.flatMap((task) => {
 		const binding = task.status === "pending" || task.status === "in_progress" ? boundBranchOf(task) : undefined;
-		const parts = binding && anchorParts(task.anchor);
-		return binding && parts ? [{ binding, parts }] : [];
+		const parts = binding && commandsOf(task);
+		if (!binding || !parts) return [];
+		const req = requirementOf(task);
+		return [{ binding, parts, fresh: req ? req.fresh.map((i) => req.commands[i]) : [] }];
 	});
+}
+
+/** The bindings whose `new` command a one-step run runs. */
+function freshBindings(anchors: OpenAnchor[], run: CheckRun): BoundBranch[] {
+	if (run.steps.length !== 1) return [];
+	return anchors.filter(({ fresh }) => fresh.length && "hits" in matchSteps(run, fresh)).map(({ binding }) => binding);
 }
 
 const commandWord = (words: string[]) => words.find((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
@@ -119,6 +138,7 @@ async function capture(session: string, cwd: string, toolCallId: string, command
 	}
 	const bindings = openBindings(anchors, run);
 	if (!Array.isArray(bindings)) return bindings;
+	const fresh = freshBindings(anchors, run);
 	const dir = run.cd === undefined ? cwd : resolve(cwd, run.cd.replace(/^~(?=$|\/)/, homedir()));
 	try {
 		const here = await headAt(dir);
@@ -131,9 +151,12 @@ async function capture(session: string, cwd: string, toolCallId: string, command
 			),
 		);
 		const mine = matched.filter((b): b is BoundBranch => !!b);
-		if (!mine.length) return undefined;
+		// A `new` command may show red on any commit of the repository; whether it counts is judged at completion.
+		const sameRepo = await Promise.all(fresh.map(async (binding) => ((await commonDirOrNone(binding.repo)) === here.commonDir ? binding : undefined)));
+		const reds = sameRepo.filter((b): b is BoundBranch => !!b);
+		if (!mine.length && !reds.length) return undefined;
 		if (!(await cleanAt(dir))) return { note: `not witnessed: ${dir} has uncommitted changes or untracked files, so the run does not test ${here.head}` };
-		return { session, toolCallId, command, dir, head: here.head, bindings: mine };
+		return { session, toolCallId, command, dir, head: here.head, bindings: mine, reds };
 	} catch (error) {
 		if (!(error instanceof GitReadError)) throw error;
 		return { note: `not witnessed: ${error.message}`, once: true };
@@ -143,14 +166,32 @@ async function capture(session: string, cwd: string, toolCallId: string, command
 /** The heads a captured run witnessed, read again after it ended, or why none: its HEAD moved, a tracked file changed, or git gave no answer. */
 async function confirm(run: Capture): Promise<WitnessHead[] | Note> {
 	try {
-		const now = await commitOf(run.dir, "HEAD");
-		if (now !== run.head) return { note: `not witnessed: HEAD of ${run.dir} moved from ${run.head} to ${now ?? "nothing"} during the run` };
-		// The checkout was clean when the run started, so an untracked path now is the run's own output (a coverage report); any other
-		// line is a change to what it tested.
-		const changed = (await statusAt(run.dir))?.filter((line) => !line.startsWith("?? ")) ?? ["(git status gave no listing)"];
-		if (changed.length) return { note: `not witnessed: ${run.dir} changed while it ran (${changed.slice(0, 3).join(", ")}), so the run may not have tested ${run.head}` };
+		const unchanged = await unchangedAt(run);
+		if (unchanged) return unchanged;
 		const still = await Promise.all(run.bindings.map(async (b) => (await commitOf(run.dir, `refs/heads/${b.ref}`)) === run.head));
 		return run.bindings.filter((_, k) => still[k]).map((b) => ({ repo: b.repo, ref: b.ref, sha: run.head }));
+	} catch (error) {
+		if (!(error instanceof GitReadError)) throw error;
+		return { note: `not witnessed: ${error.message}`, once: true };
+	}
+}
+
+/** Why a captured run's checkout no longer shows what it tested: HEAD moved, or a tracked file changed. Throws a `GitReadError`. */
+async function unchangedAt(run: Capture): Promise<Note | undefined> {
+	const now = await commitOf(run.dir, "HEAD");
+	if (now !== run.head) return { note: `not witnessed: HEAD of ${run.dir} moved from ${run.head} to ${now ?? "nothing"} during the run` };
+	// The checkout was clean when the run started, so an untracked path now is the run's own output (a coverage report); any other
+	// line is a change to what it tested.
+	const changed = (await statusAt(run.dir))?.filter((line) => !line.startsWith("?? ")) ?? ["(git status gave no listing)"];
+	if (changed.length) return { note: `not witnessed: ${run.dir} changed while it ran (${changed.slice(0, 3).join(", ")}), so the run may not have tested ${run.head}` };
+	return undefined;
+}
+
+/** The heads a captured failing run of a `new` command showed red on, or why none. */
+async function confirmRed(run: Capture): Promise<WitnessHead[] | Note> {
+	if (!run.reds.length) return [];
+	try {
+		return (await unchangedAt(run)) ?? run.reds.map((b) => ({ repo: b.repo, ref: b.ref, sha: run.head }));
 	} catch (error) {
 		if (!(error instanceof GitReadError)) throw error;
 		return { note: `not witnessed: ${error.message}`, once: true };
@@ -161,14 +202,16 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 	/** Runs read before they started, by session and tool call id; a call that never ends is dropped at the end of the turn. */
 	const pending = new Map<string, Map<string, Capture | Note>>();
 
-	const witness = (run: Capture, heads: WitnessHead[]) => {
+	/** Record `run` on `heads`: a pass as `todo/witness`, a failure (its exit code) as `todo/witness-fail`. */
+	const witness = (run: Capture, heads: WitnessHead[], exitCode = 0) => {
 		if (!heads.length) return;
 		const entry: Witness = {
 			v: 1, session: run.session, toolCallId: run.toolCallId, ...(run.monitorId === undefined ? {} : { monitorId: run.monitorId }),
-			command: run.command, at: new Date().toISOString(), checkout: run.dir, heads,
+			command: run.command, at: new Date().toISOString(), checkout: run.dir, heads, ...(exitCode ? { exitCode } : {}),
 		};
-		pi.appendEntry(WITNESS_ENTRY_TYPE, entry);
+		pi.appendEntry(exitCode ? WITNESS_FAIL_ENTRY_TYPE : WITNESS_ENTRY_TYPE, entry);
 	};
+	const exitOf = (code: unknown) => (typeof code === "number" && Number.isSafeInteger(code) && code > 0 ? code : undefined);
 
 	/** One-time diagnostics already delivered, by session. */
 	const said = new Map<string, Set<string>>();
@@ -240,7 +283,17 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 		if (!record(raw) || typeof raw.monitorId !== "string") return;
 		const run = monitors.get(raw.monitorId);
 		monitors.delete(raw.monitorId);
-		if (!run || raw.status !== "completed" || raw.exitCode !== 0) return;
+		if (!run) return;
+		const failed = raw.status === "error" ? exitOf(raw.exitCode) : undefined;
+		if (failed) {
+			const heads = await confirmRed(run);
+			if (!Array.isArray(heads) || listGeneration(run.session) === undefined) return;
+			try {
+				witness(run, heads, failed);
+			} catch { /* a stale extension context: the session was replaced */ }
+			return;
+		}
+		if (raw.status !== "completed" || raw.exitCode !== 0) return;
 		const heads = await confirm(run);
 		// A session shut down meanwhile has no list to record on.
 		if (!Array.isArray(heads) || listGeneration(run.session) === undefined) return;
@@ -260,8 +313,16 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 			// A monitor is judged when it finishes; its start only reports why it cannot be witnessed.
 			return read && "note" in read ? say(session, event, read) : undefined;
 		}
-		if (!read || event.isError) return;
+		if (!read) return;
 		const out = event.structuredContent;
+		const failed = event.isError && record(out) ? exitOf(out.exit_code) : undefined;
+		if (failed) {
+			// A failing run counts only as the red run of a `new` command, run alone.
+			if ("note" in read || !read.reds.length) return;
+			const red = await confirmRed(read);
+			return Array.isArray(red) ? witness(read, red, failed) : say(session, event, red);
+		}
+		if (event.isError) return;
 		if (record(out) && out.exit_code !== undefined && out.exit_code !== 0) return;
 		const result = "note" in read ? read : await confirm(read);
 		if (Array.isArray(result)) return witness(read as Capture, result);

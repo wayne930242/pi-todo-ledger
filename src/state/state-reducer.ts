@@ -11,6 +11,7 @@ import {
 	type TaskMutationParams,
 	type TaskStatus,
 } from "../tool/types.ts";
+import { applyCheck, checkInputError, checkOf, recordVerdict, renderAnchor, verdictInputError } from "../ledger/check.ts";
 import { isTransitionValid } from "./invariants.ts";
 import type { TaskState } from "./state.ts";
 import { detectCycle } from "./task-graph.ts";
@@ -81,6 +82,7 @@ const BATCH_ITEM_FIELDS = [
 	"metadata",
 	"points",
 	"anchor",
+	"check",
 	"graph",
 	"evidence",
 	"waitsOn",
@@ -109,6 +111,16 @@ function validateLedgerFields(spec: TaskMutationParams, now: string, clearable =
 	}
 	if (spec.anchor !== undefined && (typeof spec.anchor !== "string" || !spec.anchor.trim())) {
 		return "anchor must be a non-empty string";
+	}
+	if (spec.check !== undefined) {
+		const error = checkInputError(spec.check);
+		if (error) return error;
+		if (spec.anchor !== undefined) return "set check or anchor, not both: anchor is rendered from check";
+	}
+	if (spec.verdict !== undefined) {
+		if (!clearable) return "verdict is recorded with update, on a task that has a check";
+		const error = verdictInputError(spec.verdict, now, EVIDENCE_FUTURE_TOLERANCE_MS);
+		if (error) return error;
 	}
 	const waitError = validateWaitFields(spec, now, clearable);
 	if (waitError) return waitError;
@@ -172,6 +184,13 @@ export function newUid(): string {
 	return `t_${Array.from(randomBytes(10), byte => "abcdefghijklmnopqrstuvwxyz234567"[byte & 31]).join("")}`;
 }
 
+/** The check a create sets, rendered into its anchor, or why it is refused. */
+function createdCheck(id: number, spec: TaskMutationParams, now: string): { check?: Task["check"] } | { error: string } {
+	if (spec.check === undefined) return {};
+	const outcome = applyCheck({ id, subject: "", status: "pending", ...(spec.metadata ? { metadata: spec.metadata } : {}) }, spec.check, now);
+	return "error" in outcome ? outcome : { check: outcome.check };
+}
+
 function buildCreatedTask(id: number, spec: TaskMutationParams, subject: string, now: string): Task {
 	const newTask: Task = {
 		id,
@@ -187,6 +206,11 @@ function buildCreatedTask(id: number, spec: TaskMutationParams, subject: string,
 	if (metadata) newTask.metadata = metadata;
 	if (spec.points !== undefined) newTask.points = spec.points;
 	if (spec.anchor !== undefined) newTask.anchor = spec.anchor;
+	const made = createdCheck(id, spec, now);
+	if ("check" in made && made.check) {
+		newTask.check = made.check;
+		newTask.anchor = renderAnchor(made.check);
+	}
 	if (isGraph(spec.graph)) newTask.graph = spec.graph;
 	if (spec.evidence?.length) newTask.evidence = spec.evidence.map((e) => toEvidence(e, now));
 	return withLegacyGraph(newTask);
@@ -240,6 +264,7 @@ function taskChanged(before: Task, after: Task): boolean {
 		before.owner !== after.owner ||
 		before.points !== after.points ||
 		before.anchor !== after.anchor ||
+		JSON.stringify(before.check ?? null) !== JSON.stringify(after.check ?? null) ||
 		before.graph !== after.graph ||
 		(before.evidence?.length ?? 0) !== (after.evidence?.length ?? 0) ||
 		!sameNumberList(before.blockedBy, after.blockedBy) ||
@@ -291,6 +316,8 @@ export function applyTaskMutation(
 					}
 					const ledgerError = validateLedgerFields(spec, now);
 					if (ledgerError) return errorResult(state, `tasks[${i}]: ${ledgerError}`);
+					const made = createdCheck(state.nextId + i, spec, now);
+					if ("error" in made) return errorResult(state, `tasks[${i}]: ${made.error}`);
 					items.push({ spec, subject });
 				}
 				const siblingIds = new Set(items.map((_, i) => state.nextId + i));
@@ -312,6 +339,8 @@ export function applyTaskMutation(
 			}
 			const ledgerError = validateLedgerFields(params, now);
 			if (ledgerError) return errorResult(state, ledgerError);
+			const made = createdCheck(state.nextId, params, now);
+			if ("error" in made) return errorResult(state, made.error);
 			const blockedError = validateCreateBlockedBy(state, params.blockedBy, new Set());
 			if (blockedError) return errorResult(state, blockedError);
 			const newTask = buildCreatedTask(state.nextId, params, params.subject, now);
@@ -337,6 +366,8 @@ export function applyTaskMutation(
 				params.metadata !== undefined ||
 				params.points !== undefined ||
 				params.anchor !== undefined ||
+				params.check !== undefined ||
+				params.verdict !== undefined ||
 				params.graph !== undefined ||
 				params.waitsOn !== undefined ||
 				params.until !== undefined ||
@@ -346,10 +377,13 @@ export function applyTaskMutation(
 			if (!hasMutation)
 				return errorResult(
 					state,
-					"update requires at least one mutable field: subject, description, activeForm, status, owner, metadata, points, anchor, graph, evidence, waitsOn, until, addBlockedBy, or removeBlockedBy",
+					"update requires at least one mutable field: subject, description, activeForm, status, owner, metadata, points, anchor, check, verdict, graph, evidence, waitsOn, until, addBlockedBy, or removeBlockedBy",
 				);
 			const ledgerError = validateLedgerFields(params, now, true);
 			if (ledgerError) return errorResult(state, ledgerError);
+			if (params.anchor !== undefined && current.check) {
+				return errorResult(state, `#${current.id}: its anchor is rendered from its check; update check instead`);
+			}
 
 			let newStatus = current.status;
 			if (params.status !== undefined) {
@@ -397,6 +431,22 @@ export function applyTaskMutation(
 			if (params.owner !== undefined) updated.owner = params.owner;
 			if (params.points !== undefined) updated.points = params.points;
 			if (params.anchor !== undefined) updated.anchor = params.anchor;
+			let check = current.check;
+			if (params.check !== undefined) {
+				const outcome = applyCheck(current, params.check, now);
+				if ("error" in outcome) return errorResult(state, outcome.error);
+				check = outcome.check;
+			}
+			if (params.verdict !== undefined) {
+				const bound = newMetadata?.boundBranch !== undefined;
+				const outcome = recordVerdict(current, check ?? checkOf(current)?.check, params.verdict, now, bound);
+				if ("error" in outcome) return errorResult(state, outcome.error);
+				check = outcome.check;
+			}
+			if (check && check !== current.check) {
+				updated.check = check;
+				updated.anchor = renderAnchor(check);
+			}
 			if (params.graph === null) delete updated.graph;
 			else if (isGraph(params.graph)) updated.graph = params.graph;
 			if (params.evidence?.length) {

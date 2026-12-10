@@ -62,6 +62,69 @@ export type Graph = (typeof GRAPHS)[number];
 export const isGraph = (value: unknown): value is Graph =>
 	typeof value === "string" && (GRAPHS as readonly string[]).includes(value);
 
+/** The kinds of non-command check a `check.verdicts[]` entry can name. */
+export const VERDICT_KINDS = ["review", "visual", "acceptance", "other"] as const;
+export type VerdictKind = (typeof VERDICT_KINDS)[number];
+
+/** A non-command check: closed by a recorded verdict, never by a run. */
+export interface CheckVerdict {
+	kind: VerdictKind;
+	text: string;
+}
+
+/** A recorded verdict on one of `check.verdicts[]`, matched to it by `kind` and `text`. */
+export interface VerdictRecord {
+	kind: VerdictKind;
+	text: string;
+	/** Who gave the verdict, such as a reviewer's name or "the boss". */
+	who: string;
+	result: EvidenceResult;
+	/** The commit it judged; required on a todo bound to a branch. */
+	head?: string;
+	/** ISO 8601 UTC. */
+	at: string;
+}
+
+/** The one change of `check.commands` after locking, recorded by the ledger. */
+export interface Reanchor {
+	from: string[];
+	at: string;
+	why: string;
+}
+
+/** How a task shows it is done (CONTRACT.md, Task check). `anchor` is rendered from it. */
+export interface Check {
+	/** Commands that prepare the checkout; run, never witnessed. */
+	setup?: string[];
+	/** Each one witnessed check, one command part per entry. */
+	commands?: string[];
+	verdicts?: CheckVerdict[];
+	/** Indexes of `commands` written for this task: each needs one recorded failing run before its green counts. */
+	new?: number[];
+	reanchor?: Reanchor;
+	/** Recorded verdicts, oldest first. Append-only; written through the tool's `verdict` parameter. */
+	recorded?: VerdictRecord[];
+}
+
+/** `check` as a caller sets it: each given field replaces that field; `reanchor` carries only the reason. */
+export interface CheckInput {
+	setup?: string[];
+	commands?: string[];
+	verdicts?: CheckVerdict[];
+	new?: number[];
+	reanchor?: { why: string };
+}
+
+/** A verdict as a caller records it on `update`. */
+export interface VerdictInput {
+	/** Index into the task's `check.verdicts`. */
+	index: number;
+	who: string;
+	result: EvidenceResult;
+	head?: string;
+	at?: string;
+}
+
 /** Inclusive bounds of `Task.points`. */
 export const POINTS_MIN = 0;
 export const POINTS_MAX = 10;
@@ -81,8 +144,10 @@ export interface Task {
 	metadata?: Record<string, unknown>;
 	/** Effort estimate, a number from 0 to 10. */
 	points?: number;
-	/** The check that shows this task is done, e.g. a test command. */
+	/** The check that shows this task is done, e.g. a test command. Rendered from `check` when the task has one. */
 	anchor?: string;
+	/** How done is shown: witnessed commands and recorded verdicts. */
+	check?: Check;
 	/** The work graph of the plan this task belongs to. */
 	graph?: Graph;
 	/** Runs of checks, oldest first. Append-only. */
@@ -119,6 +184,7 @@ export interface CreateTaskInput {
 	metadata?: Record<string, unknown>;
 	points?: number;
 	anchor?: string;
+	check?: CheckInput;
 	graph?: string;
 	evidence?: EvidenceInput[];
 	waitsOn?: string;
@@ -138,6 +204,9 @@ export interface TaskMutationParams {
 	metadata?: Record<string, unknown>;
 	points?: number;
 	anchor?: string;
+	check?: CheckInput;
+	/** Record a verdict on the task's check (update only). */
+	verdict?: VerdictInput;
 	/** A graph name; `null` clears it on update. */
 	graph?: string | null;
 	evidence?: EvidenceInput[];
@@ -172,6 +241,24 @@ const EvidenceSchema = Type.Array(Type.Object({
 	at: Type.Optional(Type.String()),
 }));
 
+const COMMAND_LIST = Type.Array(Type.String({ minLength: 1 }));
+const CheckSchema = Type.Object({
+	setup: Type.Optional(COMMAND_LIST),
+	commands: Type.Optional(COMMAND_LIST),
+	verdicts: Type.Optional(Type.Array(Type.Object({ kind: StringEnum(VERDICT_KINDS), text: Type.String({ minLength: 1 }) }))),
+	new: Type.Optional(Type.Array(Type.Integer({ minimum: 0 }))),
+	reanchor: Type.Optional(Type.Object({ why: Type.String({ minLength: 1 }) })),
+});
+const CHECK_DESCRIPTION =
+	"How done is shown; replaces anchor. commands: one command per entry, witnessed on the bound head; setup: run first, never witnessed; verdicts: {kind: review|visual|acceptance|other, text}; new: indexes of commands written for this todo (show each failing once first); reanchor: {why}, once, to change locked commands. Update replaces each given field.";
+const VerdictSchema = Type.Object({
+	index: Type.Integer({ minimum: 0 }),
+	who: Type.String({ minLength: 1 }),
+	result: StringEnum(["pass", "fail"] as const),
+	head: Type.Optional(Type.String()),
+	at: Type.Optional(Type.String()),
+}, { description: "Update: record a verdict on check.verdicts[index]: who, result, head (commit judged; required when bound), at." });
+
 const CreateTaskInputSchema = Type.Object({
 	subject: Type.String(),
 	description: Type.Optional(Type.String()),
@@ -181,6 +268,7 @@ const CreateTaskInputSchema = Type.Object({
 	metadata: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
 	points: Type.Optional(PointsSchema),
 	anchor: Type.Optional(AnchorSchema),
+	check: Type.Optional(CheckSchema),
 	graph: Type.Optional(Type.String()),
 	evidence: Type.Optional(EvidenceSchema),
 	waitsOn: Type.Optional(Type.String({ minLength: 1 })),
@@ -206,6 +294,8 @@ export const TodoParamsSchema = Type.Object({
 	metadata: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "Update: null drops that key." })),
 	points: Type.Optional({ ...PointsSchema, description: "Effort; update replaces." }),
 	anchor: Type.Optional({ ...AnchorSchema, description: "Completion check, e.g. test command; update replaces." }),
+	check: Type.Optional({ ...CheckSchema, description: CHECK_DESCRIPTION }),
+	verdict: Type.Optional(VerdictSchema),
 	graph: Type.Optional(Type.Union([Type.String(), Type.Null()], { description: "single-loop, fan-out/fan-in or orchestrator-worker; null clears." })),
 	evidence: Type.Optional({ ...EvidenceSchema, description: "Check runs: update only appends. ref: run or child:<id>; sha: tested revision; at: ISO 8601 (default now)." }),
 	waitsOn: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()], { description: "What is pending. Wait shows ⏸, suppresses close/stale reminders; complete/delete clears it. null clears on update." })),

@@ -21,8 +21,11 @@ import type { TransferWriters } from "./ledger/transfer-writers.ts";
 import { TransferJournal } from "./ledger/transfer-journal.ts";
 import { branchWitness } from "./ledger/transfer-branch.ts";
 import { importMove, sendMove } from "./ledger/move-file.ts";
-import { witnessesOn } from "./ledger/witness.ts";
+import { failuresOn, witnessesOn } from "./ledger/witness.ts";
 import { anchorChangeNote } from "./ledger/head-evidence.ts";
+import { checkChangeNotes, checksSet } from "./ledger/check-set.ts";
+import { checkFacts } from "./ledger/check-status.ts";
+import { renderCheckBlock } from "./ledger/check-view.ts";
 import { formatStatusLabel, t } from "./state/i18n-bridge.ts";
 import { listOnBranch } from "./state/replay.ts";
 import { selectTasksByStatus, selectTodoCounts, selectVisibleTasks } from "./state/selectors.ts";
@@ -125,11 +128,28 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 					result = applyTaskMutation(before, action, input);
 				}
 				// A completion of a bound todo counts only this session's witnessed runs, read from the branch when it is judged.
-				const done = await finish(sessionId, ctx.cwd, action, input, before, result, signal, transfer ? onOriginalBranch : undefined, journal, "tool", () => witnessesOn(ctx));
-				if (action !== "update" || ("isError" in done && done.isError)) return done;
-				// The commit boundary supplied the proof of completion; an anchor edit has its own notice.
-				const note = anchorChangeNote(before.tasks.find((t) => t.id === input.id), getState(sessionId).tasks.find((t) => t.id === input.id));
-				return note ? { ...done, content: [...done.content, { type: "text" as const, text: note }] } : done;
+				const done = await finish(sessionId, ctx.cwd, action, input, before, result, signal, transfer ? onOriginalBranch : undefined, journal, "tool", () => witnessesOn(ctx), () => failuresOn(ctx));
+				if (("isError" in done && done.isError) || done.details.error) return done;
+				const after = getState(sessionId);
+				const notes: string[] = [];
+				if (action === "update") {
+					// The commit boundary supplied the proof of completion; an anchor or check edit has its own notice.
+					const prev = before.tasks.find((t) => t.id === input.id), next = after.tasks.find((t) => t.id === input.id);
+					const note = anchorChangeNote(prev, next);
+					if (note) notes.push(note);
+					notes.push(...checkChangeNotes(prev, next));
+				}
+				// A call that sets a check, records a verdict, or gets a task carries the check's instructions.
+				const shown = result.op.kind === "get" ? [result.op.task.id]
+					: result.op.kind === "update" && input.verdict !== undefined ? [result.op.id]
+					: checksSet(result.op, before, after, input).map(({ next }) => next.id);
+				for (const id of shown) {
+					const task = after.tasks.find((t) => t.id === id);
+					const facts = task && (await checkFacts(task, witnessesOn(ctx), failuresOn(ctx)));
+					const block = task && facts && renderCheckBlock(task, facts, ctx.cwd);
+					if (block) notes.push(block);
+				}
+				return notes.length ? { ...done, content: [...done.content, ...notes.map((text) => ({ type: "text" as const, text }))] } : done;
 			});
 		},
 

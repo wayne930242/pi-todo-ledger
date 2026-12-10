@@ -1,0 +1,95 @@
+/**
+ * A check's phase, derived from the task, this session's witnessed runs, and its bound branch; nothing stores it.
+ *
+ *   none: no check. draft: a check, not locked. locked: bound or no longer pending, a `new` command still lacks its failing run.
+ *   armed: every `new` command was seen failing (or there is none). shown: every command witnessed green on the bound head, every
+ *   required verdict recorded as passing.
+ */
+
+import type { Task, VerdictRecord } from "../tool/types.ts";
+import { checkOf, isLocked, type Requirement, requirementOf, verdictsPassed } from "./check.ts";
+import { commitOf, contains, GitReadError } from "./git-branch.ts";
+import { type BoundBranch, boundBranchOf } from "./head-evidence.ts";
+import { checkRun, coverage, matchedParts, type Witness } from "./witness.ts";
+
+export type Phase = "none" | "draft" | "locked" | "armed" | "shown";
+
+export interface CheckFacts {
+	phase: Phase;
+	binding?: BoundBranch;
+	/** The bound branch's head, when it could be read. */
+	head?: string;
+	/** Why the branch could not be read. */
+	readError?: string;
+	/** Per command: witnessed green on the bound head. */
+	green: boolean[];
+	/** Per command: a `new` command seen failing on a commit of the branch's own work. */
+	red: boolean[];
+	/** Per verdict of the check: its latest record. */
+	records: Array<VerdictRecord | undefined>;
+}
+
+/** Whether witnessed failing run `run` ran command `command` alone. A failing batch cannot say which step failed. */
+const ranAlone = (run: Witness, command: string) => {
+	const plan = checkRun(run.command);
+	return !!plan && plan.steps.length === 1 && matchedParts(plan, [command]).length === 1;
+};
+
+/**
+ * For each command of `req`, whether it is a `new` command seen failing: a witnessed failing run of it alone, on a commit that descends
+ * from the binding's `start` (without being it) and is an ancestor of, or is, `head`. A binding made by hand has no start; there the
+ * commit need only be an ancestor of the head. A git read that gives no answer throws a `GitReadError`.
+ */
+export async function redsSeen(req: Requirement, binding: BoundBranch, head: string, fails: readonly Witness[]): Promise<boolean[]> {
+	const start = binding.start ? await commitOf(binding.repo, binding.start) : undefined;
+	const seen: boolean[] = req.commands.map(() => false);
+	for (const i of req.fresh) {
+		const command = req.commands[i];
+		for (const run of fails) {
+			if (!ranAlone(run, command)) continue;
+			for (const h of run.heads) {
+				if (h.repo !== binding.repo || h.ref !== binding.ref) continue;
+				if (binding.start && (!start || h.sha === start || !(await contains(binding.repo, start, h.sha)))) continue;
+				if (!(await contains(binding.repo, h.sha, head))) continue;
+				seen[i] = true;
+				break;
+			}
+			if (seen[i]) break;
+		}
+	}
+	return seen;
+}
+
+/** The phase and its facts for `task`, or `undefined` when it has no check. */
+export async function checkFacts(task: Task, runs: readonly Witness[], fails: readonly Witness[]): Promise<CheckFacts | undefined> {
+	const read = checkOf(task);
+	const req = requirementOf(task);
+	if (!read || !req) return undefined;
+	const binding = boundBranchOf(task);
+	const facts: CheckFacts = {
+		phase: "draft",
+		...(binding ? { binding } : {}),
+		green: req.commands.map(() => false),
+		red: req.commands.map(() => false),
+		records: verdictsPassed(read.check.verdicts ?? [], read.check.recorded),
+	};
+	if (binding) {
+		try {
+			const head = await commitOf(binding.repo, `refs/heads/${binding.ref}`);
+			if (head) {
+				facts.head = head;
+				const cov = coverage([], req.commands, runs, (h) => h.sha === head && h.ref === binding.ref && h.repo === binding.repo);
+				const left = cov.missing(head);
+				facts.green = req.commands.map((c) => !left.includes(c));
+				facts.red = await redsSeen(req, binding, head, fails);
+			}
+		} catch (error) {
+			if (!(error instanceof GitReadError)) throw error;
+			facts.readError = error.message;
+		}
+	}
+	if (!isLocked(task)) return facts;
+	if (!req.fresh.every((i) => facts.red[i])) return { ...facts, phase: "locked" };
+	const passed = verdictsPassed(req.verdicts, read.check.recorded).every((r) => r?.result === "pass");
+	return { ...facts, phase: facts.green.every(Boolean) && passed ? "shown" : "armed" };
+}

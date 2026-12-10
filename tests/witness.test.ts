@@ -285,8 +285,10 @@ test("anchorParts takes code spans only (R3-F001)", () => {
 	assert.equal(anchorParts(undefined), undefined);
 });
 
-const MUST_NAME = "a branch-bound todo's anchor must name its check as a command in backticks (e.g. `npm test`); put a non-command check (visual check, the boss's acceptance) in a separate todo that is not bound";
+const MUST_NAME = /its check's verdicts other \(.+\) are not recorded as passing/;
 
+// Spec 2026-12-10-todo-anchor (Migration, Boss decision 3): a prose anchor reads as a verdict-only check, so the refusal asks for the
+// verdict instead of a command in backticks; whatever ran, no run completes it.
 test("a bound todo whose anchor names no command in backticks never completes, whatever ran (R3-F001)", async (t) => {
 	const r0 = repo(t);
 	for (const anchor of ["make sure tests pass", "npm test passes", "npm test"]) {
@@ -296,7 +298,7 @@ test("a bound todo whose anchor names no command in backticks never completes, w
 		for (const command of ["npm test", "true"]) {
 			const r = await complete(h, command, r0.head);
 			assert.equal(r.isError, true, `${anchor}: ${command}`);
-			assert.ok(text(r).includes(MUST_NAME), text(r));
+			assert.match(text(r), MUST_NAME, text(r));
 		}
 	}
 });

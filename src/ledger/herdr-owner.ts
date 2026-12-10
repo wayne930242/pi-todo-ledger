@@ -114,8 +114,8 @@ export function registerHerdrOwner(pi: ExtensionAPI, finish: FinishCall) {
 				// A bound todo completes only on a witnessed run of its anchor's command: say so now, while the anchor can still gain one.
 				const after = getState(session).tasks.find((t) => t.id === task.id);
 				const binding = boundBranchOf(after);
-				if (binding && !anchorParts(after?.anchor)) {
-					const unnamed = `the todo is bound to branch ${binding.ref} but its anchor names no command in backticks: ${ANCHOR_MUST_NAME_A_COMMAND}. Set the anchor's command once with update (anchor: "\`npm test\`"); after that it cannot change while the todo is open`;
+				if (binding && !after?.check && !anchorParts(after?.anchor)) {
+					const unnamed = `the todo is bound to branch ${binding.ref} but its anchor names no command in backticks: ${ANCHOR_MUST_NAME_A_COMMAND}. After that its commands are locked, with one re-anchor allowed before their first witnessed run`;
 					notice = notice ? `${notice}; ${unnamed}` : unnamed;
 				}
 				if (notice) return warn(notice);
