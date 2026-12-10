@@ -8,7 +8,7 @@ import { type GuardOp, SNAPSHOT_ENTRY_TYPE, toSnapshot } from "./contract.ts";
 import { emitChanged } from "./phase-event.ts";
 import type { TransferJournal } from "./transfer-journal.ts";
 import type { GuardRegistry } from "./guards.ts";
-import { type BindingWriter, headEvidenceRefusal } from "./head-evidence.ts";
+import { type BindingWriter, type CompletionGaps, headEvidenceRefusal } from "./head-evidence.ts";
 import { reviewCheckSet } from "./check-set.ts";
 import type { Witness } from "./witness.ts";
 import { changedTasks, type NamespaceRegistry } from "./namespaces.ts";
@@ -27,6 +27,8 @@ export function refuse(action: TaskAction, input: TaskMutationParams, state: Tas
 /** What the ledger's own rules say of a change, before any change guard: the first refusal, and the notes its result carries. */
 export interface LedgerVerdict {
 	refusal?: string;
+	/** With a completion refused by the head-evidence rule: what the check still lacks, as that rule checked it. */
+	gaps?: CompletionGaps;
 	notes: string[];
 }
 
@@ -40,13 +42,14 @@ export async function ledgerVerdict(
 	writer: BindingWriter = "tool", runs?: () => readonly Witness[], fails?: () => readonly Witness[],
 ): Promise<LedgerVerdict> {
 	let witnessNote: string | undefined;
+	let gaps: CompletionGaps | undefined;
 	// The commands a `todo` call sets must exist in the repository; a launch's own write sets no check.
 	const set = writer === "tool" ? reviewCheckSet(result.op, before, result.state, input, cwd) : { notes: [] };
 	const refusal =
 		namespaces.check(changedTasks(result.op, input, result.state, before)) ??
 		set.refusal ??
-		(await headEvidenceRefusal(result.op, before, result.state, input, writer, runs, (note) => { witnessNote = note; }, fails, sessionId));
-	return { ...(refusal ? { refusal } : {}), notes: [...set.notes, ...(witnessNote ? [witnessNote] : [])] };
+		(await headEvidenceRefusal(result.op, before, result.state, input, writer, runs, (note) => { witnessNote = note; }, fails, sessionId, (g) => { gaps = g; }));
+	return { ...(refusal ? { refusal, ...(gaps ? { gaps } : {}) } : {}), notes: [...set.notes, ...(witnessNote ? [witnessNote] : [])] };
 }
 
 /** Shared commit boundary for tool calls and acknowledged Herdr launches. Caller holds the session lock. */

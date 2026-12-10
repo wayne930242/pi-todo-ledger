@@ -122,6 +122,19 @@ export async function rebindRefusal(task: Task, runs: readonly Witness[]): Promi
 export const ANCHOR_MUST_NAME_A_COMMAND =
 	"once its branch gains commits, a bound todo completes only on its check: a command witnessed green on the head, or, for a verdict-only check, its verdicts recorded as passing. Name the command with check: { commands: [\"npm test\"] } (or in the anchor's backticks), one command per code span or entry (`npm test` and `npm run check`, not `npm test && npm run check`, and not one word such as `main`)";
 
+/**
+ * What a refused completion still lacks, as the rule that refused it checked: commands (whitespace normalized, as the check compares
+ * them) without a witnessed green run on the head, `new` commands without their failing run, verdicts not recorded as passing (`index`
+ * into the check's verdicts), and the runner whose passed outcome on the head is missing. A refusal for another reason (no check, a
+ * repository that cannot be read, the void rule) lacks none of these.
+ */
+export interface CompletionGaps {
+	commands: string[];
+	red: string[];
+	verdicts: Array<{ index: number; kind: string; text: string }>;
+	runner?: string;
+}
+
 /** What a judged completion reads: this session's witnessed passing and failing runs, and the task's verdict records. */
 interface Proof {
 	runs: readonly Witness[];
@@ -129,7 +142,12 @@ interface Proof {
 	records: readonly VerdictRecord[] | undefined;
 	/** The completing session: a run another session witnessed is a child's, launched on the todo (Boss decision 7). */
 	self?: string;
+	/** Told what a refusal lacks, just before the refusal is returned. */
+	gaps?: (gaps: CompletionGaps) => void;
 }
+
+/** Report `g` to whoever asked for the gaps of this refusal; unrecorded verdicts `open` lack unless `g` says otherwise. */
+type Gap = (g?: Partial<CompletionGaps>) => void;
 
 const verdictName = (v: { kind: string; text: string }) => `${v.kind} (${v.text})`;
 const RECORD_HOW = `Record each with update (verdict: { index, who, result: "pass", head }) once it is given.`;
@@ -146,14 +164,19 @@ async function judge(task: Task, binding: BoundBranch, proof: Proof, report: (no
 		if (!req) return await judgeUnchecked(task, binding, report);
 		const records = verdictsPassed(req.verdicts, proof.records);
 		const unrecorded = req.verdicts.filter((_, i) => records[i]?.result !== "pass");
-		if (req.runner) return await judgeRunner(task, req, unrecorded, binding, report);
+		const open = req.verdicts.flatMap((v, index) => (records[index]?.result === "pass" ? [] : [{ index, kind: v.kind, text: v.text }]));
+		const gap: Gap = (g = {}) => proof.gaps?.({ commands: [], red: [], verdicts: open, ...g });
+		if (req.runner) return await judgeRunner(task, req, unrecorded, binding, report, gap);
 		if (!req.commands.length) {
 			const legacy = req.legacy ? ` Its anchor names no command to witness; to have one witnessed, set check: { commands: ["npm test"] }, one command per code span or entry (\`npm test\` and \`npm run check\`, not \`npm test && npm run check\`).` : "";
-			if (unrecorded.length) return `#${task.id} "${task.subject}" cannot complete: its check's verdicts ${unrecorded.map(verdictName).join(", ")} are not recorded as passing. ${RECORD_HOW}${legacy}`;
+			if (unrecorded.length) {
+				gap();
+				return `#${task.id} "${task.subject}" cannot complete: its check's verdicts ${unrecorded.map(verdictName).join(", ")} are not recorded as passing. ${RECORD_HOW}${legacy}`;
+			}
 			report(sanitizeTerminalText(`#${task.id} completed on recorded verdicts: ${req.verdicts.map((v, i) => `${verdictName(v)} by ${records[i]!.who}${records[i]!.head ? ` @ ${records[i]!.head!.slice(0, 12)}` : ""}`).join("; ")}.`));
 			return undefined;
 		}
-		return await judgeRead(task, req, unrecorded, binding, proof, report);
+		return await judgeRead(task, req, unrecorded, binding, proof, report, gap);
 	} catch (error) {
 		if (!(error instanceof GitReadError)) throw error;
 		return `#${task.id} "${task.subject}" cannot complete: ${error.message} for its bound branch ${binding.ref}. Nothing changed; try again.`;
@@ -183,7 +206,7 @@ async function judgeUnchecked(task: Task, binding: BoundBranch, report: (note: s
  * its verdicts are recorded; or by the merged-branch rules, with the commit the outcome names as the tested commit of the branch's own
  * work. A void outcome completes by the void rule before this.
  */
-async function judgeRunner(task: Task, req: Requirement, unrecorded: Requirement["verdicts"], binding: BoundBranch, report: (note: string) => void): Promise<string | undefined> {
+async function judgeRunner(task: Task, req: Requirement, unrecorded: Requirement["verdicts"], binding: BoundBranch, report: (note: string) => void, gap: Gap): Promise<string | undefined> {
 	const runner = req.runner!;
 	const who = `#${task.id} "${task.subject}"`;
 	const branch = `branch ${binding.ref} in ${binding.repo}`;
@@ -192,12 +215,16 @@ async function judgeRunner(task: Task, req: Requirement, unrecorded: Requirement
 	if (unreadable) return `${who} cannot complete: its bound ${branch} cannot be read: ${unreadable}.`;
 	const outcome = runnerOutcome(task);
 	if (outcome?.outcome !== "passed") {
+		gap({ runner: runner.name });
 		return `${who} is bound to ${branch}, and its check is ${by}: ${runner.result} has no passed outcome (${outcome ? outcome.outcome : "none yet"}). ${runner.name} writes it when its run passes; a void outcome completes with the void rule.`;
 	}
 	const head = await commitOf(binding.repo, `refs/heads/${binding.ref}`);
 	const passedOn = outcome.head ? await commitOf(binding.repo, outcome.head) : head;
 	const accept = (sha: string) => {
-		if (unrecorded.length) return `${who}'s check, ${by}, passed on ${sha.slice(0, 12)}, but its verdicts ${unrecorded.map(verdictName).join(", ")} are not recorded as passing. ${RECORD_HOW}`;
+		if (unrecorded.length) {
+			gap();
+			return `${who}'s check, ${by}, passed on ${sha.slice(0, 12)}, but its verdicts ${unrecorded.map(verdictName).join(", ")} are not recorded as passing. ${RECORD_HOW}`;
+		}
 		report(sanitizeTerminalText(`#${task.id} completed on ${runner.name}'s passed outcome on ${sha.slice(0, 12)} (${runner.result}).`));
 		return undefined;
 	};
@@ -209,10 +236,11 @@ async function judgeRunner(task: Task, req: Requirement, unrecorded: Requirement
 	}
 	const on = outcome.head ? `passed on ${outcome.head.slice(0, 12)}` : "passed";
 	const where = head ? `not on the head ${head}` : "and the branch no longer exists";
+	gap({ runner: runner.name });
 	return `${who} is bound to ${branch}: its check, ${by}, ${on}, ${where}, and ${base.name} holds no commit of the branch's own work that it passed on. Have ${runner.name} run it on the head.`;
 }
 
-async function judgeRead(task: Task, req: Requirement, unrecorded: Requirement["verdicts"], binding: BoundBranch, proof: Proof, report: (note: string) => void): Promise<string | undefined> {
+async function judgeRead(task: Task, req: Requirement, unrecorded: Requirement["verdicts"], binding: BoundBranch, proof: Proof, report: (note: string) => void, gap: Gap): Promise<string | undefined> {
 	const { runs } = proof;
 	const who = `#${task.id} "${task.subject}"`;
 	const branch = `branch ${binding.ref} in ${binding.repo}`;
@@ -239,11 +267,14 @@ async function judgeRead(task: Task, req: Requirement, unrecorded: Requirement["
 			// Green on the head shows the check once each new command was seen failing first and every verdict is recorded.
 			const gaps: string[] = [];
 			const red = req.fresh.length ? await redsSeen(req, binding, head, proof.fails) : [];
-			const lacking = req.fresh.filter((i) => !red[i]).map((i) => `"${req.commands[i]}"`);
-			if (lacking.length) gaps.push(`its new command ${lacking.join(" and ")} has no witnessed failing run on a commit of the branch's own work up to the head: run it alone, failing, on the commit that adds its test (before the fix), in a clean checkout of that commit`);
+			const lacking = req.fresh.filter((i) => !red[i]).map((i) => req.commands[i]);
+			if (lacking.length) gaps.push(`its new command ${lacking.map((c) => `"${c}"`).join(" and ")} has no witnessed failing run on a commit of the branch's own work up to the head: run it alone, failing, on the commit that adds its test (before the fix), in a clean checkout of that commit`);
 			if (unrecorded.length) gaps.push(`its verdicts ${unrecorded.map(verdictName).join(", ")} are not recorded as passing. ${RECORD_HOW}`);
 			const but = gaps.join("; and ");
-			if (gaps.length) return `${who} is bound to ${branch}, whose head ${head} was witnessed green, but ${but}${but.endsWith(".") ? "" : "."}`;
+			if (gaps.length) {
+				gap({ red: lacking });
+				return `${who} is bound to ${branch}, whose head ${head} was witnessed green, but ${but}${but.endsWith(".") ? "" : "."}`;
+			}
 			return accept(head);
 		}
 		// Merged: the base holds the head and a tested commit of the branch's own work. A hand-made binding has no start.
@@ -260,6 +291,11 @@ async function judgeRead(task: Task, req: Requirement, unrecorded: Requirement["
 			: claimed.length ? `Its passing evidence names other commits: ${listed(claimed)}.` : "It has no passing evidence on that commit.";
 		const merged = !base.sha ? ` Without a tested head, ${missingBase}.` : !binding.start ? ` A hand-made binding cannot use a merge into ${base.name}.` : inBase ? ` ${base.name} holds the head, but no tested commit of the branch's own work that this session witnessed.` : ` The branch is not merged into ${base.name}.`;
 		const anchor = task.anchor ? `the anchor (${task.anchor})` : "the anchor";
+		if (proof.gaps) {
+			// Each of these blocks too once the head is green; a red read that gives no answer leaves every `new` command lacking.
+			const red = req.fresh.length ? await redsSeen(req, binding, head, proof.fails).catch(() => req.commands.map(() => false)) : [];
+			gap({ commands: cov.missing(head), red: req.fresh.filter((i) => !red[i]).map((i) => req.commands[i]) });
+		}
 		return `${who} is bound to ${branch}, whose head is ${head}. ${seen}${merged} Run ${anchor} yourself in this session on the head ${head}; relayed results do not count. Run it on a clean checkout of the head; no matching hand-written evidence is needed. A failed or piped check does not count; a check longer than a bash call may take goes under MonitorCreate in this session, whose exit-0 finish counts the same.`;
 	}
 	// Deleted after a merge: a tested commit of the branch's own work (not the start or before it) is in the base.
@@ -276,6 +312,7 @@ async function judgeRead(task: Task, req: Requirement, unrecorded: Requirement["
 	// rule judge it.
 	const lastTested = shas.at(-1);
 	const command = `\`git -C ${shellQuote(binding.repo)} branch ${binding.ref} <last head>\``;
+	gap({ commands: req.commands });
 	const restore = `restore it at its last head (the merged commit) with ${command}, and run the anchor yourself in this session on that commit${lastTested ? `, if it is not ${lastTested}` : ""}`;
 	return `${who} cannot complete: its bound ${branch} no longer exists, and ${why}. If it was merged by squash or rebase, or deleted by mistake, ${restore}.`;
 }
@@ -343,6 +380,7 @@ export async function headEvidenceRefusal(
 	report: (note: string) => void = () => {},
 	fails: () => readonly Witness[] = () => [],
 	self?: string,
+	gaps?: (gaps: CompletionGaps) => void,
 ): Promise<string | undefined> {
 	if (op.kind === "create" && writer === "tool") {
 		for (const id of op.taskIds) {
@@ -382,7 +420,7 @@ export async function headEvidenceRefusal(
 	// may record a verdict.
 	const judged: Task = { ...next, anchor: prev.anchor, ...(prev.check ? { check: prev.check } : {}) };
 	if (!prev.check) delete judged.check;
-	const reason = binding ? await judge(judged, binding, { runs: runs(), fails: fails(), records: next.check?.recorded, ...(self === undefined ? {} : { self }) }, report) : undefined;
+	const reason = binding ? await judge(judged, binding, { runs: runs(), fails: fails(), records: next.check?.recorded, ...(self === undefined ? {} : { self }), ...(gaps ? { gaps } : {}) }, report) : undefined;
 	return reason && sanitizeTerminalText(reason);
 }
 

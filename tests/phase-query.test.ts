@@ -71,7 +71,10 @@ async function agrees(h: Harness, id = 1): Promise<Report> {
 	const done = await h.call({ action: "update", id, status: "completed" });
 	const accepted = done.isError !== true && (done.details as { error?: string } | undefined)?.error === undefined;
 	assert.equal(report.completable, accepted, `completable ${report.completable}, but the update said: ${text(done)}`);
-	if (report.completable) assert.equal(report.reason, undefined);
+	if (report.completable) {
+		assert.equal(report.reason, undefined);
+		assert.deepEqual(report.missing, { commands: [], red: [], verdicts: [] }, "nothing is missing from a todo that completes");
+	}
 	else assert.ok(report.reason && text(done).includes(report.reason), `reason is the gate's refusal: ${report.reason} / ${text(done)}`);
 	return report;
 }
@@ -149,6 +152,16 @@ test("commands: missing until witnessed green on the head, then completable", as
 	await bash(h, `cd ${r.wt} && npm run check`);
 	const green = await agrees(h);
 	assert.deepEqual({ phase: green.phase, completable: green.completable, missing: green.missing }, { phase: "shown", completable: true, missing: { commands: [], red: [], verdicts: [] } });
+	assert.equal((await agrees(h)).completable, true, "completed: the no-op update is accepted, nothing missing");
+});
+
+test("an unbound todo with a check completes as before: completable, nothing missing", async () => {
+	const h = load();
+	await h.fire("session_start", {});
+	await h.call({ action: "create", subject: "Own work", check: { commands: ["npm test"], verdicts: [{ kind: "review", text: "r" }], new: [0] } });
+	const report = await agrees(h);
+	assert.equal(report.bound, false);
+	assert.equal(report.completable, true);
 });
 
 test("commands missing: not completable, with the gate's refusal as the reason", async (t) => {
@@ -226,6 +239,7 @@ test("a runner check: passed on the head completes; no outcome names the runner;
 	const voided = await agrees(v);
 	assert.equal(voided.completable, false, "a status-only update does not declare the void outcome");
 	assert.match(voided.reason!, /declare the void outcome in the completing update/);
+	assert.deepEqual(voided.missing, { commands: [], red: [], verdicts: [] }, "no run or verdict is what it lacks");
 });
 
 test("a merged branch whose own work was witnessed completes although its head was not", async (t) => {
@@ -238,7 +252,7 @@ test("a merged branch whose own work was witnessed completes although its head w
 	git(r.main, "merge", "-q", "--ff-only", "feat/x");
 	const report = await agrees(h);
 	assert.equal(report.completable, true, report.reason ?? "");
-	assert.deepEqual(report.missing.commands, ["npm test"], "missing names what the head lacks; completable decides");
+	assert.equal(report.phase, "armed", "the head itself was never witnessed");
 });
 
 test("a child's witnessed run of the parent's check makes the parent completable (decision 7)", async (t) => {

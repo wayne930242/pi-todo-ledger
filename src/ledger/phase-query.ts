@@ -11,11 +11,10 @@ import type { TaskState } from "../state/state.ts";
 import { getState } from "../state/store.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { Task, TaskMutationParams } from "../tool/types.ts";
-import { checkOf, requirementOf, verdictsPassed } from "./check.ts";
-import { type CheckFacts, checkFacts, type Phase, runnerShows } from "./check-status.ts";
-import { ledgerVerdict } from "./finish-call.ts";
+import { checkFacts, type Phase } from "./check-status.ts";
+import { blockedWrite, ledgerVerdict } from "./finish-call.ts";
 import { cachedGitReads, commitOf, mapLimited } from "./git-branch.ts";
-import { boundBranchOf } from "./head-evidence.ts";
+import { boundBranchOf, type CompletionGaps } from "./head-evidence.ts";
 import type { NamespaceRegistry } from "./namespaces.ts";
 import { completionProof } from "./nested-view.ts";
 import { phaseSession } from "./phase-event.ts";
@@ -32,7 +31,7 @@ export interface PhaseReport {
 	head?: string;
 	/** Whether `update { id, status: "completed" }` would be accepted now by the ledger's own rules. */
 	completable: boolean;
-	/** What the check lacks to be shown. A todo may be completable without it: unbound, merged, or with nothing to show. */
+	/** What blocks completion, as the rule that refused it checked; all empty when completable, or when the refusal names none of these. */
 	missing: {
 		/** Commands, as stored, without a witnessed green run on the bound head. */
 		commands: string[];
@@ -54,15 +53,20 @@ function sessionOf(session: string) {
 	return { sessionManager: phaseSession(session) ?? { getSessionId: () => session, getBranch: () => [] as unknown[] } };
 }
 
-/** Why `update { status: "completed" }` of `task` would be refused now, or `undefined` when it would be accepted. */
-async function completionRefusal(namespaces: NamespaceRegistry, session: string, before: TaskState, task: Task, runs: readonly Witness[], fails: readonly Witness[]): Promise<string | undefined> {
+/**
+ * Why `update { status: "completed" }` of `task` would be refused now, with what the refusing rule found lacking; `{}` when it would be
+ * accepted. The same steps as the tool's commit boundary, up to the change guards.
+ */
+async function completionRefusal(namespaces: NamespaceRegistry, session: string, before: TaskState, task: Task, runs: readonly Witness[], fails: readonly Witness[]): Promise<{ reason?: string; gaps?: CompletionGaps }> {
+	const blocked = blockedWrite(session);
+	if (blocked) return { reason: blocked };
 	const input = { action: "update", id: task.id, status: "completed" } as TaskMutationParams;
 	const result = applyTaskMutation(before, "update", input);
-	if (result.op.kind === "error") return result.op.message;
-	if (!changesState(result.op)) return undefined;
+	if (result.op.kind === "error") return { reason: result.op.message };
+	if (!changesState(result.op)) return {};
 	// A status-only update sets no check, so the directory the check-set rule reads is never used.
 	const verdict = await ledgerVerdict(namespaces, session, process.cwd(), input, before, result, "tool", () => runs, () => fails);
-	return verdict.refusal;
+	return verdict.refusal ? { reason: verdict.refusal, ...(verdict.gaps ? { gaps: verdict.gaps } : {}) } : {};
 }
 
 /**
@@ -76,19 +80,17 @@ function storedCommands(task: Task): Map<string, string> {
 	return byNorm;
 }
 
-function missingOf(task: Task, facts: CheckFacts | undefined): PhaseReport["missing"] {
-	const missing: PhaseReport["missing"] = { commands: [], red: [], verdicts: [] };
-	const req = requirementOf(task);
-	const read = checkOf(task);
-	if (!req || !read || !facts) return missing;
+/** `gaps`, with each command as the task stores it. */
+function missingOf(task: Task, gaps: CompletionGaps | undefined): PhaseReport["missing"] {
+	if (!gaps) return { commands: [], red: [], verdicts: [] };
 	const stored = storedCommands(task);
 	const literal = (command: string) => stored.get(command) ?? command;
-	missing.commands = req.commands.filter((_, i) => !facts.green[i]).map(literal);
-	missing.red = req.fresh.filter((i) => !facts.red[i]).map((i) => literal(req.commands[i]));
-	const records = verdictsPassed(req.verdicts, read.check.recorded);
-	missing.verdicts = req.verdicts.flatMap((v, index) => (records[index]?.result === "pass" ? [] : [{ index, kind: v.kind, text: v.text }]));
-	if (req.runner && !runnerShows(facts.runner, !!facts.binding, facts.head)) missing.runner = req.runner.name;
-	return missing;
+	return {
+		commands: gaps.commands.map(literal),
+		red: gaps.red.map(literal),
+		verdicts: gaps.verdicts.map(({ index, kind, text }) => ({ index, kind, text })),
+		...(gaps.runner ? { runner: gaps.runner } : {}),
+	};
 }
 
 async function reportOf(namespaces: NamespaceRegistry, session: string, before: TaskState, task: Task): Promise<PhaseReport> {
@@ -99,13 +101,13 @@ async function reportOf(namespaces: NamespaceRegistry, session: string, before: 
 		const facts = await checkFacts(task, runs, fails);
 		let head = facts?.head;
 		if (binding && !facts) head = await commitOf(binding.repo, `refs/heads/${binding.ref}`).catch(() => undefined);
-		const reason = await completionRefusal(namespaces, session, before, task, runs, fails);
+		const { reason, gaps } = await completionRefusal(namespaces, session, before, task, runs, fails);
 		return {
 			phase: facts?.phase ?? "none",
 			bound: !!binding,
 			...(head ? { head } : {}),
 			completable: reason === undefined,
-			missing: missingOf(task, facts),
+			missing: missingOf(task, reason === undefined ? undefined : gaps),
 			...(reason === undefined ? {} : { reason }),
 		};
 	} catch (error) {
