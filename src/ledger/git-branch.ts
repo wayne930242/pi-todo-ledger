@@ -179,6 +179,14 @@ export async function contains(repo: string, sha: string, base: string): Promise
 	throw new GitReadError(`could not read ${what} (${run.stderr.split("\n")[0] || `git exited ${run.code}`})`);
 }
 
+/** The full ref of branch `ref`'s upstream in `repo` (`refs/remotes/origin/feat/x`), or `undefined` when it has none. */
+export async function upstreamOf(repo: string, ref: string): Promise<string | undefined> {
+	const what = `the upstream of ${ref} in ${repo}`;
+	const run = answered(await git(repo, ["for-each-ref", "--format=%(upstream)", `refs/heads/${ref}`]), what);
+	if (run.kind !== "ok") throw new GitReadError(`could not read ${what} (${run.stderr.split("\n")[0] || `git exited ${run.code}`})`);
+	return run.stdout.split("\n")[0] || undefined;
+}
+
 /** How many reads that each spawn git a batch runs at once (a list's branch states, a restored list's phases). */
 export const GIT_READS_AT_ONCE = 4;
 

@@ -29,6 +29,7 @@ import { renderCheckBlock } from "./ledger/check-view.ts";
 import { childProof, childrenView, parentHeader } from "./ledger/nested-view.ts";
 import { launchedFiles } from "./ledger/launch-record.ts";
 import { rollupLabel } from "./ledger/rollup-read.ts";
+import { branchLabels, branchView } from "./ledger/branch-state.ts";
 import type { Task } from "./tool/types.ts";
 import { formatContent } from "./tool/response-envelope.ts";
 import { formatStatusLabel, t } from "./state/i18n-bridge.ts";
@@ -164,13 +165,18 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 				}
 				// The nested ledger: `get` expands a launched todo's children on demand; `list` shows one rollup line per launched todo.
 				let content = done.content;
+				// A bound todo shows its branch's state (unpushed, pushed, merged, deleted), read lazily and cached (branch-state.ts).
 				if (result.op.kind === "get") {
+					const branch = await branchView(result.op.task, after.tasks);
+					if (branch) notes.push(branch);
 					const kidsView = await childrenView(result.op.task);
 					if (kidsView) notes.push(kidsView);
 				}
 				if (result.op.kind === "list") {
-					const rollup = (t: Task) => rollupLabel(sessionId, t);
-					if (after.tasks.some((t) => rollup(t))) content = [{ type: "text" as const, text: formatContent(result.op, after, rollup) }, ...content.slice(1)];
+					const filter = result.op.statusFilter;
+					const branches = await branchLabels(after.tasks.filter((t) => !filter || t.status === filter));
+					const label = (t: Task) => [rollupLabel(sessionId, t), branches.get(t.id)].filter(Boolean).join("\n    ") || undefined;
+					if (after.tasks.some((t) => label(t))) content = [{ type: "text" as const, text: formatContent(result.op, after, label) }, ...content.slice(1)];
 				}
 				// A child's list and get open with its parent item, read-only.
 				const header = result.op.kind === "list" || result.op.kind === "get" ? await parentHeader(sessionId, after, ctx.cwd, witnessesOn(ctx), failuresOn(ctx)) : undefined;

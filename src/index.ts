@@ -46,6 +46,7 @@ import { GuardRegistry } from "./ledger/guards.ts";
 import { BOUND_BRANCH, validateBoundBranch } from "./ledger/head-evidence.ts";
 import { registerHerdrOwner } from "./ledger/herdr-owner.ts";
 import { registerCheckProbe } from "./ledger/check-launch.ts";
+import { registerBranchProbe } from "./ledger/branch-state.ts";
 import { registerHerdrSpend } from "./ledger/herdr-spend.ts";
 import { NamespaceRegistry } from "./ledger/namespaces.ts";
 import { refuseWitnessed, WITNESSED } from "./ledger/witness.ts";
@@ -230,6 +231,7 @@ export default function (
 	registerFlowTool(pi, finish);
 	registerHerdrOwner(pi, finish);
 	registerCheckProbe(pi);
+	registerBranchProbe(pi);
 	registerHerdrSpend(pi, makeCommitNow(pi, namespaces));
 	registerWitnessRecorder(pi);
 	registerTodosCommand(pi);
