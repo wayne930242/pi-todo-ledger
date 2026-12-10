@@ -71,6 +71,13 @@ export async function launchBranch(dir: string, parentCwd: string): Promise<{ re
 	return { repo: commonDir, ref: ref.stdout, worktree, start };
 }
 
+/** True only when git confirms the checkout is on the named local branch; a detached HEAD or failed read is not confirmation. */
+export async function checkedOutAt(dir: string, ref: string): Promise<boolean> {
+	if (!existsSync(dir)) return false;
+	const run = await git(dir, ["symbolic-ref", "--quiet", "HEAD"]);
+	return run.kind === "ok" && run.stdout === `refs/heads/${ref}`;
+}
+
 /** Why `repo` cannot be read as a git repository, or `undefined` when it can. */
 export async function unreadableRepo(repo: string): Promise<string | undefined> {
 	if (!existsSync(repo)) return `${repo} does not exist`;

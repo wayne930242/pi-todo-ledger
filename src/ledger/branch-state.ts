@@ -6,12 +6,11 @@
  * that is not merged or a todo still open.
  */
 
-import { existsSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { getState, sessionIds } from "../state/store.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { Task, TaskStatus } from "../tool/types.ts";
-import { baseOf, commitOf, contains, GitReadError, mapLimited, unreadableRepo, upstreamOf } from "./git-branch.ts";
+import { baseOf, checkedOutAt, commitOf, contains, GitReadError, mapLimited, unreadableRepo, upstreamOf } from "./git-branch.ts";
 import { type BoundBranch, boundBranchOf } from "./head-evidence.ts";
 
 export const BRANCHES_EVENT = "todo:branches";
@@ -78,19 +77,33 @@ export function branchOf(binding: BoundBranch, fresh = false): Promise<BranchRea
 /** `text` as one POSIX shell word. */
 const q = (text: string) => `'${text.replace(/'/g, "'\\''")}'`;
 
-const isOpen = (status: TaskStatus) => status === "pending" || status === "in_progress";
+/** All open bindings in this process, even when the caller asks to see only one session. */
+function openBindings() {
+	const branches = new Set<string>();
+	const worktrees = new Set<string>();
+	for (const session of sessionIds()) {
+		for (const task of getState(session).tasks) {
+			if (task.status !== "pending" && task.status !== "in_progress") continue;
+			const binding = boundBranchOf(task);
+			if (!binding) continue;
+			branches.add(`${binding.repo}\0${binding.ref}`);
+			if (binding.worktree) worktrees.add(binding.worktree);
+		}
+	}
+	return { branches, worktrees };
+}
 
-/**
- * The lines that clean up `task`'s merged branch: remove its worktree, when it is still there, then delete the branch, both without
- * force, so git refuses a dirty worktree or an unmerged branch. None while the todo is open, or another open todo of `tasks` is bound to
- * the same branch, as its worktree may still be in use; none for a branch that is not merged.
- */
-export function cleanupLines(task: Task, binding: BoundBranch, read: BranchRead, tasks: readonly Task[]): string[] {
-	if (read.state !== "merged" || task.status !== "completed") return [];
-	const shared = tasks.some((t) => t !== task && isOpen(t.status) && boundBranchOf(t)?.ref === binding.ref && boundBranchOf(t)?.repo === binding.repo);
-	if (shared) return [];
+async function cleanupRead(task: Task, binding: BoundBranch, fresh = false) {
+	const read = await branchOf(binding, fresh);
+	const onBranch = task.status === "completed" && read.state === "merged" && !!binding.worktree && await checkedOutAt(binding.worktree, binding.ref);
+	return { read, onBranch };
+}
+
+/** Check the live bindings after the git reads; sharing only the path does not reserve the old branch. */
+function cleanupLines(task: Task, binding: BoundBranch, { read, onBranch }: Awaited<ReturnType<typeof cleanupRead>>, open: ReturnType<typeof openBindings>): string[] {
+	if (read.state !== "merged" || task.status !== "completed" || open.branches.has(`${binding.repo}\0${binding.ref}`)) return [];
 	const lines: string[] = [];
-	if (binding.worktree && existsSync(binding.worktree)) lines.push(`git -C ${q(binding.repo)} worktree remove ${q(binding.worktree)}`);
+	if (onBranch && binding.worktree && !open.worktrees.has(binding.worktree)) lines.push(`git -C ${q(binding.repo)} worktree remove ${q(binding.worktree)}`);
 	lines.push(`git -C ${q(binding.repo)} branch -d ${q(binding.ref)}`);
 	return lines;
 }
@@ -115,11 +128,11 @@ export async function branchLabels(tasks: readonly Task[]): Promise<Map<number, 
 }
 
 /** `get`'s lines for a bound todo: its branch line, and its cleanup lines when it has any. */
-export async function branchView(task: Task, tasks: readonly Task[]): Promise<string | undefined> {
+export async function branchView(task: Task): Promise<string | undefined> {
 	const binding = task.status === "deleted" ? undefined : boundBranchOf(task);
 	if (!binding) return undefined;
-	const read = await branchOf(binding);
-	return [`  ${branchLabel(binding, read)}`, ...cleanupLines(task, binding, read, tasks).map((line) => `    cleanup: ${sanitizeTerminalText(line)}`)].join("\n");
+	const state = await cleanupRead(task, binding);
+	return [`  ${branchLabel(binding, state.read)}`, ...cleanupLines(task, binding, state, openBindings()).map((line) => `    cleanup: ${sanitizeTerminalText(line)}`)].join("\n");
 }
 
 /** One bound todo in the reply to `todo:branches`. */
@@ -145,13 +158,14 @@ async function report(sessions: readonly string[], fresh: boolean): Promise<{ br
 		const tasks = getState(session).tasks;
 		return tasks.flatMap((task) => {
 			const binding = task.status === "deleted" ? undefined : boundBranchOf(task);
-			return binding ? [{ session, task, binding, tasks }] : [];
+			return binding ? [{ session, task, binding }] : [];
 		});
 	});
-	const reads = await mapLimited(found, ({ binding }) => branchOf(binding, fresh));
+	const reads = await mapLimited(found, ({ task, binding }) => cleanupRead(task, binding, fresh));
+	const open = openBindings();
 	return {
-		branches: found.map(({ session, task, binding, tasks }, i): BranchEntry => {
-			const read = reads[i];
+		branches: found.map(({ session, task, binding }, i): BranchEntry => {
+			const { read } = reads[i];
 			return {
 				session,
 				id: task.id,
@@ -165,7 +179,7 @@ async function report(sessions: readonly string[], fresh: boolean): Promise<{ br
 				...(read.state ? { state: read.state } : {}),
 				head: read.head,
 				...(read.error ? { error: read.error } : {}),
-				cleanup: cleanupLines(task, binding, read, tasks),
+				cleanup: cleanupLines(task, binding, reads[i], open),
 			};
 		}),
 	};

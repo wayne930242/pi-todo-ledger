@@ -106,7 +106,7 @@ export interface Check {
 	recorded?: VerdictRecord[];
 	/** A runner check: the runner that runs it, such as sb's train server. It has no `setup`, `commands` or `new`. */
 	runner?: string;
-	/** With `runner`: where the task holds the runner's outcome, a path under `metadata`, such as `metadata.sb.result`. */
+	/** With `runner`: the outcome's path below `metadata.<runner>`, such as `metadata.sb.result`. */
 	result?: string;
 }
 

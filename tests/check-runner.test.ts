@@ -75,6 +75,22 @@ test("a runner check is set as data, renders 'run by sb', and has no commands, s
 	}
 });
 
+test("a runner check can only read a result below its own metadata namespace, including on partial updates", async () => {
+	const h = load();
+	for (const path of ["metadata.mine.r", "metadata.sb", "metadata.sb2.result"]) {
+		const refused = await h.call({ action: "create", subject: "Bad result path", check: { runner: "sb", result: path } });
+		assert.match(text(refused), /^Error: .*metadata\.sb\./s, path);
+	}
+	const check = { runner: "sb", result: "metadata.sb.train.result" };
+	const made = await h.call({ action: "create", subject: "Nested result path", check });
+	assert.equal(made.isError, undefined, text(made));
+	for (const patch of [{ runner: "other" }, { result: "metadata.mine.r" }]) {
+		const refused = await h.call({ action: "update", id: 1, check: patch });
+		assert.match(text(refused), /^Error: .*metadata\.(?:sb|other)\./s);
+		assert.deepEqual(last(h).check, check);
+	}
+});
+
 test("a runner check's phase follows the outcome at its result path: passed shows it, failed arms it, void keeps it locked", async () => {
 	const h = load();
 	await h.call({ action: "create", subject: "Gate the train", check: RUNNER });

@@ -167,7 +167,7 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 				let content = done.content;
 				// A bound todo shows its branch's state (unpushed, pushed, merged, deleted), read lazily and cached (branch-state.ts).
 				if (result.op.kind === "get") {
-					const branch = await branchView(result.op.task, after.tasks);
+					const branch = await branchView(result.op.task);
 					if (branch) notes.push(branch);
 					const kidsView = await childrenView(result.op.task);
 					if (kidsView) notes.push(kidsView);

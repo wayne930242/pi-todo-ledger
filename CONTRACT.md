@@ -143,7 +143,10 @@ Added to version 1. A check that another runner runs, such as pi-straw-boss's tr
 "check": { "runner": "sb", "result": "metadata.sb.result" }
 ```
 
-- `result` names where the outcome lives, in the shape sb writes: `{ outcome: "passed" | "failed" | "void", head?, at }`, `head` a commit sha. The ledger reads only `outcome`, `head` and `at`, and validates nothing else there: the namespace's owner does.
+- `result` must name a field below `metadata.<runner>`, not the namespace itself or another runner's field.
+  The ledger reads only `outcome` (`passed`, `failed` or `void`), `head` (a commit sha) and `at` from that field.
+- The ledger does not require a guard on `result` or verify who wrote the outcome.
+  For example, sb guards `metadata.sb.result` in train sessions. In a session where the runner does not guard the field, an agent can record its own outcome, just as it can record its own verdict.
 - A runner check has no `setup`, `commands` or `new`; it may carry `verdicts`. Nothing is witnessed for it, and the agent runs nothing.
 - `runner` and `result` are set together, when the check is set, and lock with it: once the task is locked they cannot change, and a check cannot become or stop being a runner check.
 - Its phase: `draft` while unlocked; once locked, `locked` while the outcome is `void` (the runner will not show it), `shown` when the outcome is `passed` and every verdict is recorded as passing, else `armed`. On a bound task a `passed` outcome that names a `head` shows the check only when that is the bound branch's head; one with no `head` counts on the head.
@@ -528,10 +531,11 @@ Added to version 1 (Boss decision 5). `list` and `get` show each bound todo's br
 `list` shows a line under the todo, `branch: feat/parser pushed @ 5f0c2a9` (`merged into main @ …`, `deleted`, or why git could not tell), and `get` the same line with the todo's cleanup lines.
 The state is read when one of those calls, or sb's wrap, asks for it, never when the panel draws; a read serves `list` and `get` for 60 seconds. Each git command keeps the five-second limit, and one that gives no answer leaves the line saying so.
 
-**Cleanup lines.** For a todo that is `completed`, whose branch is `merged`, and that no open todo of the same list shares the branch with, the ledger gives the exact lines that clean up, in order:
+**Cleanup lines.** For a completed todo whose branch has merged, the ledger gives neither line if any open todo in any session held by this process records the same repo and ref.
+Otherwise it gives these lines in order, omitting the first if any open todo records the same worktree path or if git cannot confirm that the worktree is still on the recorded branch:
 
 ```sh
-git -C '<repo>' worktree remove '<worktree>'   # only while the recorded worktree exists
+git -C '<repo>' worktree remove '<worktree>'
 git -C '<repo>' branch -d '<ref>'
 ```
 

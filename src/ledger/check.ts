@@ -216,6 +216,10 @@ export function applyCheck(current: Task, input: CheckInput, now: string): Outco
 	if (input.result !== undefined) next.result = input.result;
 	for (const field of ["setup", "commands", "verdicts", "new"] as const) if (next[field]?.length === 0) delete next[field];
 	if ((next.runner === undefined) !== (next.result === undefined)) return { error: `${who}: check.runner and result go together: the runner, and the path under metadata where it writes its outcome` };
+	// Updates may set just one field: check the namespace after merging the runner and result.
+	if (next.runner && !next.result?.startsWith(`metadata.${next.runner}.`)) {
+		return { error: `${who}: check.result for runner ${next.runner} must name a field below "metadata.${next.runner}", such as "metadata.${next.runner}.result"` };
+	}
 	if (next.runner !== undefined && (next.commands?.length || next.setup?.length || next.new?.length)) {
 		return { error: `${who}: a runner check has no commands, setup or new: its runner (${next.runner}) runs it, and the ledger reads its outcome at ${next.result}` };
 	}
