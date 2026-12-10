@@ -1,11 +1,11 @@
 /**
  * Reads another session's file on this device for the nested ledger (CONTRACT.md, Nested ledger): the newest `todo/v1` snapshot, by a
  * bounded read from the file's end (a child reads its parent item this way on each check, so it must stay cheap), and, on demand, a
- * child's whole ledger: its list and its own witnessed runs on its current branch. Both are synchronous file reads, cached by the
- * file's size and modification time, and run no process.
+ * child's whole ledger: its list and its own witnessed runs on its current branch, read incrementally (R3C-F002: a large child journal
+ * must not stall a todo call). Both are synchronous file reads, cached by the file's size and modification time, and run no process.
  */
 
-import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import type { TodoSnapshotV1 } from "./contract.ts";
 import { SNAPSHOT_ENTRY_TYPE } from "./contract.ts";
 import { isSnapshotV1 } from "./schema.ts";
@@ -58,13 +58,13 @@ function lastLine<T>(file: string, size: number, pick: (line: string) => T | und
 	}
 }
 
-const tails = new Map<string, Stamp & { snapshot: TodoSnapshotV1 | undefined }>();
+const snapshots = new Map<string, Stamp & { snapshot: TodoSnapshotV1 | undefined }>();
 
 /** The newest valid `todo/v1` snapshot in session file `file`, or `undefined` when it has none (or cannot be read). */
 export function latestSnapshot(file: string): TodoSnapshotV1 | undefined {
 	const stamp = stampOf(file);
 	if (!stamp) return undefined;
-	const known = tails.get(file);
+	const known = snapshots.get(file);
 	if (known && same(known, stamp)) return known.snapshot;
 	let snapshot: TodoSnapshotV1 | undefined;
 	try {
@@ -80,7 +80,7 @@ export function latestSnapshot(file: string): TodoSnapshotV1 | undefined {
 	} catch {
 		snapshot = undefined;
 	}
-	tails.set(file, { ...stamp, snapshot });
+	snapshots.set(file, { ...stamp, snapshot });
 	return snapshot;
 }
 
@@ -95,51 +95,158 @@ export interface SessionLedger {
 	fails: Witness[];
 }
 
-type Entry = { type?: string; id?: string; parentId?: string | null; customType?: string; data?: unknown };
-const ledgers = new Map<string, Stamp & { ledger: SessionLedger | string }>();
+/** What the incremental reads have cost so far: bytes read from journals, and lines parsed as JSON. */
+export const tailStats = { bytes: 0, parsed: 0 };
+
+/** One entry of a journal, kept small: its place in the tree, and its data only when it is a ledger entry. */
+type Slim = { parentId: string | null; customType?: string; data?: unknown };
+
+/** What the reads of one journal have gathered, up to `offset`, the end of its last complete line. */
+interface Tail {
+	ino: number;
+	offset: number;
+	/** The bytes just before `offset`: when they change, the file was rewritten and is read again from the start. */
+	guard: Buffer;
+	header?: string;
+	entries: Map<string, Slim>;
+	last?: string;
+	stamp: Stamp;
+	ledger: SessionLedger | string;
+}
+
+const GUARD_BYTES = 64;
+const LEDGER_LINE = '"customType":"todo/';
+const LEDGER_TYPES = new Set<string>([SNAPSHOT_ENTRY_TYPE, WITNESS_ENTRY_TYPE, WITNESS_FAIL_ENTRY_TYPE]);
+/** pi writes an entry's `id` next to its `parentId`; a custom entry writes them after its data, others first. */
+const PAIR = /"id":"((?:[^"\\]|\\.)*)","parentId":(?:null|"((?:[^"\\]|\\.)*)")/g;
+const TYPE = /^\{"type":"([^"]+)"/;
+
+const tails = new Map<string, Tail>();
+
+/** Take one complete line into `tail`. Only the header, ledger entries, and a line whose id the cheap read cannot find are parsed. */
+function take(tail: Tail, line: string): void {
+	if (!line.trim()) return;
+	const ledger = line.includes(LEDGER_LINE);
+	if (ledger || line.includes('"type":"session"') || tail.header === undefined) {
+		let entry: { type?: string; id?: string; parentId?: string | null; customType?: string; data?: unknown };
+		try {
+			tailStats.parsed++;
+			entry = JSON.parse(line) as typeof entry;
+		} catch {
+			return; // Pi skips a malformed line too.
+		}
+		if (entry.type === "session") {
+			if (typeof entry.id === "string" && tail.header === undefined) tail.header = entry.id;
+			return;
+		}
+		if (typeof entry.id !== "string") return;
+		const kept = entry.type === "custom" && typeof entry.customType === "string" && LEDGER_TYPES.has(entry.customType);
+		tail.entries.set(entry.id, { parentId: entry.parentId ?? null, ...(kept ? { customType: entry.customType, data: entry.data } : {}) });
+		tail.last = entry.id;
+		return;
+	}
+	const type = TYPE.exec(line)?.[1];
+	const pairs = [...line.matchAll(PAIR)];
+	const pair = type === "custom" || type === "custom_message" ? pairs.at(-1) : pairs[0];
+	if (!pair) {
+		// No id where pi writes one: read the line whole, as before.
+		let entry: { type?: string; id?: string; parentId?: string | null };
+		try {
+			tailStats.parsed++;
+			entry = JSON.parse(line) as typeof entry;
+		} catch {
+			return;
+		}
+		if (entry.type === "session" || typeof entry.id !== "string") return;
+		tail.entries.set(entry.id, { parentId: entry.parentId ?? null });
+		tail.last = entry.id;
+		return;
+	}
+	const unescape = (text: string) => JSON.parse(`"${text}"`) as string;
+	const id = unescape(pair[1]);
+	tail.entries.set(id, { parentId: pair[2] === undefined ? null : unescape(pair[2]) });
+	tail.last = id;
+}
+
+/** Read `file` from `tail.offset` to `size`, taking each complete line; a line still being written waits for the next read. */
+function readOn(tail: Tail, fd: number, size: number): void {
+	let pos = tail.offset;
+	let carry = Buffer.alloc(0);
+	while (pos < size) {
+		const len = Math.min(CHUNK, size - pos);
+		const chunk = Buffer.alloc(len);
+		const got = readSync(fd, chunk, 0, len, pos);
+		if (got <= 0) break;
+		tailStats.bytes += got;
+		pos += got;
+		const data = carry.length ? Buffer.concat([carry, chunk.subarray(0, got)]) : chunk.subarray(0, got);
+		const end = data.lastIndexOf(10);
+		if (end < 0) {
+			carry = data;
+			continue;
+		}
+		for (const line of data.subarray(0, end).toString("utf8").split("\n")) take(tail, line);
+		carry = data.subarray(end + 1);
+		tail.offset = pos - carry.length;
+	}
+	const from = Math.max(0, tail.offset - GUARD_BYTES);
+	tail.guard = Buffer.alloc(tail.offset - from);
+	if (tail.guard.length) readSync(fd, tail.guard, 0, tail.guard.length, from);
+}
+
+/** Whether the bytes before `tail.offset` are still the ones the last read saw: the file grew by appends only. */
+function appended(tail: Tail, fd: number, ino: number, size: number): boolean {
+	if (tail.ino !== ino || size < tail.offset) return false;
+	const now = Buffer.alloc(tail.guard.length);
+	if (now.length) readSync(fd, now, 0, now.length, tail.offset - now.length);
+	return now.equals(tail.guard);
+}
+
+/** The session ledger `tail` holds: its newest snapshot and own witnessed runs on the branch that ends at its last entry. */
+function ledgerOf(file: string, tail: Tail): SessionLedger | string {
+	if (!tail.header) return `${file} has no session header`;
+	const branch: Slim[] = [];
+	const seen = new Set<string>();
+	let cursor = tail.last;
+	while (cursor !== undefined && !seen.has(cursor)) {
+		seen.add(cursor);
+		const entry = tail.entries.get(cursor);
+		if (!entry) break;
+		if (entry.customType) branch.push(entry);
+		cursor = entry.parentId ?? undefined;
+	}
+	branch.reverse();
+	const header = tail.header;
+	const own = (type: string) => branch.flatMap((e) => (e.customType === type && isWitness(e.data) && e.data.session === header ? [e.data] : []));
+	const snapshot = branch.findLast((e) => e.customType === SNAPSHOT_ENTRY_TYPE && isSnapshotV1(e.data))?.data as TodoSnapshotV1 | undefined;
+	return { id: header, ...(snapshot ? { snapshot } : {}), runs: own(WITNESS_ENTRY_TYPE), fails: own(WITNESS_FAIL_ENTRY_TYPE) };
+}
 
 /**
- * Session file `file` read whole: the newest snapshot and the session's own `todo/witness` and `todo/witness-fail` entries on the branch
- * that ends at its last entry. Entries a fork copied from another session (whose `data.session` is not this session's id) are left out.
- * Returns why it cannot be read instead.
+ * Session file `file`'s newest snapshot and the session's own `todo/witness` and `todo/witness-fail` entries on the branch that ends at
+ * its last entry. Entries a fork copied from another session (whose `data.session` is not this session's id) are left out. The read is
+ * bounded: an unchanged file is not read, a grown one only from where the last read stopped (unless the bytes before that point changed,
+ * when it starts over), and only the header and ledger entries are parsed whole. Returns why it cannot be read instead.
  */
 export function readSessionLedger(file: string): SessionLedger | string {
 	const stamp = stampOf(file);
 	if (!stamp) return `no session file ${file}`;
-	const known = ledgers.get(file);
-	if (known && same(known, stamp)) return known.ledger;
-	let ledger: SessionLedger | string;
+	const known = tails.get(file);
+	if (known && same(known.stamp, stamp)) return known.ledger;
+	let fd: number | undefined;
 	try {
-		const entries: Entry[] = [];
-		for (const line of readFileSync(file, "utf8").split("\n")) {
-			if (!line.trim()) continue;
-			try {
-				entries.push(JSON.parse(line) as Entry);
-			} catch {
-				// Pi skips a malformed line too.
-			}
-		}
-		const header = entries.find((e) => e.type === "session");
-		if (!header?.id) ledger = `${file} has no session header`;
-		else {
-			const byId = new Map(entries.filter((e) => e.id && e.type !== "session").map((e) => [e.id!, e]));
-			const branch: Entry[] = [];
-			const seen = new Set<string>();
-			let cursor = [...byId.values()].at(-1);
-			while (cursor && !seen.has(cursor.id!)) {
-				seen.add(cursor.id!);
-				branch.push(cursor);
-				cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
-			}
-			branch.reverse();
-			const own = (type: string) =>
-				branch.flatMap((e) => (e.type === "custom" && e.customType === type && isWitness(e.data) && e.data.session === header.id ? [e.data] : []));
-			const snapshot = branch.findLast((e) => e.type === "custom" && e.customType === SNAPSHOT_ENTRY_TYPE && isSnapshotV1(e.data))?.data as TodoSnapshotV1 | undefined;
-			ledger = { id: header.id, ...(snapshot ? { snapshot } : {}), runs: own(WITNESS_ENTRY_TYPE), fails: own(WITNESS_FAIL_ENTRY_TYPE) };
-		}
+		fd = openSync(file, "r");
+		const { ino } = fstatSync(fd);
+		const tail: Tail = known && appended(known, fd, ino, stamp.size) ? known : { ino, offset: 0, guard: Buffer.alloc(0), entries: new Map(), stamp, ledger: "" };
+		readOn(tail, fd, stamp.size);
+		tail.stamp = stamp;
+		tail.ledger = ledgerOf(file, tail);
+		tails.set(file, tail);
+		return tail.ledger;
 	} catch (error) {
-		ledger = `${file} cannot be read: ${error instanceof Error ? error.message : String(error)}`;
+		tails.delete(file);
+		return `${file} cannot be read: ${error instanceof Error ? error.message : String(error)}`;
+	} finally {
+		if (fd !== undefined) closeSync(fd);
 	}
-	ledgers.set(file, { ...stamp, ledger });
-	return ledger;
 }
