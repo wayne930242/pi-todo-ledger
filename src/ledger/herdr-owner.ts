@@ -10,10 +10,15 @@ import { runningGuard } from "./guards.ts";
 import { ANCHOR_MUST_NAME_A_COMMAND, BOUND_BRANCH, boundBranchOf, rebindRefusal } from "./head-evidence.ts";
 import { anchorParts, failuresOn, witnessesOn } from "./witness.ts";
 import { launchVerdict } from "./check-launch.ts";
+import { legacyCheck } from "./check.ts";
 import { checkFacts } from "./check-status.ts";
 import { renderCheckBlock } from "./check-view.ts";
 
 import { bindRun, history, runOfPath } from "./herdr-runs.ts";
+
+/** How a todo whose anchor is verdict-only gets a witnessed command instead. */
+const COMMAND_INSTEAD =
+	"To have a command witnessed instead, set check: { commands: [\"npm test\"] }, one command per entry (`npm test` and `npm run check`, not `npm test && npm run check`); after that its commands are locked, with one re-anchor allowed before their first witnessed run";
 
 const uid = /^t_[a-z2-7]{10}$/;
 const local = /^([a-f0-9]{8})#([1-9]\d*)$/i;
@@ -118,11 +123,15 @@ export function registerHerdrOwner(pi: ExtensionAPI, finish: FinishCall) {
 				const params = { action: "update", id: task.id, owner: herdr.name, metadata: { herdr, ...(rebind ? { [BOUND_BRANCH]: { ...boundBranch, ...(base ? { base } : {}) } } : {}) } };
 				const result = await finish(session, ctx.cwd, "update", params, before, applyTaskMutation(before, "update", params), undefined, undefined, undefined, "launch");
 				if (result.details.error) return warn(notice ? `${notice}; ${result.details.error}` : result.details.error);
-				// A bound todo completes only on a witnessed run of its anchor's command: say so now, while the anchor can still gain one.
+				// Say now, while the todo can still gain a command, how a bound todo without one completes: a prose anchor reads as a
+				// verdict-only check (Boss decision 3), legal on a bound todo; with no check at all it completes only while its branch gains no commits.
 				const after = getState(session).tasks.find((t) => t.id === task.id);
 				const binding = boundBranchOf(after);
 				if (binding && !after?.check && !anchorParts(after?.anchor)) {
-					const unnamed = `the todo is bound to branch ${binding.ref} but its anchor names no command in backticks: ${ANCHOR_MUST_NAME_A_COMMAND}. After that its commands are locked, with one re-anchor allowed before their first witnessed run`;
+					const verdicts = legacyCheck(after?.anchor)?.verdicts ?? [];
+					const unnamed = verdicts.length
+						? `the todo is bound to branch ${binding.ref} and its anchor names no command, so it reads as a verdict-only check: it completes once its verdict ${verdicts.map((v) => `${v.kind} (${v.text})`).join(", ")} is recorded as passing (update { id: ${after!.id}, verdict: { index: 0, who, result: "pass", head } }), and no run is asked of it. ${COMMAND_INSTEAD}`
+						: `the todo is bound to branch ${binding.ref} and has no check: it completes without one only while branch ${binding.ref} gains no commits since the launch. ${ANCHOR_MUST_NAME_A_COMMAND}. After that its commands are locked, with one re-anchor allowed before their first witnessed run`;
 					notice = notice ? `${notice}; ${unnamed}` : unnamed;
 				}
 				// The launch's check: its instructions as the binding left it, or why the repository refuses its commands (check-launch.ts).

@@ -141,6 +141,7 @@ After every call that changes the list, the extension appends a custom session e
 ```
 
 `data` matches the schema's root: `v`, every task in id order including tombstones, and `nextId`, the id the next created task receives.
+In a child session launched on a todo it also carries `parent: { session, item }` (see [Nested ledger](#nested-ledger)); every later snapshot of that session repeats it, and no import or copy brings another session's `parent`.
 Each entry holds the whole list, so a reader needs only the newest one.
 
 To read the current list, walk `ctx.sessionManager.getBranch()` and keep the newest entry whose `customType` is `todo/v1` and whose `data` matches the schema.
@@ -264,6 +265,39 @@ The ledger's own launch hook puts the same verdict on the launch's result: after
 Each `todo:changed` payload and each `todo/v1` snapshot holds the session's whole current list.
 A consumer replaces its copy of that session's list with it every time.
 It never merges tasks by `sessionId` and `id`: after `clear` or a branch switch, the same id names a different task, and a merge would keep tasks that no longer exist or attach old fields to new tasks.
+
+## Nested ledger
+
+Added to version 1. A subagent launched on a todo keeps its own list, linked to that todo: the parent item is the child's root, never copied, and each side reads the part of the other that concerns it.
+
+**The parent link.** At a launch or resume with `item`, pi-straw-boss sets two variables in the child's environment, both or neither, beside `PI_SUBAGENT_SESSION` (the child's own session file) and `PI_SUBAGENT_ID` (the run id):
+
+| Variable | Value |
+| --- | --- |
+| `PI_SUBAGENT_PARENT_ITEM` | The parent todo's uid (`t_…`). `<session8>#<id>` is accepted too. |
+| `PI_SUBAGENT_PARENT_SESSION` | The absolute path of the parent's session file. |
+
+At session start the child's ledger, its only writer, writes `parent: { session, item }` on its snapshot once. The variables apply only to a session with a session file that `PI_SUBAGENT_SESSION`, when set, names.
+A later start with the same values (a resume) keeps the link; one naming another parent is refused, and the child's `list` and `get` show a `Parent link:` note saying so. One variable without the other, an item that is no uid or `<session8>#<id>`, or a relative session path link nothing, with the same note. Without the variables the list behaves as before.
+
+**The child's header.** A child's `list` and `get` open with the parent item, read-only: its subject, status and [rendered instructions](#task-check), with its phase as the child's own witnessed runs stand, read from the newest `todo/v1` snapshot in the parent's session file (a read bounded from the file's end) by uid. One line says that the child's todos only subdivide the parent item: a child todo exists only for a step smaller than the item, with a check that covers that step; a child doing the whole item creates none and works the parent's check. The parent item is never a task of the child's list, and an edit of the parent's check shows at the child's next read.
+
+**Rollup files.** The child's ledger writes one file, by atomic rename, after each change of its list or witnessed runs, and once at session start:
+
+```text
+<agentDir>/todo-ledger/rollup/<parentUid>/<childSessionId>.json
+{ "v": 1, "parent": { "session": "…", "item": "t_…" }, "run": "<run id or null>",
+  "done": 3, "total": 5, "phase": "armed", "head": "<40 hex or null>", "at": "<ISO UTC>" }
+```
+
+- `<agentDir>` is `PI_CODING_AGENT_DIR` when set, else `~/.pi/agent`. `<parentUid>` is the parent todo's uid (resolved from `<session8>#<id>` when the link names one; a parent todo without a uid gets no rollup). `run` is `PI_SUBAGENT_ID`.
+- `done` and `total` count the child's completed and non-deleted todos. `phase` is the parent check's phase, and `head` its bound branch's head, as the child's own witnessed runs stand (Boss decision 7); a child with no todos writes `total: 0`. A parent item that cannot be read gives `phase: "none"` and `head: null`. The schema's `$defs/rollup` is the exact shape.
+- The parent's ledger removes the files of a todo's children that name its session when the todo moves to `completed` or `deleted`, or a `clear` removes it.
+- A reader lists `rollup/<parentUid>/` and ignores a file whose `parent.session` is not its own session file. It never opens a child's session to draw a rollup. The files stay on the device.
+
+**The parent's view.** The parent's `list` shows one line under a launched todo (`child: 3/5, shown`; `children: 3/5 shown, 0/0 armed` for several), and its panel the same after the task's row, read from the rollup directory and cached by its modification time. `get` on the todo expands it on demand: for each session file its launches recorded (`metadata.herdr.runs[].session` and `also`), the child's todos with their check phases, and its witnessed runs, passing and failing, with their heads.
+
+**A child's witnessed runs count for the parent (Boss decision 7).** A child's ledger watches its runs for the open bound parent item as for a todo of its own, so a run of the parent's check commands on the parent's bound head is recorded in the child's session as a [`todo/witness`](#witnessed-runs-todowitness) entry naming the parent's binding, and a failing run of a `new` command as `todo/witness-fail`. When the parent completes the todo, or shows its check on `get`, the ledger reads those entries from the session files its launches recorded, keeping only the entries whose `session` is that file's own session: they count as the parent's own runs. The completion names the child session that ran them. A relayed claim, a child's `evidence` and a report never count.
 
 ## 3. Namespaces
 
@@ -424,7 +458,7 @@ An `update` that moves a bound todo to `completed` reads the branch, after the n
 - A todo with no check (and no anchor) completes only while its branch has no commits of its own since the binding's `start`: its head is the start or an ancestor of it. The result says it completed without a check. A binding made by hand has no `start`, so its todo needs a check.
 - A todo whose check has commands commits only if one of these holds:
 
-1. The branch exists and the session witnessed every command of the check on its current head, each `new` command was seen failing first (see [Task check](#task-check)), and every verdict is recorded as passing. A witness for this binding (`repo`, `ref`, full head sha) needs no hand-written evidence. An explicit passing entry can also identify a witnessed run on the same commit, as below.
+1. The branch exists and the session, or a child launched on the todo ([Nested ledger](#nested-ledger)), witnessed every command of the check on its current head, each `new` command was seen failing first (see [Task check](#task-check)), and every verdict is recorded as passing. A witness for this binding (`repo`, `ref`, full head sha) needs no hand-written evidence. An explicit passing entry can also identify a witnessed run on the same commit, as below.
 2. The branch exists, the base holds its head (`git merge-base --is-ancestor`), and the base holds a tested commit of the branch's own work, defined below.
 3. The branch no longer exists (deleted after a merge), and the base holds a tested commit of the branch's own work.
 
@@ -538,7 +572,7 @@ These do not count:
 
 When a bound todo completes, it is judged against its check (or anchor) as it stood before the completing call.
 The commands it reads are the check's `commands`, or a legacy anchor's command parts.
-A bound legacy anchor with no command part reads as a verdict-only check: it completes when its verdict is recorded, never on a run. A launch that binds such a todo says so on its result, and how to name a command.
+A bound legacy anchor with no command part reads as a verdict-only check: it completes when its verdict is recorded, never on a run. A launch that binds such a todo says so on its result, and how to name a command instead; one that binds a todo with no anchor or check says it completes without one only while its branch gains no commits.
 A recorded run on the bound head counts directly for the anchor parts it ran. The caller need not copy its command or sha into `evidence`.
 A passing evidence entry can identify a witnessed run for a merged commit or a binding moved to another clone. A pointer counts only when:
 
@@ -561,12 +595,12 @@ The same rule reads each entry of a check's `commands` and `setup`, written with
 
 The rest of this section is the legacy rule for an anchor set through the `anchor` parameter on a task without a check; a check's commands follow [locking](#task-check), which allows one recorded re-anchor.
 While a bound todo is open, a `todo` call cannot change its anchor's command parts. Text around the same spans may change. An anchor with no part may gain parts once, so a todo bound with a prose anchor can still name its check; after that the parts stay. The update that does so says on its result that the anchor's command was set after binding.
-A launch that binds a todo whose anchor has no part says so on its result, so the launcher can set the command before the worker finishes.
+A launch that binds a todo whose anchor has no part says on its result that it reads as a verdict-only check, so the launcher can record the verdict or set the command before the worker finishes.
 That one edit is no weaker than the alternative: a todo that could not gain a command would be deleted and redone unbound, with no check at all. The anchor stays visible on the todo.
 
 #### Sessions and persistence
 
-Only the session that ran the command counts it: the ledger skips an entry whose `data.session` is not the session's id, so the entries a fork copies from its parent count for the parent, not the fork, and a subagent's runs never count for its launcher.
+Only the session that ran the command counts it: the ledger skips an entry whose `data.session` is not the session's id, so the entries a fork copies from its parent count for the parent, not the fork. A subagent's runs count for its launcher only as the [nested ledger](#nested-ledger) says: its own entries of the launched todo's check, read from its session file.
 Only entries on the session's current branch count. They persist with the session: replay and `/reload` read them and judge nothing again.
 The ledger owns `metadata.witnessed`: a `todo` call or import that sets it is refused (`metadata.witnessed refused #<id>: …`), and no `todo:namespace` registration replaces that validator.
 Todos without a binding ignore all of this; their evidence stays as described in [Task](#task).

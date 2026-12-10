@@ -1,7 +1,7 @@
 import { SNAPSHOT_ENTRY_TYPE } from "../ledger/contract.ts";
 import { isSnapshotV1 } from "../ledger/schema.ts";
 import { LEGACY_STATE_ENTRY_TYPE, type Task, type TaskDetails, type TaskStatus, TOOL_NAME } from "../tool/types.ts";
-import { EMPTY_STATE, type TaskState } from "./state.ts";
+import { EMPTY_STATE, type ParentLink, type TaskState } from "./state.ts";
 import { withLegacyGraph } from "./state-reducer.ts";
 
 const TASK_STATUSES: ReadonlySet<unknown> = new Set<TaskStatus>(["pending", "in_progress", "completed", "deleted"]);
@@ -39,9 +39,11 @@ export function isTaskDetails(value: unknown): value is TaskDetails {
 }
 
 /** Fresh `TaskState` from a persisted snapshot — deep-copies the tasks so replay never aliases branch data. */
-export function stateOf(details: { tasks: Task[]; nextId: number }, receivedMoves?: string[]): TaskState {
+export function stateOf(details: { tasks: Task[]; nextId: number; parent?: ParentLink }, receivedMoves?: string[]): TaskState {
+	const parent = details.parent;
 	return { tasks: structuredClone(details.tasks).map(withLegacyGraph), nextId: details.nextId,
-		...(receivedMoves && { receivedMoves: [...receivedMoves] }) };
+		...(receivedMoves && { receivedMoves: [...receivedMoves] }),
+		...(parent && typeof parent.session === "string" && typeof parent.item === "string" && { parent: { session: parent.session, item: parent.item } }) };
 }
 
 /**

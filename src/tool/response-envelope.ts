@@ -9,19 +9,24 @@ import type { Task, TaskAction, TaskDetails, TaskMutationParams } from "./types.
 /**
  * Compact `list` row for the caller. The widget and /todos use the tree layout instead.
  */
-function formatListLine(t: Task): string {
+function formatOne(t: Task, rollup?: RollupLine): string {
 	if (t.moved) return `[moved] #${t.id} ${sanitizeTerminalText(t.subject)} → ${sanitizeTerminalText(t.moved.to)} (${sanitizeTerminalText(t.moved.at)})`;
 	const block = t.blockedBy?.length ? ` ⛓ ${t.blockedBy.map((id) => `#${id}`).join(",")}` : "";
 	const form = t.status === "in_progress" && t.activeForm ? ` (${sanitizeTerminalText(t.activeForm)})` : "";
-	return `[${t.status}] #${t.id} ${sanitizeTerminalText(t.subject)}${form}${block}${resultSuffix(t)}`;
+	const kids = rollup?.(t);
+	return `[${t.status}] #${t.id} ${sanitizeTerminalText(t.subject)}${form}${block}${resultSuffix(t)}${kids ? `\n    ${kids}` : ""}`;
 }
+
+/** The one rollup line of a launched todo's children (ledger/rollup-read.ts), shown under it in `list`. */
+type RollupLine = (t: Task) => string | undefined;
 
 /**
  * `list` body. When an open task names a graph, open tasks are grouped under
  * `<graph>:` headers in first-seen order, then `no graph:`, then `closed:` for
  * the rest; otherwise one line per task in id order.
  */
-function formatList(view: readonly Task[]): string {
+function formatList(view: readonly Task[], rollup?: RollupLine): string {
+	const formatListLine = (t: Task) => formatOne(t, rollup);
 	if (!view.some((t) => isOpen(t) && t.graph)) return view.map(formatListLine).join("\n");
 	const groups = new Map<string, Task[]>();
 	const closed: Task[] = [];
@@ -76,7 +81,7 @@ function formatGetLines(task: Task, state: TaskState): string {
  * Pure formatter: `(op, state) → string`. Closed switch on `op.kind` —
  * adding a new `Op` variant fails to compile here until a branch is added.
  */
-export function formatContent(op: Op, state: TaskState): string {
+export function formatContent(op: Op, state: TaskState, rollup?: RollupLine): string {
 	switch (op.kind) {
 		case "create": {
 			// Defensive — each `op.taskIds` entry resolves on the success path.
@@ -113,7 +118,7 @@ export function formatContent(op: Op, state: TaskState): string {
 			let view = state.tasks;
 			if (!op.includeDeleted) view = view.filter((t) => t.status !== "deleted" || t.moved);
 			if (op.statusFilter) view = view.filter((t) => t.status === op.statusFilter);
-			return view.length === 0 ? "No tasks" : formatList(view);
+			return view.length === 0 ? "No tasks" : formatList(view, rollup);
 		}
 		case "get":
 			return formatGetLines(op.task, state);

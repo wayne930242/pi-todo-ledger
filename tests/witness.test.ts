@@ -417,7 +417,9 @@ test("a bound anchor without a command may gain one once, then its commands stay
 	assert.ok(text(done).includes(`witnessed: "npm test" on ${r0.head.slice(0, 12)} in ${r0.wt}`), `the completion echoes the check used (R4-F002): ${text(done)}`);
 });
 
-test("a launch that binds a todo whose anchor names no command warns the launcher (R3-F001)", async (t) => {
+// Boss decision 3: a prose anchor reads as a verdict-only check, which is legal on a bound todo; the launch says so, and how to name a
+// command instead. A todo with no anchor or check is told it completes without one only while its branch gains no commits.
+test("a launch that binds a todo whose anchor names no command says it reads as a verdict-only check (R3-F001)", async (t) => {
 	const r0 = repo(t);
 	const h = load({ cwd: r0.main });
 	await h.call({ action: "create", subject: "Port", anchor: "tests pass" });
@@ -428,9 +430,22 @@ test("a launch that binds a todo whose anchor names no command warns the launche
 		details: { id: "run-1", name: "worker", status: "started", item }, content: [{ type: "text", text: "started" }], isError: false,
 	})) as { content: Array<{ text?: string }> };
 	const said = result.content.map((c) => c.text ?? "").join("\n");
-	assert.match(said, /anchor names no command in backticks/);
-	assert.match(said, /one command per code span/);
+	assert.doesNotMatch(said, /anchor names no command in backticks/);
+	assert.match(said, /reads as a verdict-only check/);
+	assert.match(said, /once its verdict other \(tests pass\) is recorded as passing/);
+	assert.match(said, /one command per (code span|entry)/);
 	assert.ok(said.includes("feat/x"), said);
+
+	const bare = load({ cwd: r0.main });
+	await bare.call({ action: "create", subject: "Plan" });
+	const plan = last(bare).uid as string;
+	await bare.fire("tool_call", { toolName: "subagent", toolCallId: "launch", input: { item: plan, cwd: r0.wt } });
+	const none = (await bare.fire("tool_result", {
+		toolName: "subagent", toolCallId: "launch", input: { item: plan, cwd: r0.wt },
+		details: { id: "run-2", name: "planner", status: "started", item: plan }, content: [{ type: "text", text: "started" }], isError: false,
+	})) as { content: Array<{ text?: string }> };
+	const told = none.content.map((c) => c.text ?? "").join("\n");
+	assert.match(told, /has no check: it completes without one only while branch feat\/x gains no commits/);
 });
 
 test("a run counts only for the branch checked out where it ran (R2-F001)", async (t) => {

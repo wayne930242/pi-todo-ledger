@@ -127,6 +127,8 @@ interface Proof {
 	runs: readonly Witness[];
 	fails: readonly Witness[];
 	records: readonly VerdictRecord[] | undefined;
+	/** The completing session: a run another session witnessed is a child's, launched on the todo (Boss decision 7). */
+	self?: string;
 }
 
 const verdictName = (v: { kind: string; text: string }) => `${v.kind} (${v.text})`;
@@ -189,8 +191,11 @@ async function judgeRead(task: Task, req: Requirement, unrecorded: Requirement["
 	const cov = coverage(task.evidence ?? [], req.commands, runs, (h) => h.sha === head && h.ref === binding.ref && h.repo === binding.repo);
 	const shas = cov.tested;
 	const accept = (sha: string) => {
-		const checks = cov.used(sha).map((r) => `"${r.command}" on ${sha.slice(0, 12)}${r.checkout ? ` in ${r.checkout}` : ""}`);
-		report(sanitizeTerminalText(`#${task.id} completed on runs this session witnessed: ${checks.slice(0, MAX_LISTED).join("; ")}${checks.length > MAX_LISTED ? ` and ${checks.length - MAX_LISTED} more` : ""}.`));
+		const used = cov.used(sha);
+		const child = (session: string) => proof.self !== undefined && session !== proof.self;
+		const checks = used.map((r) => `"${r.command}" on ${sha.slice(0, 12)}${r.checkout ? ` in ${r.checkout}` : ""}${child(r.session) ? ` by child session ${r.session.slice(0, 8)}` : ""}`);
+		const who = used.some((r) => child(r.session)) ? "witnessed runs of this session and the children it launched on it" : "runs this session witnessed";
+		report(sanitizeTerminalText(`#${task.id} completed on ${who}: ${checks.slice(0, MAX_LISTED).join("; ")}${checks.length > MAX_LISTED ? ` and ${checks.length - MAX_LISTED} more` : ""}.`));
 		return undefined;
 	};
 	const missingBase = `the repository has no base ${base.name} to show it merged`;
@@ -302,6 +307,7 @@ export async function headEvidenceRefusal(
 	runs: () => readonly Witness[] = () => [],
 	report: (note: string) => void = () => {},
 	fails: () => readonly Witness[] = () => [],
+	self?: string,
 ): Promise<string | undefined> {
 	if (op.kind === "create" && writer === "tool") {
 		for (const id of op.taskIds) {
@@ -341,7 +347,7 @@ export async function headEvidenceRefusal(
 	// may record a verdict.
 	const judged: Task = { ...next, anchor: prev.anchor, ...(prev.check ? { check: prev.check } : {}) };
 	if (!prev.check) delete judged.check;
-	const reason = binding ? await judge(judged, binding, { runs: runs(), fails: fails(), records: next.check?.recorded }, report) : undefined;
+	const reason = binding ? await judge(judged, binding, { runs: runs(), fails: fails(), records: next.check?.recorded, ...(self === undefined ? {} : { self }) }, report) : undefined;
 	return reason && sanitizeTerminalText(reason);
 }
 

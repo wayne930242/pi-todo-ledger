@@ -7,6 +7,7 @@ On top of them it publishes a bookkeeping contract, [CONTRACT.md](CONTRACT.md):
 - **Snapshot entry.** Every change appends a `todo/v1` entry with the whole list to the session branch. Its shape is fixed by [`schema/todo-v1.schema.json`](schema/todo-v1.schema.json).
 - **Change event.** `todo:changed` on `pi.events` carries `{ v: 1, sessionId, tasks }` after every change and when a session's list is restored.
 - **Check probe.** A launcher emits `todo:check` with `{ v: 1, item, cwd, out? }` before it binds a todo; the ledger fills `out` synchronously with the todo's check instructions, or why the launch's repository refuses its commands.
+- **Nested ledger.** A subagent launched on a todo links its own list to that todo (`parent` on its snapshot), shows the todo as a read-only header, and writes a small rollup file the parent shows as one line (`child: 3/5, shown`); `get` on the parent expands the child's todos and witnessed runs.
 - **Namespace validators.** An extension that owns `metadata.<ns>` registers a validator with `todo:namespace`; the tool runs it before committing and returns its refusal as a tool error.
 - **Change guards.** An extension that must approve whole calls (including creates without metadata, batches, deletes, and `clear`) registers an async guard with `todo:guard`; the tool awaits it before committing.
 - **Stable identity.** Each new task gets a `uid` that survives replay and import. Imported tasks also name their source session when the snapshot records it.
@@ -84,10 +85,10 @@ The batch may start with `test "$(git rev-parse HEAD)" = <full-sha>` after the o
 Completing a bound todo lists the witnessed runs that tested it.
 A bound todo whose check has only verdicts (or whose anchor names no command) completes once each verdict is recorded as passing, with no run. A bound todo with no check completes only while its branch has no commits since the launch's start.
 A bound todo with commands also needs its verdicts recorded and each `new` command seen failing first.
-A bound anchor without a command may gain its commands once (a launch into a worktree warns when it binds such a todo); after that they cannot change while the todo is open.
+A bound anchor without a command may gain its commands once (a launch into a worktree that binds such a todo says it reads as a verdict-only check, and how to name a command instead); after that they cannot change while the todo is open.
 A clean linked worktree of the same repository counts, even with a detached HEAD at the bound commit.
 If you need to switch commits, do so in a separate call before running the check; do not pipe the check to `tail`, whose success can hide a failure.
-A run that failed, a run on another commit or in another session such as a worker's, and a result an agent relays do not count.
+A run that failed, a run on another commit or in another session, and a result an agent relays do not count. The one exception is a child launched on the todo: its own witnessed run of the todo's commands on the bound head counts for it (below).
 Otherwise the ledger refuses the completion, names the head, and asks the agent to run the anchor itself on it.
 A launched branch merged into its base completes without evidence on its head only when the base also holds a commit made after launch and tested by a recorded run.
 If work merges into `develop` before release, run `git config --local pi-todo-ledger.base develop` in that repository (inside the submodule if it has its own branches).
@@ -100,6 +101,17 @@ There is no force flag; deleting the todo stays allowed.
 If the work was abandoned, set `status` to `"completed"` and `metadata.void` to `{ "why": "Superseded by round 2" }` in the same update to close it without claiming a pass.
 To bind a todo by hand, set `metadata.boundBranch` to `{ "repo": "<path in the repository>", "ref": "<branch>" }`; such a binding completes only on evidence for the head.
 Todos without a binding complete as before.
+
+### Nested ledger
+
+A subagent launched on a todo keeps its own list, linked to that todo, so neither side copies the other's work (see [Nested ledger](CONTRACT.md#nested-ledger)).
+pi-straw-boss sets `PI_SUBAGENT_PARENT_ITEM` (the todo's uid) and `PI_SUBAGENT_PARENT_SESSION` (the parent's session file) at a launch or resume with `item`; the child's ledger writes `parent: { session, item }` once on its snapshot, keeps it on a resume with the same values, and refuses another with a note.
+The child's `list` and `get` open with the parent item, read from the parent's session file and never copied: its subject, status and check instructions.
+The child's own todos only subdivide that item; a child doing the whole item creates none and works the parent's check.
+After each change of its list or witnessed runs, the child writes `<agent dir>/todo-ledger/rollup/<parent uid>/<child session>.json` with its done and total counts and the parent check's phase as its runs stand.
+The parent's `list` and panel show one line on the launched todo (`child: 3/5, shown`); `get` on it reads the child's todos, their phases and its witnessed runs from the child's session file.
+A child's witnessed run of the parent's own check commands on the bound head counts for the parent's completion, as does a witnessed failing run of a `new` command; a relayed claim never does.
+The rollup files are removed when the parent todo completes or is deleted, and stay on this device.
 
 The panel lists each task's live bound runs under it.
 A run that belongs to no task, such as a scout sent out on the side, is listed under an `Other workers` group (`其他 worker` in zh-TW) after the tasks, in the same row format; the panel shows that group even when the list is empty.

@@ -17,11 +17,36 @@
           "items": { "$ref": "#/$defs/task" }
         },
         "receivedMoves": { "description": "Move files already appended on this branch, including before a clear.", "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/moveId" } },
+        "parent": { "$ref": "#/$defs/parentLink" },
         "nextId": {
           "description": "Id the next created task receives.",
           "type": "integer",
           "minimum": 1
         }
+      }
+    },
+    "parentLink": {
+      "description": "In a child session launched on a todo: that todo. session is the absolute path of the launcher's session file; item is the todo's uid, or <session8>#<id>. Written once, from the launch.",
+      "type": "object",
+      "required": ["session", "item"],
+      "properties": {
+        "session": { "type": "string", "minLength": 1 },
+        "item": { "type": "string", "minLength": 1 }
+      }
+    },
+    "rollup": {
+      "description": "A rollup file <agentDir>/todo-ledger/rollup/<parentUid>/<childSessionId>.json, written by the child's ledger only. done and total count the child's todos (tombstones aside); phase is the parent check's phase as the child's witnessed runs stand; head the parent's bound branch head it read.",
+      "type": "object",
+      "required": ["v", "parent", "run", "done", "total", "phase", "head", "at"],
+      "properties": {
+        "v": { "const": 1 },
+        "parent": { "$ref": "#/$defs/parentLink" },
+        "run": { "type": ["string", "null"] },
+        "done": { "type": "integer", "minimum": 0 },
+        "total": { "type": "integer", "minimum": 0 },
+        "phase": { "enum": ["none", "draft", "locked", "armed", "shown"] },
+        "head": { "type": ["string", "null"], "pattern": "^[0-9a-f]{40,64}$" },
+        "at": { "type": "string" }
       }
     },
     "moveId": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" },

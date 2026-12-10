@@ -7,7 +7,7 @@
  * Changing anything here is a breaking change of the contract version.
  */
 
-import type { TaskState } from "../state/state.ts";
+import type { ParentLink, TaskState } from "../state/state.ts";
 import type { Task } from "../tool/types.ts";
 
 export const CONTRACT_VERSION = 1;
@@ -37,6 +37,8 @@ export interface TodoSnapshotV1 {
 	tasks: Task[];
 	nextId: number;
 	receivedMoves?: string[];
+	/** Set in a child session launched on a todo: that todo, in its launcher's session file. */
+	parent?: ParentLink;
 }
 
 /** Payload of `todo:changed`. */
@@ -112,7 +114,8 @@ export function copyTasks(tasks: readonly Task[]): Task[] {
 
 export function toSnapshot(state: TaskState, sessionId: string): TodoSnapshotV1 {
 	return { v: CONTRACT_VERSION, sessionId, tasks: copyTasks(state.tasks), nextId: state.nextId,
-		...(state.receivedMoves && { receivedMoves: [...state.receivedMoves] }) };
+		...(state.receivedMoves && { receivedMoves: [...state.receivedMoves] }),
+		...(state.parent && { parent: { ...state.parent } }) };
 }
 
 export function toChangedEvent(sessionId: string, state: TaskState): TodoChangedEventV1 {

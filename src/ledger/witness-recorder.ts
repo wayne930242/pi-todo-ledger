@@ -25,6 +25,8 @@ import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import { cleanAt, commitOf, commonDirOf, GitReadError, headAt, statusAt } from "./git-branch.ts";
 import { commandsOf, requirementOf } from "./check.ts";
 import { unwrapHeavy } from "./sb-wrapper.ts";
+import { openParentTask } from "./parent-link.ts";
+import { writeRollup } from "./rollup.ts";
 import { type BoundBranch, boundBranchOf } from "./head-evidence.ts";
 import { type CheckRun, inspectCheckRun, matchSteps, MAX_WITNESSED_COMMAND, mentionedParts, parseRun, WITNESS_ENTRY_TYPE, WITNESS_FAIL_ENTRY_TYPE, type Witness, type WitnessHead } from "./witness.ts";
 
@@ -73,8 +75,14 @@ interface OpenAnchor {
 	fresh: string[];
 }
 
+/**
+ * The open bound todos whose check a run of this session may show: its own, and the parent item a child was launched on (read from the
+ * parent's session file), whose check its witnessed runs show for the parent (Boss decision 7).
+ */
 function openAnchors(session: string): OpenAnchor[] {
-	return getState(session).tasks.flatMap((task) => {
+	const state = getState(session);
+	const parent = openParentTask(state.parent);
+	return [...state.tasks, ...(parent ? [parent] : [])].flatMap((task) => {
 		const binding = task.status === "pending" || task.status === "in_progress" ? boundBranchOf(task) : undefined;
 		const parts = binding && commandsOf(task);
 		if (!binding || !parts) return [];
@@ -219,6 +227,8 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 			command: run.command, at: new Date().toISOString(), checkout: run.dir, heads, ...(exitCode ? { exitCode } : {}),
 		};
 		pi.appendEntry(exitCode ? WITNESS_FAIL_ENTRY_TYPE : WITNESS_ENTRY_TYPE, entry);
+		// A child's rollup follows its witnessed runs too.
+		return writeRollup(run.session);
 	};
 	const exitOf = (code: unknown) => (typeof code === "number" && Number.isSafeInteger(code) && code > 0 ? code : undefined);
 
@@ -307,7 +317,7 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 			const heads = await confirmRed(run);
 			if (!Array.isArray(heads) || listGeneration(run.session) === undefined) return;
 			try {
-				witness(run, heads, failed);
+				await witness(run, heads, failed);
 			} catch { /* a stale extension context: the session was replaced */ }
 			return;
 		}
@@ -316,7 +326,7 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 		// A session shut down meanwhile has no list to record on.
 		if (!Array.isArray(heads) || listGeneration(run.session) === undefined) return;
 		try {
-			witness(run, heads);
+			await witness(run, heads);
 		} catch { /* a stale extension context: the session was replaced */ }
 	});
 
@@ -338,12 +348,19 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 			// A failing run counts only as the red run of a `new` command, run alone.
 			if ("note" in read || !read.reds.length) return;
 			const red = await confirmRed(read);
-			return Array.isArray(red) ? witness(read, red, failed) : say(session, event, red);
+			if (Array.isArray(red)) {
+				await witness(read, red, failed);
+				return;
+			}
+			return say(session, event, red);
 		}
 		if (event.isError) return;
 		if (record(out) && out.exit_code !== undefined && out.exit_code !== 0) return;
 		const result = "note" in read ? read : await confirm(read);
-		if (Array.isArray(result)) return witness(read as Capture, result);
+		if (Array.isArray(result)) {
+			await witness(read as Capture, result);
+			return;
+		}
 		return say(session, event, result);
 	});
 }

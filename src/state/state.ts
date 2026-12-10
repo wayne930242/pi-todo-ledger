@@ -15,6 +15,14 @@ export interface TaskState {
 	nextId: number;
 	/** Once per branch, including after clear. Never imported from another session. */
 	receivedMoves?: string[];
+	/** The todo this session's list subdivides: set once from a launch (ledger/parent-link.ts). Never imported from another session. */
+	parent?: ParentLink;
+}
+
+/** A child session's link to the todo it was launched on: the parent's session file and the todo's uid (or `<session8>#<id>`). */
+export interface ParentLink {
+	session: string;
+	item: string;
 }
 
 export const EMPTY_STATE: TaskState = { tasks: [], nextId: 1 };

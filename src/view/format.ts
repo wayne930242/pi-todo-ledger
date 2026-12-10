@@ -3,6 +3,8 @@ import { Text } from "@earendil-works/pi-tui";
 import { formatStatusLabel } from "../state/i18n-bridge.ts";
 import { selectTaskSubjectById } from "../state/selectors.ts";
 import type { TaskState } from "../state/state.ts";
+import { getActiveRenderSession } from "../state/store.ts";
+import { rollupLabel } from "../ledger/rollup-read.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { Task, TaskAction, TaskDetails, TaskMutationParams, TaskStatus } from "../tool/types.ts";
 import type { PlanRow } from "./plan.ts";
@@ -95,6 +97,9 @@ export function formatPlanTaskLine(t: Task, theme: Theme, showId: boolean, row?:
 	if (row?.resumeParent !== undefined) line += ` ${theme.fg("dim", `↳ #${row.resumeParent}`)}`;
 	const blockers = row?.otherBlockers ?? t.blockedBy;
 	if (blockers?.length) line += ` ${theme.fg("muted", `⛓ ${blockers.map(id => `#${id}`).join(",")}`)}`;
+	// The nested ledger: one rollup of the children launched on the todo, never their todos.
+	const kids = rollupLabel(getActiveRenderSession(), t);
+	if (kids) line += ` ${theme.fg("muted", kids)}`;
 	return line;
 }
 

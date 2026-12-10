@@ -11,6 +11,7 @@ import { type BindingWriter, headEvidenceRefusal } from "./head-evidence.ts";
 import { reviewCheckSet } from "./check-set.ts";
 import type { Witness } from "./witness.ts";
 import { changedTasks, type NamespaceRegistry } from "./namespaces.ts";
+import { dropRollups, writeRollup } from "./rollup.ts";
 
 // If even the physical snapshot cannot be read back, no writer using this process's live slot may replace it.
 const fenced = new Set<string>();
@@ -50,7 +51,7 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 		const refusal =
 			namespaces.check(changedTasks(result.op, input, result.state, before)) ??
 			set.refusal ??
-			(await headEvidenceRefusal(result.op, before, result.state, input, writer, runs, (note) => { witnessNote = note; }, fails)) ??
+			(await headEvidenceRefusal(result.op, before, result.state, input, writer, runs, (note) => { witnessNote = note; }, fails, sessionId)) ??
 			(await guards.check(guardChange));
 		if (refusal) return refuse(action, input, before, refusal);
 		if (signal?.aborted) return refuse(action, input, before, ABORTED);
@@ -80,6 +81,9 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 		if (action === "clear") replaceState(sessionId, result.state);
 		else commitState(sessionId, result.state);
 		pi.events.emit(CHANGED_EVENT, toChangedEvent(sessionId, result.state));
+		// The nested ledger: a todo that closed takes its children's rollups with it; a child's own rollup follows its list.
+		dropRollups(sessionId, before, result.state);
+		await writeRollup(sessionId);
 		const done = buildToolResult(action, input, result.state, result.op);
 		const notes = [...set.notes, ...(witnessNote ? [witnessNote] : [])];
 		return notes.length ? { ...done, content: [...done.content, ...notes.map((text) => ({ type: "text" as const, text }))] } : done;

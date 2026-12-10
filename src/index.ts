@@ -28,6 +28,8 @@ import { COLLAPSE_KEY_OFF, resolveCollapseKey } from "./config.ts";
 import {
 	CHANGED_EVENT,
 	CONTRACT_VERSION,
+	SNAPSHOT_ENTRY_TYPE,
+	toSnapshot,
 	GUARD_EVENT,
 	GUARD_TIMEOUT_MS,
 	NAMESPACE_EVENT,
@@ -36,7 +38,10 @@ import {
 } from "./ledger/contract.ts";
 import { FLOW_NAMESPACE, validateFlowMetadata } from "./flow/metadata.ts";
 import { FLOW_TOOL_NAME, registerFlowTool } from "./flow/tool.ts";
-import { makeCommitNow, makeFinishCall } from "./ledger/finish-call.ts";
+import { blockedWrite, makeCommitNow, makeFinishCall } from "./ledger/finish-call.ts";
+import { launchLink, RUN_ENV, setLinkNote, takeLink } from "./ledger/parent-link.ts";
+import { forgetRollupSession, noteRollupSession, writeRollup } from "./ledger/rollup.ts";
+import { noteSessionFile } from "./ledger/rollup-read.ts";
 import { TransferWriters } from "./ledger/transfer-writers.ts";
 import { GuardRegistry } from "./ledger/guards.ts";
 import { BOUND_BRANCH, validateBoundBranch } from "./ledger/head-evidence.ts";
@@ -297,6 +302,24 @@ export default function (
 		sbLook.unref?.();
 	};
 
+	// A child launched on a todo links its list to it once, from the launch's variables (ledger/parent-link.ts), and writes its rollup.
+	const linkParent = (id: string, ctx: { hasUI: boolean; ui: { notify(message: string, type?: "info" | "warning" | "error"): void } }, journal: string | undefined): void => {
+		const launch = launchLink(process.env, journal);
+		const took = takeLink(getState(id), launch);
+		setLinkNote(id, took.note);
+		if (took.write && !blockedWrite(id)) {
+			pi.appendEntry(SNAPSHOT_ENTRY_TYPE, toSnapshot(took.write, id));
+			replaceState(id, took.write);
+			pi.events.emit(CHANGED_EVENT, toChangedEvent(id, getState(id)));
+		}
+		if (took.note) {
+			const message = `Todo parent link: ${took.note}`;
+			if (ctx.hasUI) ctx.ui.notify(message, "warning");
+			else console.error(message.replace(/[\r\n]+/g, " "));
+		}
+		noteRollupSession(id, (ctx as unknown as { sessionManager: Parameters<typeof noteRollupSession>[1] }).sessionManager, launch.link ? process.env[RUN_ENV] : undefined);
+	};
+
 	const warned = new Set<string>();
 	pi.on("session_start", async (_event, ctx) => {
 		let id: string;
@@ -304,6 +327,9 @@ export default function (
 			id = sid(ctx);
 			// Every session replays into its OWN data slot (Phase 1 isolation).
 			restore(id, ctx);
+			const file = ctx.sessionManager.getSessionFile?.();
+			noteSessionFile(id, file);
+			linkParent(id, ctx, file);
 		} catch (e) {
 			// Parity with compact/tree/shutdown: session_start is the fresh-ctx event
 			// so the stale risk is low, but a stale/throwing ctx has nothing to bind —
@@ -317,6 +343,7 @@ export default function (
 		if (journal) {
 			try { transferWriters.claim(id, journal); } catch { /* A transfer must claim successfully itself. */ }
 		}
+		await writeRollup(id);
 		if (!warned.has(id)) {
 			const message = conflictWarning(pi, ctx);
 			if (message) {
@@ -360,6 +387,9 @@ export default function (
 		// The shutting-down session's own data slot is always evicted.
 		transferWriters.release(s);
 		evictSession(s);
+		forgetRollupSession(s);
+		noteSessionFile(s, undefined);
+		setLinkNote(s, undefined);
 		// Overlay teardown is sid-gated: a child shutdown (distinct sid) must not
 		// dispose the foreground's overlay. Only the foreground's own shutdown
 		// (or an unknown/stale sid) tears it down and clears the pointer.

@@ -51,7 +51,7 @@ const record = (x: unknown): x is Record<string, unknown> => typeof x === "objec
 const FULL_SHA = /^[0-9a-f]{40,64}$/;
 const SHA = /^[0-9a-f]{7,64}$/;
 
-function isWitness(data: unknown): data is Witness {
+export function isWitness(data: unknown): data is Witness {
 	return (
 		record(data) && data.v === 1 && typeof data.session === "string" && typeof data.toolCallId === "string" && typeof data.command === "string" && typeof data.at === "string" &&
 		(data.checkout === undefined || typeof data.checkout === "string") &&
@@ -341,7 +341,7 @@ const names = (command: string, run: Witness) => normalize(run.command) === comm
  */
 export function coverage(evidence: readonly Evidence[], parts: readonly string[] | undefined, runs: readonly Witness[], direct?: (head: WitnessHead) => boolean) {
 	const covered = new Map<string, Set<number>>();
-	const used = new Map<string, Array<{ command: string; checkout?: string }>>();
+	const used = new Map<string, Array<{ command: string; checkout?: string; session: string }>>();
 	const misses: Array<{ sha: string; why: string }> = [];
 	const add = (run: Witness, head: WitnessHead): boolean => {
 		const plan = checkRun(run.command);
@@ -351,7 +351,7 @@ export function coverage(evidence: readonly Evidence[], parts: readonly string[]
 		for (const k of found) set.add(k);
 		covered.set(head.sha, set);
 		const checks = used.get(head.sha) ?? [];
-		if (!checks.some((r) => r.command === run.command && r.checkout === run.checkout)) checks.push({ command: run.command, checkout: run.checkout });
+		if (!checks.some((r) => r.command === run.command && r.checkout === run.checkout && r.session === run.session)) checks.push({ command: run.command, checkout: run.checkout, session: run.session });
 		used.set(head.sha, checks);
 		return true;
 	};
@@ -386,7 +386,7 @@ export function coverage(evidence: readonly Evidence[], parts: readonly string[]
 		/** Full shas of the commits every command part was witnessed on. */
 		tested: parts ? [...covered].filter(([, set]) => set.size === parts.length).map(([sha]) => sha) : [],
 		misses,
-		/** The witnessed runs that tested `sha`, a full sha: their commands and checkouts. */
+		/** The witnessed runs that tested `sha`, a full sha: their commands, checkouts and sessions. */
 		used: (sha: string) => used.get(sha) ?? [],
 		/** The command parts no witnessed run covers on `sha`, a full sha. */
 		missing: (sha: string) => (parts ?? []).filter((_, k) => !covered.get(sha)?.has(k)),
