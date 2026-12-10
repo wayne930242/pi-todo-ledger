@@ -58,6 +58,7 @@ Each command must be one command and, when it names a package script, Makefile t
 Once the todo is bound or in progress its commands lock; one re-anchor (`check.reanchor: { why }`) is allowed before their first witnessed run. `setup` stays editable, and removing a verdict is named as a gate change.
 A `new` command (one written for this todo) must be seen failing once, on a commit after the launch's start, before its green counts.
 A todo with a string `anchor` reads as a check: its commands in backticks, and the rest as one verdict that gates only when there is no command.
+A check another runner runs, such as a pi-straw-boss train step, is a [runner check](CONTRACT.md#runner-checks): `"check": { "runner": "sb", "result": "metadata.sb.result" }`. It has no commands; the ledger reads the outcome the runner writes there, and a `passed` outcome on the bound head shows it.
 
 `create`, `update`, `get`, and `list` print each task's stable `uid` if it has one (for example, `t_k7wrx2jzfq`).
 Pass that value as a Herdr `subagent`'s `item` (or use `<session8>#<id>` from the same session).
@@ -101,6 +102,7 @@ There is no force flag; deleting the todo stays allowed.
 If the work was abandoned, set `status` to `"completed"` and `metadata.void` to `{ "why": "Superseded by round 2" }` in the same update to close it without claiming a pass.
 To bind a todo by hand, set `metadata.boundBranch` to `{ "repo": "<path in the repository>", "ref": "<branch>" }`; such a binding completes only on evidence for the head.
 Todos without a binding complete as before.
+`list` and `get` show a bound todo's branch as `unpushed`, `pushed`, `merged into <base>` or `deleted`, read when you ask and cached for a minute. For a completed todo whose branch merged, `get` adds the lines that clean it up (`git -C '<repo>' worktree remove '<worktree>'`, `git -C '<repo>' branch -d '<ref>'`, never a force form); pi-straw-boss's wrap reads them through the [`todo:branches`](CONTRACT.md#branch-state-and-cleanup) event.
 
 ### Nested ledger
 
@@ -112,6 +114,7 @@ After each change of its list or witnessed runs, the child writes `<agent dir>/t
 The parent's `list` and panel show one line on the launched todo (`child: 3/5, shown`); `get` on it reads the child's todos, their phases and its witnessed runs from the child's session file.
 A child's witnessed run of the parent's own check commands on the bound head counts for the parent's completion, as does a witnessed failing run of a `new` command; a relayed claim never does. The ledger reads them only from the child session files it saw the launch acknowledge, and only when the child's list links to that todo.
 The rollup files are removed when the parent todo completes or is deleted, and stay on this device.
+A child's session file is read incrementally, only from where the last read stopped, so a long child session does not slow the parent's `todo` calls.
 
 The panel lists each task's live bound runs under it.
 A run that belongs to no task, such as a scout sent out on the side, is listed under an `Other workers` group (`其他 worker` in zh-TW) after the tasks, in the same row format; the panel shows that group even when the list is empty.
@@ -186,7 +189,8 @@ flow({})                                                   // list the templates
 flow({ name: "release-pin-install", params: { pkg: "pi-todo-ledger", version: "0.11.0", panes: "w1:p1" }, auth: "<the user's words>", dryRun: true })
 ```
 
-The tool checks the template, the params, and the list before it writes anything, then appends every step as a pending todo in one write: ids continue the list, each step's `after` becomes `blockedBy`, and each todo keeps its anchor.
+Each step names its check with `setup:`, `commands:` (one command per entry) and `verdicts:` (`{ kind, text }`), which become the todo's [`check`](CONTRACT.md#task-check); a step's `anchor:` string still works for this release, and the result warns about it.
+The tool checks the template, the params, and the list before it writes anything, then appends every step as a pending todo in one write: ids continue the list, each step's `after` becomes `blockedBy`, and each todo keeps its check.
 After that the todos are the only record of the run. The format and the checks are in [CONTRACT.md](CONTRACT.md#5-flow-templates).
 
 ## Reading the list from another extension
@@ -195,7 +199,7 @@ Listen for the event, or read the newest snapshot on the branch:
 
 ```ts
 pi.events.on("todo:changed", (data) => {
-  const { sessionId, tasks } = data as { v: 1; sessionId: string; tasks: Array<{ id: number; status: string }> };
+  const { sessionId, tasks, phases } = data as { v: 1; sessionId: string; tasks: Array<{ id: number; status: string }>; phases?: Record<string, string> };
 });
 
 function currentTasks(ctx: ExtensionContext) {
@@ -207,6 +211,7 @@ function currentTasks(ctx: ExtensionContext) {
 }
 ```
 
+`phases` holds the check phase (`none`, `draft`, `locked`, `armed`, `shown`) of each task the change touched, by uid. The payload is open for extension: ignore keys you do not know.
 [CONTRACT.md](CONTRACT.md) describes when each fires, how validators and guards register, and what a refusal looks like.
 
 ## Configuration

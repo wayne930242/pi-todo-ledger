@@ -67,8 +67,10 @@ A task holds at most one `check`, its own record of how done is shown. The schem
 | `new` | Indexes of `commands` written or changed for this task. Each needs one witnessed failing run before its green counts. |
 | `reanchor` | `{ from, at, why }`: the one change of `commands` after locking, recorded by the ledger. |
 | `recorded` | Recorded verdicts, oldest first: `{ kind, text, who, result, head?, at }`. Append-only, like `evidence`. |
+| `runner` | A [runner check](#runner-checks): who runs it, a lowercase name such as `sb`. Such a check has no `setup`, `commands` or `new`. |
+| `result` | With `runner`: the path under `metadata` where the runner writes its outcome, such as `metadata.sb.result`. |
 
-A check holds at least one command or verdict.
+A check holds at least one command or verdict, or a runner.
 The ledger renders `anchor` from it, so readers of version 1 keep working: each command in its own code span, then the verdicts as `Kind verdict: text` (`Review verdict: fresh reviewer`; backticks turned into `'`) and `setup: …`, neither in a code span, joined by ` · `.
 A verdict-only anchor so opens with a capitalized word before a lowercase one, which a reader such as anchorloop's close guard takes as prose, never as one command to run.
 An update cannot set `anchor` on a task that has a check, and a call cannot set both.
@@ -113,6 +115,7 @@ A verdict passes when its latest record, matched by `kind` and `text`, says `pas
 
 A failing run of a `new` command counts on a commit that descends from the binding's `start` without being it and is an ancestor of the bound head (or is the head), so a red-test commit before the fix commit shows it. A binding made by hand has no `start`: there any ancestor of the head counts.
 Only a task bound to a branch can show its commands; an unbound task's phase stops at `armed` while it has commands.
+A runner check's phase follows its runner's outcome instead (below).
 
 **Rendered instructions.** The result of a call that sets a check or records a verdict, and of `get`, carries the check's instructions:
 
@@ -131,6 +134,22 @@ Check #12 (locked, bound to feat/parser @ 5f0c2a9)
 ```
 
 Completion with a check is a rule of [branch binding](#branch-binding-metadataboundbranch): a bound task completes only once its check is shown, or by the merged-branch rules. An unbound task completes as before, whatever its check says.
+
+#### Runner checks
+
+Added to version 1. A check that another runner runs, such as pi-straw-boss's train server for its train steps, is registered as data on the task, never as a callback:
+
+```json
+"check": { "runner": "sb", "result": "metadata.sb.result" }
+```
+
+- `result` names where the outcome lives, in the shape sb writes: `{ outcome: "passed" | "failed" | "void", head?, at }`, `head` a commit sha. The ledger reads only `outcome`, `head` and `at`, and validates nothing else there: the namespace's owner does.
+- A runner check has no `setup`, `commands` or `new`; it may carry `verdicts`. Nothing is witnessed for it, and the agent runs nothing.
+- `runner` and `result` are set together, when the check is set, and lock with it: once the task is locked they cannot change, and a check cannot become or stop being a runner check.
+- Its phase: `draft` while unlocked; once locked, `locked` while the outcome is `void` (the runner will not show it), `shown` when the outcome is `passed` and every verdict is recorded as passing, else `armed`. On a bound task a `passed` outcome that names a `head` shows the check only when that is the bound branch's head; one with no `head` counts on the head.
+- Its anchor reads `Run by sb, outcome in metadata.sb.result`, and its rendered instructions say `run by sb` and the outcome: `result: metadata.sb.result: passed @ 5f0c2a9 at 2026-12-10T10:00:00.000Z`, or `no outcome yet`.
+- The [`todo:check`](#event-todocheck-a-reply-slot) probe answers for it as for any check: never `shown`, and `locked` on a `void` outcome.
+- A bound runner check completes on a `passed` outcome on the head, or by the merged-branch rules with the commit the outcome names as the tested commit of the branch's own work. A `void` outcome in `metadata.sb.result` completes by the [void rule](#branch-binding-metadataboundbranch) as before.
 
 ## 1. Snapshot entry `todo/v1`
 
@@ -234,6 +253,13 @@ It fires:
 
 `sessionId` is the session whose list changed; a child session has its own list and its own events.
 `tasks` is the full list, tombstones included, as a copy: changing it does not change the list.
+`phases` is the [check phase](#task-check) of each task the change touched, by uid: the tasks a call created, updated, deleted, imported, appended or moved, and every task of a restored list. A task without a uid is left out, and a `clear` names none. The ledger derives each phase as `todo get` does, reading the bound branch, so readers such as a close guard, a train's wake or a widget need not; the event goes out once those reads end, in the order the session's changes committed. A witnessed run changes a phase without a change of the list and fires no event: the next event, or `todo get`, shows it.
+
+```ts
+const { phases } = data as { phases?: Record<string, "none" | "draft" | "locked" | "armed" | "shown"> };
+```
+
+The payload is open for extension: later releases add keys beside `v`, `sessionId`, `tasks` and `phases` (pi-straw-boss will add a structured `waits`), and readers ignore the keys they do not know. `v` is its only version field. The ledger itself listens to no `todo:changed`.
 The payload matches `$defs/changedEvent` in the schema.
 
 ### Event `todo:check` (a reply slot)
@@ -297,7 +323,7 @@ A later start with the same values (a resume) keeps the link; one naming another
 
 **The parent's view.** The parent's `list` shows one line under a launched todo (`child: 3/5, shown`; `children: 3/5 shown, 0/0 armed` for several), and its panel the same after the task's row, read from the rollup directory and cached by its modification time. `get` on the todo expands it on demand: for each session file its launches recorded (`metadata.herdr.runs[].session` and `also`), the child's todos with their check phases, and its witnessed runs, passing and failing, with their heads.
 
-**A child's witnessed runs count for the parent (Boss decision 7).** A child's ledger watches its runs for the open bound parent item as for a todo of its own, so a run of the parent's check commands on the parent's bound head is recorded in the child's session as a [`todo/witness`](#witnessed-runs-todowitness) entry naming the parent's binding, and a failing run of a `new` command as `todo/witness-fail`. When the parent completes the todo, or shows its check on `get`, the ledger reads those entries from the child session files of that todo, keeping only the entries whose `session` is that file's own session: they count as the parent's own runs. The completion names the child session that ran them. A relayed claim, a child's `evidence` and a report never count.
+**A child's witnessed runs count for the parent (Boss decision 7).** A child's ledger watches its runs for the open bound parent item as for a todo of its own, so a run of the parent's check commands on the parent's bound head is recorded in the child's session as a [`todo/witness`](#witnessed-runs-todowitness) entry naming the parent's binding, and a failing run of a `new` command as `todo/witness-fail`. When the parent completes the todo, or shows its check on `get`, the ledger reads those entries from the child session files of that todo, keeping only the entries whose `session` is that file's own session: they count as the parent's own runs. The read is bounded, so a large child journal does not hold up the call: a file is read again only from where the last read stopped (from the start when the bytes before that point changed), and only its header and ledger entries are parsed whole. The completion names the child session that ran them. A relayed claim, a child's `evidence` and a report never count.
 
 - Which files: the ledger's launch hook appends, for each child session file it sees a `subagent` launch or resume acknowledge for a todo (and each file a run's end says the run went on in), a `todo/launch` entry on the launching session's branch: `{ v: 1, session, item, run, file, at }`, with `item` the todo's uid. No `todo` call writes one, as none writes a witness. Only those files count; the paths in `metadata.herdr.runs`, which a `todo` call may rewrite, are shown on `get` but prove nothing. A todo without a uid has no child proof.
 - Which children: a file counts only when its newest snapshot's `parent` names this session's file and this todo (its uid, or `<session8>#<id>` of this session).
@@ -437,7 +463,7 @@ The ledger owns this namespace:
 | `repo` | absolute path | Where git reads the branch: the repository's git directory, or any checkout of it. |
 | `ref` | branch name | The branch, as `git branch` names it. |
 | `base` | branch name, optional | The branch it merges into. If absent, read the repository's [`pi-todo-ledger.base`](docs/configuration.md#repository-integration-branch); if unset, try `origin/HEAD` as last fetched, then `main`, then `master`. The base may not be the branch itself or one of its remote-tracking refs. |
-| `worktree` | absolute path, optional | The worktree the child was launched in; for readers, the check does not use it. |
+| `worktree` | absolute path, optional | The worktree the child was launched in; a launch records it. The check does not use it; the [cleanup lines](#branch-state-and-cleanup) do. |
 | `start` | full commit sha, optional | The branch's head when a launch bound it. Commits after it are the branch's own work. Only a launch records it. |
 
 The binding is set two ways:
@@ -459,6 +485,7 @@ Deleting the todo, with `delete` or an `update` to `deleted`, stays allowed.
 An `update` that moves a bound todo to `completed` reads the branch, after the namespace validators and before the change guards. It judges the check as it stood before the call; the completing call may record a verdict, but cannot change the commands or verdicts it is judged on.
 
 - A todo whose check has only verdicts completes once each verdict is recorded as passing. No run is asked of it and no git is read.
+- A todo with a [runner check](#runner-checks) completes on its runner's `passed` outcome on the head with its verdicts recorded, or by rules 2 and 3 below with the commit the outcome names as the tested commit.
 - A todo with no check (and no anchor) completes only while its branch has no commits of its own since the binding's `start`: its head is the start or an ancestor of it. The result says it completed without a check. A binding made by hand has no `start`, so its todo needs a check.
 - A todo whose check has commands commits only if one of these holds:
 
@@ -486,6 +513,49 @@ A todo without a binding, an update that does not complete, and a todo already c
 Each git command may take up to five seconds; the check runs inside the session's call queue.
 
 The check runs nothing: it compares recorded shas with the branch and with the session's witnessed runs.
+
+### Branch state and cleanup
+
+Added to version 1 (Boss decision 5). `list` and `get` show each bound todo's branch, and pi-straw-boss's wrap lists what can be cleaned up.
+
+| State | When |
+| --- | --- |
+| `deleted` | The branch no longer exists. |
+| `merged` | The base (as [above](#branch-binding-metadataboundbranch): `base`, the repository's setting, then `origin/HEAD`, `main`, `master`) holds its head. |
+| `pushed` | Not merged, and its upstream, else `origin/<ref>`, holds its head. |
+| `unpushed` | Otherwise. |
+
+`list` shows a line under the todo, `branch: feat/parser pushed @ 5f0c2a9` (`merged into main @ …`, `deleted`, or why git could not tell), and `get` the same line with the todo's cleanup lines.
+The state is read when one of those calls, or sb's wrap, asks for it, never when the panel draws; a read serves `list` and `get` for 60 seconds. Each git command keeps the five-second limit, and one that gives no answer leaves the line saying so.
+
+**Cleanup lines.** For a todo that is `completed`, whose branch is `merged`, and that no open todo of the same list shares the branch with, the ledger gives the exact lines that clean up, in order:
+
+```sh
+git -C '<repo>' worktree remove '<worktree>'   # only while the recorded worktree exists
+git -C '<repo>' branch -d '<ref>'
+```
+
+No force form: git itself refuses a worktree with changes or a branch it does not see merged. An unmerged branch, an open todo, and a deleted or unreadable branch get no line; they are listed, never removed.
+
+**Event `todo:branches` (a reply slot).** sb's wrap asks for every bound todo of a session:
+
+```ts
+const req: { v: 1; session?: string; fresh?: boolean; out?: Promise<{ branches: BranchEntry[] }> } = { v: 1, session };
+pi.events.emit("todo:branches", req); // the ledger's handler sets req.out synchronously
+const { branches } = await req.out;
+
+interface BranchEntry {
+  session: string; id: number; uid?: string; subject: string; status: "pending" | "in_progress" | "completed";
+  repo: string; ref: string; worktree?: string; base?: string;
+  state?: "unpushed" | "pushed" | "merged" | "deleted"; head: string | null; error?: string;
+  cleanup: string[]; // the field sb reads: the exact lines above, empty unless this todo's branch may be cleaned up
+}
+```
+
+- `session` is a session id of this process; without it, every list the process holds. Deleted todos are left out.
+- `fresh: true` reads git again instead of serving a cached read; the read refreshes the cache `list` and `get` use.
+- `state` is absent, and `error` says why, when the repository or a git command could not be read.
+- `out` left `undefined` means no ledger answered (none loaded, or `v` is another version). sb runs no line itself: it lists them for the main to run.
 
 ### Witnessed runs (`todo/witness`)
 
@@ -726,12 +796,13 @@ steps:
 | `steps[].id`, `after` | Required id (letters, digits, `_`, `-`), and the ids of the steps it follows. |
 | `steps[].subject` | Required. The todo's subject. |
 | `steps[].do` | How to do the step; the first line of the todo's `description`. |
-| `steps[].anchor` | Required except on an `approve` step: the check that shows the step is done. Keep side effects out of it, since a check is run again; put them in `run`. |
+| `steps[].setup`, `commands`, `verdicts` | The step's [check](#task-check): `setup` and `commands` are lists of commands, one per entry, as a check takes them; `verdicts` a list of `{ kind, text }`. A step that is not an `approve` step needs `commands` or `verdicts`. Keep side effects out of the commands, since a check is run again; put them in `run`. |
+| `steps[].anchor` | The older form of the check, as a string. It works for this release only: an expansion that uses it says so on its result (`Flow warning: steps a, b use anchor:, …`). A step takes `anchor` or a check, not both. |
 | `steps[].run`, `monitor` | A command to run, and `monitor: true` to run it under MonitorCreate; written into the `description`. |
 | `steps[].waits` | What the step waits on once it runs; written into the `description`. The agent sets `waitsOn` when the wait starts, so a step not yet reached is not shown as held up. |
-| `steps[].approve` | A question for the user. The subject gets the prefix `Needs approval: `, the anchor becomes `The user approves, quoted: <question>`, and the description asks the agent to stop until the user answers. An approve step takes no `anchor`. |
+| `steps[].approve` | A question for the user. The subject gets the prefix `Needs approval: `, the anchor becomes `The user approves, quoted: <question>`, and the description asks the agent to stop until the user answers. An approve step takes no `anchor` and no check. |
 
-`{{name}}` in `key`, `subject`, `do`, `anchor`, `run`, `waits`, and `approve` is replaced by the param's value. Spaces inside the braces are allowed. Text such as `{{.State}}`, whose name does not start with a letter or `_`, is no placeholder and is left as written.
+`{{name}}` in `key`, `subject`, `do`, each entry of `setup` and `commands`, each verdict's `text`, `anchor`, `run`, `waits`, and `approve` is replaced by the param's value. Spaces inside the braces are allowed. Text such as `{{.State}}`, whose name does not start with a letter or `_`, is no placeholder and is left as written.
 Any other field is unknown and refused.
 
 ### The `flow` tool
@@ -743,8 +814,8 @@ flow({ name?: string, params?: Record<string, string>, auth?: string, dryRun?: b
 Without `name`, it lists the templates in reach with their params, steps, and files, then the files that are no valid template; `params`, `auth`, or `dryRun` without `name` is refused.
 With `name`, it checks everything below before it writes anything. Any problem refuses the whole call with an error result (`isError: true`, text `Error: <reason>`; a template's reason lists all its problems):
 
-- the template: an unknown name, a name in two files, a `flow` that differs from the file name, an unknown field, a placeholder naming no declared param, a duplicate step id, an `after` naming no step, a cycle, a step without an anchor, a malformed value;
-- the call: an undeclared param, a required param left out, a value that does not match its pattern, a `key` that renders blank, `auth: required` without `auth`;
+- the template: an unknown name, a name in two files, a `flow` that differs from the file name, an unknown field, a placeholder naming no declared param, a duplicate step id, an `after` naming no step, a cycle, a step without `commands`, `verdicts` or an anchor, a step with both, a malformed value;
+- the call: an undeclared param, a required param left out, a value that does not match its pattern, a `key` that renders blank, `auth: required` without `auth`, a step's command that its params render into no single command (`npm test x && rm -rf y`);
 - the list: an open (`pending` or `in_progress`) todo whose `metadata.flow` has the same `name` and `key`. Once those todos are completed or deleted, the same key can be expanded again.
 
 With `dryRun: true` it returns the todos it would append, with the ids they would get, and writes nothing. Their uids are drawn again on the real write.
@@ -752,7 +823,7 @@ With `dryRun: true` it returns the todos it would append, with the ids they woul
 Otherwise it appends the steps after the existing tasks, in an order where each step follows the steps it names in `after`, else as written:
 
 - ids run from the list's `nextId`, each `after` becomes `blockedBy` with those ids, and each todo gets a fresh uid;
-- each todo is `pending` with its `subject`, `anchor`, and a `description` made of `do`, the approval request, `run`, and `waits`;
+- each todo is `pending` with its `subject`, its `check` (its `anchor` rendered from it) or its `anchor`, and a `description` made of `do`, the approval request, `run`, and `waits`;
 - `metadata.flow` records where it came from (below).
 
 The write is the guarded import write of the `todo` tool (§1, §3, §4), and the session's calls run one at a time as in §4.
