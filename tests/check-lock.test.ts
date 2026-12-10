@@ -80,3 +80,16 @@ test("a legacy anchor locked in progress takes its one re-anchor through check",
 	assert.equal(last(h).anchor, "`npm run check`");
 	assert.deepEqual((last(h).check?.reanchor as { from: string[] }).from, ["npm run typecheck"]);
 });
+
+test("a re-anchor to no commands is the one re-anchor: commands cannot come back without a second (R-F001)", async () => {
+	const h = await started({ commands: ["npm run typecheck"], verdicts: [{ kind: "review", text: "fresh reviewer" }] });
+	const emptied = await h.call({ action: "update", id: 1, check: { commands: [], reanchor: { why: "the review is the check" } } });
+	assert.doesNotMatch(text(emptied), /^Error/, text(emptied));
+	assert.equal(last(h).check?.commands, undefined);
+	assert.deepEqual((last(h).check?.reanchor as { from: string[] }).from, ["npm run typecheck"]);
+	const back = await h.call({ action: "update", id: 1, check: { commands: ["npm run check"] } });
+	assert.match(text(back), /^Error: #1 is in progress and its check was already re-anchored once/);
+	const again = await h.call({ action: "update", id: 1, check: { commands: ["npm run check"], reanchor: { why: "again" } } });
+	assert.match(text(again), /^Error: #1 is in progress and its check was already re-anchored once/);
+	assert.equal(last(h).check?.commands, undefined, "the commands stay as the re-anchor left them");
+});

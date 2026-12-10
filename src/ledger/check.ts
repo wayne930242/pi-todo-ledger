@@ -171,7 +171,7 @@ type Outcome = { check: Check } | { error: string };
 /**
  * `current`'s check after a caller sets `input`: each given field replaces that field of the check it has (or its legacy anchor read as
  * one). While the task is locked, `commands` and `new` change only through one recorded re-anchor (`input.reanchor`); a locked task whose
- * check had no command may gain commands once without one. Whether a witnessed run already happened is judged at the commit
+ * check had no command, and was never re-anchored, may gain commands once without one. Whether a witnessed run already happened is judged at the commit
  * (head-evidence.ts), where this session's runs are read.
  */
 export function applyCheck(current: Task, input: CheckInput, now: string): Outcome {
@@ -189,13 +189,14 @@ export function applyCheck(current: Task, input: CheckInput, now: string): Outco
 	const was = commandsOf(current) ?? [];
 	const now_ = commandsOf({ ...current, check: next }) ?? [];
 	const changed = !sameSet(was, now_) || !sameSet(freshCommands(base), freshCommands(next));
-	const locked = isLocked(current);
-	if (input.reanchor && !(locked && changed && was.length)) {
+	// A locked check with no command may gain commands once; one whose commands were re-anchored (to none, too) has used its change.
+	const lockedChange = isLocked(current) && changed && (was.length > 0 || base.reanchor !== undefined);
+	if (input.reanchor && !lockedChange) {
 		return { error: `${who}: check.reanchor is recorded only when the commands of a locked check change; nothing to re-anchor` };
 	}
 	delete next.reanchor;
 	if (base.reanchor) next.reanchor = base.reanchor;
-	if (locked && changed && was.length) {
+	if (lockedChange) {
 		const state = boundBranchError(current.metadata?.boundBranch) === undefined ? "bound to a branch" : current.status.replace("_", " ");
 		if (base.reanchor) {
 			return { error: `${who} is ${state} and its check was already re-anchored once (at ${base.reanchor.at}, from ${base.reanchor.from.map((c) => `"${c}"`).join(", ")}): its commands cannot change again while it is open; delete the todo if they are wrong` };

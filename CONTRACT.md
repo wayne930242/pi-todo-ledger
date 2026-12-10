@@ -91,7 +91,7 @@ On a task bound to a branch, a missing command refuses the call, naming the clos
 **Locking.** A check is locked once its task is bound to a branch or is no longer `pending`. Locking fixes only `commands` and `new`:
 
 - They change once more, before their first witnessed run (passing or failing) on the bound branch, when the update sends `check.reanchor: { why }` with them. The ledger records `{ from, at, why }`, and later changes are refused. A `reanchor` sent while nothing locked changes is refused.
-- A locked check with no command may gain commands once without a re-anchor.
+- A locked check with no command may gain commands once without a re-anchor, unless it has a `reanchor`: a re-anchor to no commands is the one re-anchor, so commands cannot come back after it.
 - `setup` stays editable.
 - `verdicts` may gain entries. Removing or rewording one is allowed, and is a gate change: the update's result names it (`gate change: verdict review (…) removed from its locked check`).
 
