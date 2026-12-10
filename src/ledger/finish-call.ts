@@ -24,6 +24,31 @@ export function refuse(action: TaskAction, input: TaskMutationParams, state: Tas
 	return { ...buildToolResult(action, input, state, { kind: "error", message }), isError: true };
 }
 
+/** What the ledger's own rules say of a change, before any change guard: the first refusal, and the notes its result carries. */
+export interface LedgerVerdict {
+	refusal?: string;
+	notes: string[];
+}
+
+/**
+ * The ledger's own judgement of a change that alters the list: the namespace validators, the commands a `todo` call sets, then the
+ * head-evidence rule, which judges a completion on `runs` and `fails`. The commit boundary asks it before the change guards, and the
+ * `todo:phase` query asks it of a would-be completion, so both give one answer.
+ */
+export async function ledgerVerdict(
+	namespaces: NamespaceRegistry, sessionId: string, cwd: string, input: TaskMutationParams, before: TaskState, result: ApplyResult,
+	writer: BindingWriter = "tool", runs?: () => readonly Witness[], fails?: () => readonly Witness[],
+): Promise<LedgerVerdict> {
+	let witnessNote: string | undefined;
+	// The commands a `todo` call sets must exist in the repository; a launch's own write sets no check.
+	const set = writer === "tool" ? reviewCheckSet(result.op, before, result.state, input, cwd) : { notes: [] };
+	const refusal =
+		namespaces.check(changedTasks(result.op, input, result.state, before)) ??
+		set.refusal ??
+		(await headEvidenceRefusal(result.op, before, result.state, input, writer, runs, (note) => { witnessNote = note; }, fails, sessionId));
+	return { ...(refusal ? { refusal } : {}), notes: [...set.notes, ...(witnessNote ? [witnessNote] : [])] };
+}
+
 /** Shared commit boundary for tool calls and acknowledged Herdr launches. Caller holds the session lock. */
 export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, guards: GuardRegistry) {
 	return async (sessionId: string, cwd: string, action: TaskAction, input: TaskMutationParams, before: TaskState, result: ApplyResult, signal?: AbortSignal, onOriginalBranch?: () => boolean, journal?: TransferJournal, writer: BindingWriter = "tool", runs?: () => readonly Witness[], fails?: () => readonly Witness[]) => {
@@ -46,14 +71,8 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 			commitState(sessionId, result.state);
 			return buildToolResult(action, input, result.state, result.op);
 		}
-		let witnessNote: string | undefined;
-		// The commands a `todo` call sets must exist in the repository; a launch's own write sets no check.
-		const set = writer === "tool" ? reviewCheckSet(result.op, before, result.state, input, cwd) : { notes: [] };
-		const refusal =
-			namespaces.check(changedTasks(result.op, input, result.state, before)) ??
-			set.refusal ??
-			(await headEvidenceRefusal(result.op, before, result.state, input, writer, runs, (note) => { witnessNote = note; }, fails, sessionId)) ??
-			(await guards.check(guardChange));
+		const verdict = await ledgerVerdict(namespaces, sessionId, cwd, input, before, result, writer, runs, fails);
+		const refusal = verdict.refusal ?? (await guards.check(guardChange));
 		if (refusal) return refuse(action, input, before, refusal);
 		if (signal?.aborted) return refuse(action, input, before, ABORTED);
 		if (onOriginalBranch && !onOriginalBranch()) return branchRefusal();
@@ -88,7 +107,7 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 		dropRollups(sessionId, before, result.state);
 		await writeRollup(sessionId);
 		const done = buildToolResult(action, input, result.state, result.op);
-		const notes = [...set.notes, ...(witnessNote ? [witnessNote] : [])];
+		const notes = verdict.notes;
 		return notes.length ? { ...done, content: [...done.content, ...notes.map((text) => ({ type: "text" as const, text }))] } : done;
 	};
 }

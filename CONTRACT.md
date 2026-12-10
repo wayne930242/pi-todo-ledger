@@ -561,6 +561,34 @@ interface BranchEntry {
 - `state` is absent, and `error` says why, when the repository or a git command could not be read.
 - `out` left `undefined` means no ledger answered (none loaded, or `v` is another version). sb runs no line itself: it lists them for the main to run.
 
+**Event `todo:phase` (a reply slot).** Added to version 1. A close guard asks whether todos would complete now, instead of deriving it from the snapshot:
+
+```ts
+const req: { v: 1; session: string; items: string[]; fresh?: boolean; out?: Promise<{ items: Record<string, PhaseReport> }> } = { v: 1, session, items };
+pi.events.emit("todo:phase", req); // the ledger's handler sets req.out synchronously
+const { items } = await req.out;
+
+interface PhaseReport {
+  phase: "none" | "draft" | "locked" | "armed" | "shown";
+  bound: boolean;        // metadata.boundBranch is set
+  head?: string;         // the bound branch's head, when it could be read
+  completable: boolean;  // update { id, status: "completed" } would be accepted now
+  missing: {
+    commands: string[];  // commands without a witnessed green run on the bound head
+    red: string[];       // `new` commands without their witnessed failing run
+    verdicts: { index: number; kind: string; text: string }[]; // not recorded as passing; index into check.verdicts
+    runner?: string;     // the runner whose passed outcome on the head is missing
+  };
+  reason?: string;       // the completion's refusal, verbatim, when not completable
+}
+```
+
+- `session` is a session id of this process, and `items` the uids of its todos to report. A uid the list does not hold is left out of `items`; a session the process does not hold gives `{ items: {} }`. Deleted todos are reported, not completable.
+- `completable` is the answer of the function that judges a real completion: the reducer's transition rules, the namespace validators and the head-evidence rule, on the runs a completion counts (this session's witnessed runs and those of the children launched on the todo). It covers verdicts, `new` commands, runner outcomes, the merged-branch rules and the void rule. A todo without a check is reported with `phase: "none"` and completable as that rule says. Change guards (`todo:guard`) are not asked, so a guard may ask from inside its own check; the ledger takes no session lock for the query.
+- `missing` says what the check lacks to be `shown`. `completable` decides: an unbound todo, a merged branch, or a completed one may be completable while `missing` names commands. `missing.commands` and `missing.red` are byte for byte the stored entries of `check.commands` (for a legacy anchor, its code spans as written), without normalizing, rendering or a `cd` prefix, so a caller can quote them.
+- Git reads are cached for 60 seconds, as the branch state `list` and `get` show; `fresh: true` reads git again and refreshes the cache. A cached answer may lag a commit made within that minute. A git read that fails, or any other error while judging a todo, gives `completable: false` with `reason`; the promise never rejects.
+- `out` left `undefined` means no ledger answered (none loaded, `v` is another version), or the request was malformed: no `session` string, or `items` not an array of strings. A handler leaves an `out` already set alone.
+
 ### Witnessed runs (`todo/witness`)
 
 The ledger records proof separately from append-only `evidence`. A worker's report on the same commit cannot substitute for a run in this session or invalidate one.

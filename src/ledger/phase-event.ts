@@ -12,7 +12,7 @@ import { CHANGED_EVENT, toChangedEvent } from "./contract.ts";
 import { mapLimited } from "./git-branch.ts";
 import { failuresOn, type Witness, witnessesOn } from "./witness.ts";
 
-type Manager = { getSessionId(): string; getBranch(): Iterable<unknown> };
+type Manager = { getSessionId(): string; getBranch(): Iterable<unknown>; getSessionFile?(): string | undefined };
 
 /** Each session's manager, so a change that comes with no context (a run's spend) reads the session's witnessed runs. */
 const managers = new Map<string, Manager>();
@@ -20,6 +20,11 @@ const chains = new Map<string, Promise<void>>();
 
 export function notePhaseSession(session: string, manager: Manager): void {
 	managers.set(session, manager);
+}
+
+/** The manager `notePhaseSession` last noted for `session`, if any. */
+export function phaseSession(session: string): Manager | undefined {
+	return managers.get(session);
 }
 
 export function forgetPhaseSession(session: string): void {

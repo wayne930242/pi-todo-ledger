@@ -1,0 +1,308 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { load, snapshots, text, type Harness } from "./harness.ts";
+
+// The `todo:phase` query (CONTRACT.md, Event `todo:phase`): a close guard asks the ledger whether each todo would complete now, instead
+// of deriving it from the snapshot. `completable` is the completion gate's own answer, so each case below checks it against the real
+// `update { status: "completed" }` on the same state.
+
+const agentDir = realpathSync(mkdtempSync(join(tmpdir(), "ledger-phase-query-agent-")));
+process.env.PI_CODING_AGENT_DIR = agentDir;
+const ENV = ["PI_SUBAGENT_PARENT_ITEM", "PI_SUBAGENT_PARENT_SESSION", "PI_SUBAGENT_SESSION", "PI_SUBAGENT_ID"] as const;
+for (const name of ENV) delete process.env[name];
+
+const git = (cwd: string, ...args: string[]) =>
+	execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args], {
+		cwd,
+		encoding: "utf8",
+		env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" },
+	}).trim();
+
+/** A repository on `main` (package.json with `test` and `check`) and a linked worktree on `feat/x` one commit ahead. */
+function repo(t: TestContext) {
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "ledger-phase-query-")));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const main = join(dir, "main");
+	const wt = join(dir, "wt");
+	execFileSync("git", ["init", "-q", "-b", "main", main]);
+	writeFileSync(join(main, "package.json"), JSON.stringify({ scripts: { test: "node --test", check: "tsc" } }));
+	git(main, "add", "package.json");
+	git(main, "commit", "-q", "-m", "base");
+	git(main, "worktree", "add", "-q", "-b", "feat/x", wt);
+	const commit = (message: string) => {
+		git(wt, "commit", "-q", "--allow-empty", "-m", message);
+		return git(wt, "rev-parse", "HEAD");
+	};
+	const start = commit("planning");
+	return { dir, main, wt, commit, start };
+}
+
+type Report = {
+	phase: string;
+	bound: boolean;
+	head?: string;
+	completable: boolean;
+	missing: { commands: string[]; red: string[]; verdicts: Array<{ index: number; kind: string; text: string }>; runner?: string };
+	reason?: string;
+};
+
+const tasks = (h: Harness) => snapshots(h.branch).at(-1)?.tasks ?? [];
+const uidOf = (h: Harness, id = 1) => tasks(h).find((t) => t.id === id)!.uid as string;
+
+/** Ask the ledger through `todo:phase`, as a close guard would. */
+async function ask(h: Harness, items: string[], extra: Record<string, unknown> = {}): Promise<Record<string, Report>> {
+	const req: Record<string, unknown> = { v: 1, session: h.sessionId, items, ...extra };
+	h.emit("todo:phase", req);
+	assert.ok(req.out instanceof Promise, "the ledger sets out to a promise, synchronously");
+	return ((await req.out) as { items: Record<string, Report> }).items;
+}
+
+/** The report for todo `id`, read fresh, then the real completion on the same state: `completable` must equal its acceptance. */
+async function agrees(h: Harness, id = 1): Promise<Report> {
+	const uid = uidOf(h, id);
+	const report = (await ask(h, [uid], { fresh: true }))[uid];
+	assert.ok(report, "the todo is in the reply");
+	const done = await h.call({ action: "update", id, status: "completed" });
+	const accepted = done.isError !== true && (done.details as { error?: string } | undefined)?.error === undefined;
+	assert.equal(report.completable, accepted, `completable ${report.completable}, but the update said: ${text(done)}`);
+	if (report.completable) assert.equal(report.reason, undefined);
+	else assert.ok(report.reason && text(done).includes(report.reason), `reason is the gate's refusal: ${report.reason} / ${text(done)}`);
+	return report;
+}
+
+/** A pi journal on disk, so the launch records and a child's file can be read. */
+function journal(id = randomUUID()) {
+	const manager = SessionManager.create(process.cwd(), join(agentDir, "journals"), { id });
+	manager.appendMessage({ role: "user", content: "start", timestamp: Date.now() });
+	return manager;
+}
+
+/** A session in the main checkout with one todo of `fields`, launched into the worktree (which binds it with a start). */
+async function launched(r: ReturnType<typeof repo>, fields: Record<string, unknown>, childFile?: string) {
+	const manager = journal();
+	const h = load({ cwd: r.main, manager });
+	await h.fire("session_start", {});
+	await h.call({ action: "create", subject: "Port the parser", ...fields });
+	const item = uidOf(h);
+	const start = git(r.wt, "rev-parse", "HEAD");
+	await h.fire("tool_call", { toolName: "subagent", toolCallId: "launch", input: { item, cwd: r.wt } });
+	await h.fire("tool_result", {
+		toolName: "subagent", toolCallId: "launch", input: { item, cwd: r.wt },
+		details: { id: "run-1", name: "worker", status: "started", item, ...(childFile ? { sessionFile: childFile } : {}) }, content: [{ type: "text", text: "started" }], isError: false,
+	});
+	assert.equal((tasks(h)[0].metadata as { boundBranch: { start: string } }).boundBranch.start, start);
+	return { h, manager, item };
+}
+
+let calls = 0;
+/** Pi's bash tool running `command` and ending with `exit`. */
+async function bash(h: Harness, command: string, exit = 0) {
+	const toolCallId = `bash-${++calls}`;
+	await h.fire("tool_call", { toolName: "bash", toolCallId, input: { command } });
+	await h.fire("tool_result", {
+		toolName: "bash", toolCallId, input: { command },
+		content: [{ type: "text", text: exit ? `Command exited with code ${exit}` : "ok" }],
+		structuredContent: { output: "", truncated: false, exit_code: exit, wall_time_seconds: 0.1 }, isError: exit !== 0,
+	});
+}
+
+const RUNNER = { runner: "sb", result: "metadata.sb.result" };
+const outcome = (value: string, head?: string) => ({ sb: { result: { outcome: value, ...(head ? { head } : {}), at: "2026-12-11T00:00:00.000Z" } } });
+
+test("a todo without a check: none, completable as the gate says (unbound yes; bound with commits of its own no)", async (t) => {
+	const plain = load();
+	await plain.fire("session_start", {});
+	await plain.call({ action: "create", subject: "Plain" });
+	const free = await agrees(plain);
+	assert.deepEqual(free, { phase: "none", bound: false, completable: true, missing: { commands: [], red: [], verdicts: [] } });
+	assert.equal((await agrees(plain)).completable, true, "completed: the update is a no-op the ledger accepts");
+	await plain.call({ action: "delete", id: 1 });
+	assert.match((await agrees(plain)).reason!, /illegal transition deleted → completed/, "deleted: reported, never completable");
+
+	const r = repo(t);
+	const { h } = await launched(r, {});
+	const head = r.commit("work");
+	const bound = await agrees(h);
+	assert.equal(bound.phase, "none");
+	assert.equal(bound.bound, true);
+	assert.equal(bound.head, head);
+	assert.equal(bound.completable, false);
+	assert.match(bound.reason!, /has no check, and its bound branch feat\/x .* gained commits since its start/);
+});
+
+test("commands: missing until witnessed green on the head, then completable", async (t) => {
+	const r = repo(t);
+	const { h } = await launched(r, { check: { commands: ["npm test", "npm run check"] } });
+	const head = r.commit("work");
+	await bash(h, `cd ${r.wt} && npm test`);
+	const half = (await ask(h, [uidOf(h)], { fresh: true }))[uidOf(h)];
+	assert.equal(half.phase, "armed");
+	assert.equal(half.head, head);
+	assert.deepEqual(half.missing.commands, ["npm run check"]);
+	assert.equal(half.completable, false);
+	await bash(h, `cd ${r.wt} && npm run check`);
+	const green = await agrees(h);
+	assert.deepEqual({ phase: green.phase, completable: green.completable, missing: green.missing }, { phase: "shown", completable: true, missing: { commands: [], red: [], verdicts: [] } });
+});
+
+test("commands missing: not completable, with the gate's refusal as the reason", async (t) => {
+	const r = repo(t);
+	const { h } = await launched(r, { check: { commands: ["npm test"] } });
+	r.commit("work");
+	const report = await agrees(h);
+	assert.deepEqual(report.missing.commands, ["npm test"]);
+	assert.equal(report.completable, false);
+});
+
+test("a verdict open blocks completion and is listed; once recorded the todo completes", async (t) => {
+	const r = repo(t);
+	const { h } = await launched(r, { check: { commands: ["npm test"], verdicts: [{ kind: "review", text: "fresh reviewer" }] } });
+	const head = r.commit("work");
+	await bash(h, `cd ${r.wt} && npm test`);
+	const open = (await ask(h, [uidOf(h)], { fresh: true }))[uidOf(h)];
+	assert.equal(open.completable, false);
+	assert.deepEqual(open.missing, { commands: [], red: [], verdicts: [{ index: 0, kind: "review", text: "fresh reviewer" }] });
+	await h.call({ action: "update", id: 1, verdict: { index: 0, who: "reviewer", result: "fail", head } });
+	assert.deepEqual((await ask(h, [uidOf(h)], { fresh: true }))[uidOf(h)].missing.verdicts, [{ index: 0, kind: "review", text: "fresh reviewer" }], "a failing record still blocks");
+	assert.equal((await agrees(h)).completable, false);
+	await h.call({ action: "update", id: 1, verdict: { index: 0, who: "reviewer", result: "pass", head } });
+	const recorded = await agrees(h);
+	assert.equal(recorded.completable, true);
+	assert.deepEqual(recorded.missing.verdicts, []);
+});
+
+test("a new command without its red run is missing in red; with it the todo completes", async (t) => {
+	const r = repo(t);
+	const { h } = await launched(r, { check: { commands: ["npm test"], new: [0] } });
+	r.commit("fix with test");
+	await bash(h, `cd ${r.wt} && npm test`);
+	const report = await agrees(h);
+	assert.equal(report.phase, "locked");
+	assert.deepEqual(report.missing.red, ["npm test"]);
+	assert.deepEqual(report.missing.commands, []);
+	assert.equal(report.completable, false);
+
+	const { h: h2 } = await launched(r, { check: { commands: ["npm test"], new: [0] } });
+	r.commit("red test");
+	await bash(h2, `cd ${r.wt} && npm test`, 1);
+	r.commit("fix");
+	await bash(h2, `cd ${r.wt} && npm test`);
+	const done = await agrees(h2);
+	assert.equal(done.completable, true);
+	assert.deepEqual(done.missing.red, []);
+});
+
+test("missing commands and red are the stored strings, byte for byte", async (t) => {
+	const r = repo(t);
+	const { h } = await launched(r, { check: { commands: ["npm test -- --test-name-pattern='phase query'", "npm run check"], new: [1] } });
+	r.commit("work");
+	const report = (await ask(h, [uidOf(h)], { fresh: true }))[uidOf(h)];
+	const check = tasks(h)[0].check as { commands: string[]; new: number[] };
+	assert.equal(report.missing.commands.length, 2);
+	assert.deepEqual(report.missing.commands.map((c) => Buffer.from(c)), check.commands.map((c) => Buffer.from(c)));
+	assert.deepEqual(report.missing.red.map((c) => Buffer.from(c)), check.new.map((i) => Buffer.from(check.commands[i])));
+});
+
+test("a runner check: passed on the head completes; no outcome names the runner; void needs the completing update to declare it", async (t) => {
+	const r = repo(t);
+	const { h } = await launched(r, { check: RUNNER });
+	const head = r.commit("work");
+	const waiting = (await ask(h, [uidOf(h)], { fresh: true }))[uidOf(h)];
+	assert.equal(waiting.missing.runner, "sb");
+	assert.equal(waiting.completable, false);
+	await h.call({ action: "update", id: 1, metadata: outcome("passed", head) });
+	const passed = await agrees(h);
+	assert.equal(passed.completable, true);
+	assert.equal(passed.missing.runner, undefined);
+
+	const { h: v } = await launched(r, { check: RUNNER });
+	await v.call({ action: "update", id: 1, metadata: outcome("void") });
+	const voided = await agrees(v);
+	assert.equal(voided.completable, false, "a status-only update does not declare the void outcome");
+	assert.match(voided.reason!, /declare the void outcome in the completing update/);
+});
+
+test("a merged branch whose own work was witnessed completes although its head was not", async (t) => {
+	const r = repo(t);
+	const { h } = await launched(r, { check: { commands: ["npm test"] } });
+	const work = r.commit("work");
+	await bash(h, `cd ${r.wt} && npm test`);
+	await h.call({ action: "update", id: 1, evidence: [{ command: "npm test", sha: work, result: "pass" }] });
+	r.commit("untested tail");
+	git(r.main, "merge", "-q", "--ff-only", "feat/x");
+	const report = await agrees(h);
+	assert.equal(report.completable, true, report.reason ?? "");
+	assert.deepEqual(report.missing.commands, ["npm test"], "missing names what the head lacks; completable decides");
+});
+
+test("a child's witnessed run of the parent's check makes the parent completable (decision 7)", async (t) => {
+	const r = repo(t);
+	const childManager = journal();
+	const childFile = childManager.getSessionFile()!;
+	const { h, manager, item } = await launched(r, { check: { commands: ["npm test"] } }, childFile);
+	const vars = { PI_SUBAGENT_PARENT_ITEM: item, PI_SUBAGENT_PARENT_SESSION: manager.getSessionFile()!, PI_SUBAGENT_SESSION: childFile, PI_SUBAGENT_ID: "run-1" };
+	for (const [name, value] of Object.entries(vars)) process.env[name] = value;
+	let child: Harness;
+	try {
+		child = load({ cwd: r.wt, manager: childManager });
+		await child.fire("session_start", {});
+	} finally {
+		for (const name of ENV) delete process.env[name];
+	}
+	r.commit("work");
+	await bash(child, "npm test");
+	const report = await agrees(h);
+	assert.equal(report.completable, true);
+	assert.equal(report.phase, "shown");
+});
+
+test("malformed requests and other versions get no out; a set out is left alone; unknown uids are omitted", async () => {
+	const h = load();
+	await h.fire("session_start", {});
+	await h.call({ action: "create", subject: "Plain" });
+	for (const req of [
+		{ v: 2, session: h.sessionId, items: [uidOf(h)] },
+		{ v: 1, items: [uidOf(h)] },
+		{ v: 1, session: h.sessionId },
+		{ v: 1, session: h.sessionId, items: [1] },
+		{ v: 1, session: h.sessionId, items: "t_aaaaaaaaaa" },
+	] as Array<Record<string, unknown>>) {
+		h.emit("todo:phase", req);
+		assert.equal(req.out, undefined, JSON.stringify(req));
+	}
+	h.emit("todo:phase", null);
+	const taken = { v: 1, session: h.sessionId, items: [uidOf(h)], out: "mine" };
+	h.emit("todo:phase", taken);
+	assert.equal(taken.out, "mine");
+	const items = await ask(h, ["t_zzzzzzzzzz", uidOf(h)]);
+	assert.deepEqual(Object.keys(items), [uidOf(h)]);
+	assert.deepEqual(await ask(h, [uidOf(h)], { session: "no-such-session" }), {});
+});
+
+test("git reads are cached for 60 s like get's branch line; fresh reads again; a git failure gives a reason, never a rejection", async (t) => {
+	const r = repo(t);
+	const { h } = await launched(r, { check: { commands: ["npm test"] } });
+	const first = r.commit("work");
+	const uid = uidOf(h);
+	assert.equal((await ask(h, [uid]))[uid].head, first);
+	const second = r.commit("more");
+	assert.equal((await ask(h, [uid]))[uid].head, first, "a cached read serves the next query");
+	assert.equal((await ask(h, [uid], { fresh: true }))[uid].head, second);
+
+	const path = process.env.PATH;
+	process.env.PATH = "/nonexistent";
+	let report: Report;
+	try {
+		report = (await ask(h, [uid], { fresh: true }))[uid];
+	} finally {
+		process.env.PATH = path;
+	}
+	assert.equal(report.completable, false);
+	assert.match(report.reason!, /git could not run/);
+});

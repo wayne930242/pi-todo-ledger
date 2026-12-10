@@ -26,8 +26,8 @@ import { anchorChangeNote } from "./ledger/head-evidence.ts";
 import { checkChangeNotes, checksSet } from "./ledger/check-set.ts";
 import { checkFacts } from "./ledger/check-status.ts";
 import { renderCheckBlock } from "./ledger/check-view.ts";
-import { childProof, childrenView, parentHeader } from "./ledger/nested-view.ts";
-import { launchedFiles } from "./ledger/launch-record.ts";
+import { childrenView, completionProof, parentHeader } from "./ledger/nested-view.ts";
+import { notePhaseSession } from "./ledger/phase-event.ts";
 import { rollupLabel } from "./ledger/rollup-read.ts";
 import { branchLabels, branchView } from "./ledger/branch-state.ts";
 import type { Task } from "./tool/types.ts";
@@ -95,6 +95,8 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const sessionId = sid(ctx);
+			// The `todo:phase` query reads this session's witnessed runs through its manager, as a completion here does.
+			notePhaseSession(sessionId, ctx.sessionManager);
 			// A guard reads `change.before` / `change.after`; calling `todo` for its own session would
 			// wait on the queue its own call holds. Refuse at once, before queueing.
 			const guardId = runningGuard(sessionId);
@@ -136,12 +138,8 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 				// A completion of a bound todo counts this session's witnessed runs, read from the branch when it is judged, and those of the
 				// children launched on it, read from their session files (Boss decision 7).
 				const target = action === "update" ? before.tasks.find((t) => t.id === input.id) : undefined;
-				const launcher = { file: ctx.sessionManager.getSessionFile?.(), session: sessionId };
-				const proofOf = (task: Task | undefined) => childProof(task, launchedFiles(ctx, task?.uid), launcher);
-				let kids: ReturnType<typeof childProof> | undefined;
-				const ofKids = () => (kids ??= proofOf(target));
-				const done = await finish(sessionId, ctx.cwd, action, input, before, result, signal, transfer ? onOriginalBranch : undefined, journal, "tool",
-					() => [...witnessesOn(ctx), ...ofKids().runs], () => [...failuresOn(ctx), ...ofKids().fails]);
+				const proof = completionProof(ctx, target);
+				const done = await finish(sessionId, ctx.cwd, action, input, before, result, signal, transfer ? onOriginalBranch : undefined, journal, "tool", proof.runs, proof.fails);
 				if (("isError" in done && done.isError) || done.details.error) return done;
 				const after = getState(sessionId);
 				const notes: string[] = [];
@@ -158,8 +156,8 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 					: checksSet(result.op, before, after, input).map(({ next }) => next.id);
 				for (const id of shown) {
 					const task = after.tasks.find((t) => t.id === id);
-					const proof = proofOf(task);
-					const facts = task && (await checkFacts(task, [...witnessesOn(ctx), ...proof.runs], [...failuresOn(ctx), ...proof.fails]));
+					const proof = completionProof(ctx, task);
+					const facts = task && (await checkFacts(task, proof.runs(), proof.fails()));
 					const block = task && facts && renderCheckBlock(task, facts, ctx.cwd);
 					if (block) notes.push(block);
 				}

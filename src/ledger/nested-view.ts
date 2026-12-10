@@ -13,9 +13,10 @@ import type { Task } from "../tool/types.ts";
 import { checkFacts } from "./check-status.ts";
 import { renderCheckBlock } from "./check-view.ts";
 import { history } from "./herdr-runs.ts";
+import { launchedFiles } from "./launch-record.ts";
 import { linkNote, parentTask } from "./parent-link.ts";
 import { readSessionLedger } from "./session-tail.ts";
-import type { Witness } from "./witness.ts";
+import { failuresOn, type Witness, witnessesOn } from "./witness.ts";
 
 const clean = (text: string) => sanitizeTerminalText(text);
 
@@ -90,6 +91,19 @@ export function childProof(task: Task | undefined, files: readonly string[], lau
 		fails.push(...ledger.fails);
 	}
 	return { runs, fails };
+}
+
+/** A session as the completion gate reads it: its branch, and its session file, which a child's link names. */
+export type ProofSession = { sessionManager: { getSessionId(): string; getBranch(): Iterable<unknown>; getSessionFile?(): string | undefined } };
+
+/**
+ * The runs a completion of `task` in `ctx`'s session is judged on, read lazily: the session's own witnessed runs, and those of the
+ * children the launch hook recorded for it (Boss decision 7).
+ */
+export function completionProof(ctx: ProofSession, task: Task | undefined): { runs: () => Witness[]; fails: () => Witness[] } {
+	let kids: ReturnType<typeof childProof> | undefined;
+	const ofKids = () => (kids ??= childProof(task, launchedFiles(ctx, task?.uid), { file: ctx.sessionManager.getSessionFile?.(), session: ctx.sessionManager.getSessionId() }));
+	return { runs: () => [...witnessesOn(ctx), ...ofKids().runs], fails: () => [...failuresOn(ctx), ...ofKids().fails] };
 }
 
 const MAX_RUNS = 8;

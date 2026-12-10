@@ -3,6 +3,7 @@
  * a branch's head, and whether a commit is in a base. Only the ledger's tool layer calls these; `src/state/` stays git-free.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
@@ -19,7 +20,38 @@ type GitRun = { kind: "ok"; stdout: string } | { kind: "exit"; code: number; std
 /** A git read that gave no answer; the check refuses rather than guess what git would have said. */
 export class GitReadError extends Error {}
 
+/** How long a read made inside `cachedGitReads` serves the next one there, as a branch state serves `list` and `get`. */
+export const GIT_READ_TTL_MS = 60_000;
+
+const reads = new Map<string, { at: number; run: Promise<GitRun> }>();
+const readScope = new AsyncLocalStorage<{ fresh: boolean }>();
+
+/**
+ * Run `fn` with its git reads cached: a read of the same command in the same directory younger than `GIT_READ_TTL_MS` is served from
+ * the cache; `fresh` reads git again and refreshes it. A read that gave no answer is not kept. Reads outside such a scope, such as the
+ * completion gate's own, always ask git.
+ */
+export function cachedGitReads<T>(fresh: boolean, fn: () => Promise<T>): Promise<T> {
+	return readScope.run({ fresh }, fn);
+}
+
 function git(cwd: string, args: string[]): Promise<GitRun> {
+	const scope = readScope.getStore();
+	if (!scope) return runGit(cwd, args);
+	const key = [cwd, ...args].join("\0");
+	const now = Date.now();
+	const known = reads.get(key);
+	if (!scope.fresh && known && now - known.at < GIT_READ_TTL_MS) return known.run;
+	const run = runGit(cwd, args);
+	reads.set(key, { at: now, run });
+	run.then((r) => {
+		if (r.kind === "died" && reads.get(key)?.run === run) reads.delete(key);
+	});
+	for (const [k, v] of reads) if (now - v.at >= GIT_READ_TTL_MS) reads.delete(k);
+	return run;
+}
+
+function runGit(cwd: string, args: string[]): Promise<GitRun> {
 	return new Promise((resolve) => {
 		execFile(
 			"git",

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `todo:phase` on `pi.events` (contract v1, additive): a reply slot `{ v: 1, session, items, fresh?, out? }` whose `out` is a promise of `{ items: Record<uid, PhaseReport> }`. Each report gives the todo's phase, whether it is bound and its head, whether `update { status: "completed" }` would be accepted now, with the refusal as `reason`, and what the check lacks: commands, `new` commands without their red run (both as stored), unrecorded verdicts, and a missing runner outcome. `completable` comes from the same function that judges a real completion, on the same runs, including those of children launched on the todo. Git reads are cached for a minute (`fresh: true` reads again); a git failure gives a reason, never a rejection. Unknown uids are left out; malformed requests and other versions get no `out`.
+
 ## 0.16.0
 
 - Tasks gain an optional `check` (contract v1, additive): `setup`, `commands`, `verdicts` (`review`, `visual`, `acceptance`, `other`), `new` and a ledger-recorded `reanchor`. `anchor` is rendered from it, verdicts as `Review verdict: …` so a reader of version 1 takes a verdict-only anchor as prose. The `todo` tool takes `check` on `create`, each `tasks[]` item and `update`, and `verdict: { index, who, result, head?, at? }` on `update`.
