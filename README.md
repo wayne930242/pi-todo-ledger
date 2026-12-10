@@ -6,6 +6,7 @@ On top of them it publishes a bookkeeping contract, [CONTRACT.md](CONTRACT.md):
 
 - **Snapshot entry.** Every change appends a `todo/v1` entry with the whole list to the session branch. Its shape is fixed by [`schema/todo-v1.schema.json`](schema/todo-v1.schema.json).
 - **Change event.** `todo:changed` on `pi.events` carries `{ v: 1, sessionId, tasks }` after every change and when a session's list is restored.
+- **Check probe.** A launcher emits `todo:check` with `{ v: 1, item, cwd, out? }` before it binds a todo; the ledger fills `out` synchronously with the todo's check instructions, or why the launch's repository refuses its commands.
 - **Namespace validators.** An extension that owns `metadata.<ns>` registers a validator with `todo:namespace`; the tool runs it before committing and returns its refusal as a tool error.
 - **Change guards.** An extension that must approve whole calls (including creates without metadata, batches, deletes, and `clear`) registers an async guard with `todo:guard`; the tool awaits it before committing.
 - **Stable identity.** Each new task gets a `uid` that survives replay and import. Imported tasks also name their source session when the snapshot records it.

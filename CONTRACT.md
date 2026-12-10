@@ -235,6 +235,30 @@ It fires:
 `tasks` is the full list, tombstones included, as a copy: changing it does not change the list.
 The payload matches `$defs/changedEvent` in the schema.
 
+### Event `todo:check` (a reply slot)
+
+Added to version 1. A launcher that binds a todo, such as pi-straw-boss at `subagent item`, asks the ledger about that todo's check before it opens a pane or takes a capacity slot:
+
+```ts
+const req: { v: 1; item: string; cwd: string; resume?: boolean; out?: CheckReply } = { v: 1, item, cwd };
+pi.events.emit("todo:check", req); // the ledger's handler fills req.out synchronously
+
+type CheckReply =
+  | { ok: true; phase: "draft" | "locked" | "armed" | "shown"; rendered: string } // rendered: the instruction block, verbatim for the brief header
+  | { ok: true; phase: "none" }                                                   // the todo has no check: launch as today
+  | { ok: false; refusals: string[]; closest?: Record<string, string> };           // e.g. { "npm run typecheck": "npm run check" }
+```
+
+- `item` is the launch's item: a uid, or `<session8>#<id>`. The ledger resolves it in the lists this process holds; an item none of them holds, or more than one, reads as `{ ok: true, phase: "none" }`, so the launch goes as it does today.
+- `cwd` is the child's launch checkout (the worktree), not the parent's. From it the ledger finds the repository root by walking up to `.git` (a file or a directory), and looks each command of the check up there as [Validation when set](#task-check) does. It reads at most `package.json`, `Makefile` and the paths the commands name; it runs no git or other process and uses no network.
+- A command the repository does not have gives `ok: false`: one refusal per missing command (`#12 "Port the parser": "npm run typecheck" is not in the repository at /path: /path/package.json has no script "typecheck"; closest: npm run check`), and `closest` maps each such command to the closest one the repository has, when there is one. A launcher refuses the launch.
+- Otherwise `rendered` is the [rendered instructions](#task-check) as the check stands once the launch binds it, and `phase` the phase the launch leaves it in. Without git the ledger sees no witnessed run and no branch head, so `phase` is `draft` when the todo is pending, unbound, and `cwd` is no linked worktree (a launch binds a todo only to a linked worktree's branch), `locked` while the check has `new` commands, and `armed` otherwise; the probe never says `shown`.
+- A verdict-only check, and a legacy anchor read as a check, answer the same way: `ok: true` with their block.
+- `resume: true` marks a `subagent_resume`; it is answered the same way.
+- `out` left `undefined` means no ledger answered (none is loaded, or `v` is another version). A malformed request of version 1 (no `item` or `cwd` string) gets `ok: false` with a refusal naming the field. A handler leaves an `out` already set alone.
+
+The ledger's own launch hook puts the same verdict on the launch's result: after it binds the todo, the result carries the rendered instructions (with the phase and witnessed runs as the binding leaves them), or a `Todo check:` line for each refusal. The launch has already happened then; the line says to set the command the repository runs.
+
 ## Reading the list
 
 Each `todo:changed` payload and each `todo/v1` snapshot holds the session's whole current list.

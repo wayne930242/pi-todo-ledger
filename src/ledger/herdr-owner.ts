@@ -8,7 +8,10 @@ import type { FinishCall } from "./finish-call.ts";
 import { commonDirOf, configuredBase, GitReadError, launchBranch } from "./git-branch.ts";
 import { runningGuard } from "./guards.ts";
 import { ANCHOR_MUST_NAME_A_COMMAND, BOUND_BRANCH, boundBranchOf, rebindRefusal } from "./head-evidence.ts";
-import { anchorParts, witnessesOn } from "./witness.ts";
+import { anchorParts, failuresOn, witnessesOn } from "./witness.ts";
+import { launchVerdict } from "./check-launch.ts";
+import { checkFacts } from "./check-status.ts";
+import { renderCheckBlock } from "./check-view.ts";
 
 import { bindRun, history, runOfPath } from "./herdr-runs.ts";
 
@@ -58,8 +61,12 @@ export function registerHerdrOwner(pi: ExtensionAPI, finish: FinishCall) {
 		const pane = record(d.worktree) ? d.worktree.paneId : undefined;
 		const agent = d.agent ?? event.input.agent;
 		const run = { name: d.name, id: d.id, ...(nonblank(path) ? {session:path} : {}), ...(nonblank(agent) ? {agent} : {}), ...(nonblank(pane) ? { pane } : {}) };
-		const warn = (why: string) => ({
-			content: [...event.content, { type: "text" as const, text: `Todo owner binding: ${sanitizeTerminalText(why)}` }],
+		const warn = (why: string | undefined, more: string[] = []) => ({
+			content: [
+				...event.content,
+				...(why === undefined ? [] : [{ type: "text" as const, text: `Todo owner binding: ${sanitizeTerminalText(why)}` }]),
+				...more.map((text) => ({ type: "text" as const, text })),
+			],
 			structuredContent: event.structuredContent,
 		});
 		if (runningGuard(session)) return warn("cannot update the list from its own change guard");
@@ -118,7 +125,21 @@ export function registerHerdrOwner(pi: ExtensionAPI, finish: FinishCall) {
 					const unnamed = `the todo is bound to branch ${binding.ref} but its anchor names no command in backticks: ${ANCHOR_MUST_NAME_A_COMMAND}. After that its commands are locked, with one re-anchor allowed before their first witnessed run`;
 					notice = notice ? `${notice}; ${unnamed}` : unnamed;
 				}
-				if (notice) return warn(notice);
+				// The launch's check: its instructions as the binding left it, or why the repository refuses its commands (check-launch.ts).
+				const checked: string[] = [];
+				if (after) {
+					const at = binding?.worktree ?? dir ?? ctx.cwd;
+					const verdict = launchVerdict(after, at);
+					if (!verdict.ok) {
+						checked.push(...verdict.refusals.map((refusal) => `Todo check: ${refusal}`));
+						checked.push(`Todo check: set the command the repository runs on #${after.id}; while it is locked, with check.reanchor: { why }, before its first witnessed run.`);
+					} else if (verdict.phase !== "none") {
+						const facts = await checkFacts(after, witnessesOn(ctx), failuresOn(ctx));
+						const block = facts && renderCheckBlock(after, facts, at);
+						if (block) checked.push(block);
+					}
+				}
+				if (notice || checked.length) return warn(notice, checked);
 			});
 		} catch (error) {
 			// Herdr already launched the child. Don't turn a persistence error into a failed launch/retry.

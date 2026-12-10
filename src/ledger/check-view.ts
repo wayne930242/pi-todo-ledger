@@ -9,15 +9,20 @@ import type { CheckFacts } from "./check-status.ts";
 
 const PAD = "          ";
 
-export function renderCheckBlock(task: Task, facts: CheckFacts, cwd: string): string | undefined {
+/**
+ * `launch` names the checkout a launch is about to bind the unbound todo to (the `todo:check` probe, check-launch.ts): the block then
+ * says where its runs go once bound.
+ */
+export function renderCheckBlock(task: Task, facts: CheckFacts, cwd: string, launch?: string): string | undefined {
 	const read = checkOf(task);
 	const req = requirementOf(task);
 	if (!read || !req) return undefined;
 	const { check, legacy } = read;
 	const clean = (text: string) => sanitizeTerminalText(text);
+	const binds = !facts.binding && launch !== undefined;
 	const where = facts.binding
 		? `bound to ${clean(facts.binding.ref)}${facts.head ? ` @ ${facts.head.slice(0, 7)}` : ""}`
-		: "not bound";
+		: binds ? `bound at launch to the branch checked out in ${clean(launch)}` : "not bound";
 	const lines = [`Check #${task.id} (${facts.phase}, ${where})${legacy ? ", read from its anchor" : ""}`];
 	const list = (label: string, items: string[]) => {
 		const head = `  ${label}`;
@@ -32,14 +37,14 @@ export function renderCheckBlock(task: Task, facts: CheckFacts, cwd: string): st
 			if (facts.green[i]) marks.push("green on head");
 			return `${clean(command)}${marks.length ? `  [${marks.join("; ")}]` : ""}`;
 		}));
-		const dir = facts.binding?.worktree ?? (facts.binding ? `a checkout of ${facts.binding.ref}` : cwd);
+		const dir = facts.binding?.worktree ?? (facts.binding ? `a checkout of ${facts.binding.ref}` : binds ? launch : cwd);
 		lines.push(
 			"  how:    commit first; run each line alone with bash or MonitorCreate in",
 			`${PAD}${clean(dir)} on a clean head;`,
 			`${PAD}one leading \`cd <dir> &&\` and trailing redirections are allowed;`,
 			`${PAD}pipes, chains, other prefixes and expansions do not count.`,
 		);
-		if (!facts.binding) lines.push(`${PAD}Runs are witnessed only while the todo is bound to a branch.`);
+		if (!facts.binding && !binds) lines.push(`${PAD}Runs are witnessed only while the todo is bound to a branch.`);
 		if (req.fresh.length) lines.push(`  new:    run each [new] line once failing on a commit after the binding's start (the red-test commit), before the fix.`);
 	}
 	if (check.verdicts?.length) {
@@ -49,7 +54,7 @@ export function renderCheckBlock(task: Task, facts: CheckFacts, cwd: string): st
 			const status = informational ? "read from the anchor text; does not gate" : r ? `${r.result} by ${clean(r.who)}${r.head ? ` @ ${r.head.slice(0, 7)}` : ""}` : "not recorded";
 			return `${i} ${v.kind} (${clean(v.text)}): ${status}`;
 		}));
-		if (!informational) lines.push(`  record: update { id: ${task.id}, verdict: { index, who, result${facts.binding ? ", head" : ""} } }`);
+		if (!informational) lines.push(`  record: update { id: ${task.id}, verdict: { index, who, result${facts.binding || binds ? ", head" : ""} } }`);
 	}
 	if (check.reanchor) {
 		lines.push(`  re-anchored at ${clean(check.reanchor.at)} from ${check.reanchor.from.map((c) => `"${clean(c)}"`).join(", ")}: ${clean(check.reanchor.why)}`);

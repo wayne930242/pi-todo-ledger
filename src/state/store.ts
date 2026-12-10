@@ -88,6 +88,11 @@ export function commitState(sessionId: string, next: TaskState): void {
 	else replaceState(sessionId, next);
 }
 
+/** The ids of the sessions whose list this process holds, for ctx-less lookups by item (the `todo:check` probe). */
+export function sessionIds(): string[] {
+	return [...sessions.keys()];
+}
+
 /** Drop a session's slot on `session_shutdown`. No-op if the slot is absent. */
 export function evictSession(sessionId: string): void {
 	sessions.delete(sessionId);
