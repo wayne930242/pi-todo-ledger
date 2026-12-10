@@ -1,6 +1,6 @@
 # Todo checks and the nested ledger
 
-Status: draft, written jointly by the anchorloop main (01a25f44) and the sb main (01a217e6); each section names its owner. Not approved.
+Status: approved by the boss 2026-12-10 (decisions 1–7 all as recommended); written jointly by the anchorloop main (01a25f44) and the sb main (01a217e6), both signed off. Each section names its owner.
 
 ## Why
 
@@ -165,6 +165,8 @@ A launch with `item` already records the child run on the parent todo (`metadata
 - The contract stays version 1: `check` and `parent` are additive, `anchor` stays a string.
 
 ## Boss decisions
+
+Decided 2026-12-10 through the decision page: d1 yes, d2 refuse at bind, d3 yes, d4 register, d5 yes, d6 yes, d7 yes. Each item below is now a requirement.
 
 1. Re-anchor once, recorded, after locking and before the first witnessed run (today: never after the first command part). Recommended: yes; the alternative is deleting a finished todo, as in failures 1 and 2.
 2. A command must exist in the repository at bind time (refuse), or only warn. Recommended: refuse at bind, warn before.
