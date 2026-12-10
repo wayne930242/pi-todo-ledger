@@ -93,3 +93,25 @@ test("a re-anchor to no commands is the one re-anchor: commands cannot come back
 	assert.match(text(again), /^Error: #1 is in progress and its check was already re-anchored once/);
 	assert.equal(last(h).check?.commands, undefined, "the commands stay as the re-anchor left them");
 });
+
+test("the first check set over a legacy anchor with commands names its text's verdict, which now gates, as a gate change (R-F004)", async () => {
+	const h = load();
+	await h.call({ action: "create", subject: "x", anchor: "`npm test` and the boss likes it" });
+	const r = await h.call({ action: "update", id: 1, check: { setup: ["npm ci"] } });
+	assert.doesNotMatch(text(r), /^Error/, text(r));
+	assert.match(text(r), /#1: gate change: verdict other \(and the boss likes it\), read from its anchor's text, did not gate completion and now does/);
+	const later = await h.call({ action: "update", id: 1, check: { setup: ["npm ci", "npm run build"] } });
+	assert.doesNotMatch(text(later), /gate change/, "said once, when it starts to gate");
+	const dropped = load();
+	await dropped.call({ action: "create", subject: "x", anchor: "`npm test` and the boss likes it" });
+	const own = await dropped.call({ action: "update", id: 1, check: { verdicts: [{ kind: "review", text: "fresh reviewer" }] } });
+	assert.doesNotMatch(text(own), /gate change/, "a caller that sets verdicts replaces the text's verdict");
+	const prose = load();
+	await prose.call({ action: "create", subject: "x", anchor: "the boss likes it" });
+	const already = await prose.call({ action: "update", id: 1, check: { setup: ["npm ci"] } });
+	assert.doesNotMatch(text(already), /gate change/, "a verdict-only legacy anchor already gated on its text");
+	const recorded = load();
+	await recorded.call({ action: "create", subject: "x", anchor: "`npm test` and the boss likes it" });
+	const first = await recorded.call({ action: "update", id: 1, verdict: { index: 0, who: "boss", result: "pass" } });
+	assert.match(text(first), /#1: gate change: verdict other \(and the boss likes it\), read from its anchor's text/, "a first recorded verdict gains the check the same way");
+});

@@ -77,7 +77,8 @@ The agent sets it through the `todo` tool's `check` parameter on `create`, each 
 
 **A legacy anchor.** A task with a string `anchor` and no `check` reads as a check: the anchor's command parts are its `commands`, and the text around them, if any, one `other` verdict. An anchor with no command part reads as verdict-only.
 So existing sessions replay and complete as before, a legacy check that names commands keeps the legacy completion rule: its commands alone complete it, and its `other` verdict does not gate.
-The first `check` an update sets on such a task starts from that reading. A legacy anchor changed through the `anchor` parameter keeps the [legacy rule](#anchor-command-parts).
+The first `check` an update sets on such a task starts from that reading.
+When the anchor named commands, its `other` verdict then gates completion under the check's rule. That is a gate change the update's result names (`gate change: verdict other (…), read from its anchor's text, did not gate completion and now does`); a caller that does not want it sets `check.verdicts` without it. Recording a first verdict on such a task gains the check the same way and is named the same. A legacy anchor changed through the `anchor` parameter keeps the [legacy rule](#anchor-command-parts).
 
 **Validation when set.** A call that sets a check refuses an entry of `commands` or `setup` that is no command part.
 It also looks each command of `commands` up in the repository, when the call changes them. It walks up from the bound worktree (`metadata.boundBranch.worktree`) or the session's directory to the directory holding `.git`, and reads only files: no `PATH` lookup, no child process.

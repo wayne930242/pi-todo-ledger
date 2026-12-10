@@ -8,7 +8,7 @@ import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { Task, TaskMutationParams } from "../tool/types.ts";
 import type { Op } from "../state/state-reducer.ts";
 import type { TaskState } from "../state/state.ts";
-import { commandsOf, removedVerdicts } from "./check.ts";
+import { commandsOf, gainedVerdicts, removedVerdicts } from "./check.ts";
 import { missingCommands } from "./check-repo.ts";
 import { boundBranchOf } from "./head-evidence.ts";
 
@@ -48,13 +48,20 @@ export function reviewCheckSet(op: Op, before: TaskState, after: TaskState, inpu
 	return { notes };
 }
 
-/** Lines naming what an update did to a locked check: a recorded re-anchor, or removed verdicts (a gate change). */
+/**
+ * Lines naming what an update did to a check: a recorded re-anchor; removed verdicts of a locked check, or verdicts read from a legacy
+ * anchor's text that now gate (gate changes).
+ */
 export function checkChangeNotes(prev: Task | undefined, next: Task | undefined): string[] {
 	if (!prev || !next?.check) return [];
 	const notes: string[] = [];
 	const reanchor = next.check.reanchor;
 	if (reanchor && !prev.check?.reanchor) {
 		notes.push(`#${next.id}: its check was re-anchored from ${reanchor.from.map((c) => `"${c}"`).join(", ")} to ${(next.check.commands ?? []).map((c) => `"${c}"`).join(", ")} (${reanchor.why}). This was its one re-anchor; its commands cannot change again while it is open.`);
+	}
+	const gained = gainedVerdicts(prev, next);
+	if (gained.length) {
+		notes.push(`#${next.id}: gate change: verdict ${gained.map((v) => `${v.kind} (${v.text})`).join(", ")}, read from its anchor's text, did not gate completion and now does: record it with update { id: ${next.id}, verdict: { index, who, result } }, or set check.verdicts without it.`);
 	}
 	const removed = removedVerdicts(prev, next);
 	if (removed.length) {

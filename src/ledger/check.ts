@@ -233,6 +233,19 @@ export function recordVerdict(current: Task, check: Check | undefined, input: Ve
 	return { check: { ...check, recorded: [...(check.recorded ?? []), record] } };
 }
 
+/**
+ * The verdicts read from a legacy anchor's text that a change made gate: the first `check` set over an anchor with commands keeps the
+ * text's `other` verdict, which did not gate under the legacy rule and gates under the check's. A gate change its result names.
+ */
+export function gainedVerdicts(prev: Task | undefined, next: Task | undefined): CheckVerdict[] {
+	const read = checkOf(prev);
+	if (!prev || !read?.legacy || !next?.check) return [];
+	const gated = requirementOf(prev)?.verdicts ?? [];
+	const gating = requirementOf(next)?.verdicts ?? [];
+	const same = (a: CheckVerdict) => (b: CheckVerdict) => a.kind === b.kind && a.text === b.text;
+	return (read.check.verdicts ?? []).filter((v) => !gated.some(same(v)) && gating.some(same(v)));
+}
+
 /** The verdicts a change removed from a locked task's check: a gate change its result names. */
 export function removedVerdicts(prev: Task | undefined, next: Task | undefined): CheckVerdict[] {
 	if (!prev || !next || !isLocked(prev) || !next.check) return [];
