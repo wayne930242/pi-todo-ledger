@@ -62,9 +62,11 @@ none ── set ──▶ draft ── bind or in_progress ──▶ locked ─�
 
 A todo with a check completes only from `shown`, or by the existing merged-branch rules. A todo without a check completes as today.
 
+Locking fixes `commands[]` only (one recorded re-anchor allowed, Boss decision 1). `setup[]` stays editable; `verdicts[]` may gain entries, and removing one after locking is a gate change the result names. A red run for `new[]` counts on any commit that descends from the binding's `start` and is an ancestor of the bound head, so a red-test commit before the fix commit shows it.
+
 ### Which todos need a check
 
-- **Required:** a todo bound to a branch (it has commits to show), and a checkpoint or join todo.
+- **Required:** a bound todo whose branch gained commits since the binding's `start` (judged at completion, not at binding, so planning and research children launched in a worktree need none), and a checkpoint or join todo.
 - **Optional:** research, planning, a wait, an approval step (the approval is its verdict), a todo whose output is a message or a decision.
 - A bound todo whose check has only `verdicts` is legal: it completes when the verdicts are recorded, and no command run is asked of it. This replaces "put non-command checks in a separate unbound todo".
 
@@ -101,7 +103,7 @@ A launch with `item` already records the child run on the parent todo (`metadata
 - **The parent item is the child's root, never copied.** The child's list carries `parent: { session, item }` from the launch and shows the parent item as its header (subject, check, rendered instructions), read-only. The child does not restate it as a todo of its own.
 - **Child todos only subdivide.** A child whose work is the parent item as a whole creates no todos and works the parent's check directly. A child todo exists only for a step smaller than the parent item; its check covers that step, never the parent's commands again.
 - **Readable, not always visible.** The parent's list, widget, and board show one rollup on the launched todo (`child: 3/5, shown`), nothing more. `todo get <id>` (or a list call with `expand: <id>`) reads the child's todos, phases, and witnessed runs on demand.
-- **Witnesses stay with their session.** A child's run never satisfies the parent's check (relayed results do not count); the expanded read shows which head the child showed green, so the parent runs its own check there.
+- **Witnesses are ledger entries, never reports.** A child's witnessed run of the parent's own `commands[]` on the bound head counts for the parent (Boss decision 7): the ledger reads the witness entry from the child's session, the head is the same SHA, and a text claim never counts. Otherwise the expanded read shows which head the child showed green, so the parent runs its check there.
 - A child that launches its own subagents nests again; each level sees its parent item as a header and reads lower levels only on demand.
 - sb's board keeps its cross-device rule (allies see only "<who> (done/total)").
 
@@ -153,6 +155,7 @@ A launch with `item` already records the child run on the parent todo (`metadata
 
 - The skill drops the witnessed-run format and keeps judgment: what to check, red first, gate changes, separate claims, covering the diff.
 - The close guard reads `check` and the phase from the ledger; it stops parsing labelled lines and code spans for todos, and keeps the labelled-line reading only for work outside any todo.
+- `anchorloop`'s Delegation rule ("branch-bound completion requires runs witnessed by the completing session") becomes "by the completing session or a child it launched on that item" if Boss decision 7 passes.
 - `coding` names covering test files at set time; the full suite goes in a separate release or checkpoint todo (the boss, 2026-12-10: 「真的有必要跑這麼繁重的測試？」).
 
 ## Migration
@@ -172,6 +175,8 @@ A launch with `item` already records the child run on the parent todo (`metadata
 7. A child's witnessed run of the parent item's own commands, on the same bound head, counts for the parent (the ledger holds the witness entry; relayed claims still never count). Recommended: yes; it removes running the same check twice.
 
 ## Open
+
+anchorloop main, 2026-12-10: taken. Required check keyed on commits at completion; only `commands[]` lock (`setup[]` editable, `verdicts[]` add-only); red runs on any commit between `start` and the head; nested answers 1–3 folded into the sections above; answer 4 is Boss decision 7, with the anchorloop Delegation change noted in its section. Both mains signed off on this text.
 
 - sb main: the "Which todos need a check" rule makes a check required on a branch-bound todo. sb binds a todo to a branch at `subagent item` for planning and research children too (worktree as cwd). Bind should require a check only when the child is a writer (role `worker`), or the rule should key on "has commits to show" at completion, not on binding. Proposed: key on commits; a bound todo whose branch gained no commits completes without a check.
 - sb main: Phases say `draft → locked` on bind *or* `in_progress`. A main often marks in_progress before it knows the covering test files; with one re-anchor allowed that is fine, but say explicitly that `setup[]` and `verdicts[]` stay editable after locking (only `commands[]` lock).
