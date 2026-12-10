@@ -26,7 +26,6 @@ import type { KeyId } from "@earendil-works/pi-tui";
 import { conflictWarning } from './conflicts.ts';
 import { COLLAPSE_KEY_OFF, resolveCollapseKey } from "./config.ts";
 import {
-	CHANGED_EVENT,
 	CONTRACT_VERSION,
 	SNAPSHOT_ENTRY_TYPE,
 	toSnapshot,
@@ -34,8 +33,8 @@ import {
 	GUARD_TIMEOUT_MS,
 	NAMESPACE_EVENT,
 	READY_EVENT,
-	toChangedEvent,
 } from "./ledger/contract.ts";
+import { emitChanged, forgetPhaseSession, notePhaseSession } from "./ledger/phase-event.ts";
 import { FLOW_NAMESPACE, validateFlowMetadata } from "./flow/metadata.ts";
 import { FLOW_TOOL_NAME, registerFlowTool } from "./flow/tool.ts";
 import { blockedWrite, makeCommitNow, makeFinishCall } from "./ledger/finish-call.ts";
@@ -236,10 +235,12 @@ export default function (
 	registerTodosCommand(pi);
 	pi.events.emit(READY_EVENT, { v: CONTRACT_VERSION });
 
-	// Replay a session's list from its branch into its slot and announce it.
-	const restore = (id: string, ctx: Parameters<typeof replayFromBranch>[0]): void => {
+	// Replay a session's list from its branch into its slot and announce it, with the phase of every task.
+	const restore = (id: string, ctx: Parameters<typeof replayFromBranch>[0]): Promise<void> => {
 		replaceState(id, replayFromBranch(ctx));
-		pi.events.emit(CHANGED_EVENT, toChangedEvent(id, getState(id)));
+		const manager = (ctx as { sessionManager?: Parameters<typeof notePhaseSession>[1] }).sessionManager;
+		if (manager) notePhaseSession(id, manager);
+		return emitChanged(pi, id, getState(id), getState(id).tasks);
 	};
 
 	// Cycle hotkey for the todo overlay (focus → full → collapsed). The key is resolved once at
@@ -275,7 +276,7 @@ export default function (
 		let isForeground = false;
 		try {
 			const id = sid(ctx);
-			restore(id, ctx);
+			await restore(id, ctx);
 			isForeground = id === getActiveRenderSession();
 		} catch (e) {
 			if (!isStaleCtxError(e)) throw e;
@@ -303,14 +304,15 @@ export default function (
 	};
 
 	// A child launched on a todo links its list to it once, from the launch's variables (ledger/parent-link.ts), and writes its rollup.
-	const linkParent = (id: string, ctx: { hasUI: boolean; ui: { notify(message: string, type?: "info" | "warning" | "error"): void } }, journal: string | undefined): void => {
+	const linkParent = (id: string, ctx: { hasUI: boolean; ui: { notify(message: string, type?: "info" | "warning" | "error"): void } }, journal: string | undefined): Promise<void> => {
 		const launch = launchLink(process.env, journal);
 		const took = takeLink(getState(id), launch);
+		let published = Promise.resolve();
 		setLinkNote(id, took.note);
 		if (took.write && !blockedWrite(id)) {
 			pi.appendEntry(SNAPSHOT_ENTRY_TYPE, toSnapshot(took.write, id));
 			replaceState(id, took.write);
-			pi.events.emit(CHANGED_EVENT, toChangedEvent(id, getState(id)));
+			published = emitChanged(pi, id, getState(id), []);
 		}
 		if (took.note) {
 			const message = `Todo parent link: ${took.note}`;
@@ -318,6 +320,7 @@ export default function (
 			else console.error(message.replace(/[\r\n]+/g, " "));
 		}
 		noteRollupSession(id, (ctx as unknown as { sessionManager: Parameters<typeof noteRollupSession>[1] }).sessionManager, launch.link ? process.env[RUN_ENV] : undefined);
+		return published;
 	};
 
 	const warned = new Set<string>();
@@ -326,10 +329,10 @@ export default function (
 		try {
 			id = sid(ctx);
 			// Every session replays into its OWN data slot (Phase 1 isolation).
-			restore(id, ctx);
+			await restore(id, ctx);
 			const file = ctx.sessionManager.getSessionFile?.();
 			noteSessionFile(id, file);
-			linkParent(id, ctx, file);
+			await linkParent(id, ctx, file);
 		} catch (e) {
 			// Parity with compact/tree/shutdown: session_start is the fresh-ctx event
 			// so the stale risk is low, but a stale/throwing ctx has nothing to bind —
@@ -388,6 +391,7 @@ export default function (
 		transferWriters.release(s);
 		evictSession(s);
 		forgetRollupSession(s);
+		forgetPhaseSession(s);
 		noteSessionFile(s, undefined);
 		setLinkNote(s, undefined);
 		// Overlay teardown is sid-gated: a child shutdown (distinct sid) must not

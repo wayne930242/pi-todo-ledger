@@ -8,6 +8,7 @@
  */
 
 import type { ParentLink, TaskState } from "../state/state.ts";
+import type { Phase } from "./check-status.ts";
 import type { Task } from "../tool/types.ts";
 
 export const CONTRACT_VERSION = 1;
@@ -41,11 +42,16 @@ export interface TodoSnapshotV1 {
 	parent?: ParentLink;
 }
 
-/** Payload of `todo:changed`. */
+/**
+ * Payload of `todo:changed`. It is open for extension: later releases add keys beside these, and readers ignore the keys they do not
+ * know; `v` is its only version field.
+ */
 export interface TodoChangedEventV1 {
 	v: 1;
 	sessionId: string;
 	tasks: Task[];
+	/** The check phase of each task the change touched, by uid (a task without a uid is left out). */
+	phases?: Record<string, Phase>;
 }
 
 /** Payload of `todo:ready`. */

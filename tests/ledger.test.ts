@@ -229,7 +229,7 @@ test("todo:changed fires on session restore events with the replayed list", asyn
 	await h.fire("session_tree");
 	const changed = h.events("todo:changed") as Array<{ sessionId: string; tasks: Array<{ subject: string }> }>;
 	assert.equal(changed.length, 3);
-	for (const e of changed) assert.deepEqual(e, { v: 1, sessionId: h.sessionId, tasks: [{ id: 1, subject: "Kept", status: "pending" }] });
+	for (const e of changed) assert.deepEqual(e, { v: 1, sessionId: h.sessionId, tasks: [{ id: 1, subject: "Kept", status: "pending" }], phases: {} });
 });
 
 test("a listener mutating a todo:changed payload does not change the list", async () => {

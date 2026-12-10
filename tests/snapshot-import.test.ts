@@ -32,11 +32,11 @@ test("import commits one verbatim snapshot and replay restores its tasks and nex
 	assert.equal(text(await h.call(params)), "Imported 2 tasks");
 	assert.deepEqual(validations, [[1, 3, "create"], [2, 8, "create"]]);
 	assert.deepEqual(snapshots(h.branch), [{ ...snapshot, sessionId: h.sessionId }]);
-	assert.deepEqual(h.events("todo:changed"), [{ v: 1, sessionId: h.sessionId, tasks }]);
+	assert.deepEqual(h.events("todo:changed"), [{ v: 1, sessionId: h.sessionId, tasks, phases: {} }], "tasks without a uid have no phase entry");
 	rmSync(file);
 	const restarted = load({ branch: [{ type: "custom", customType: "todo/v1", data: snapshots(h.branch)[0] }] });
 	await restarted.fire("session_start");
-	assert.deepEqual(restarted.events("todo:changed"), [{ v: 1, sessionId: restarted.sessionId, tasks }]);
+	assert.deepEqual(restarted.events("todo:changed"), [{ v: 1, sessionId: restarted.sessionId, tasks, phases: {} }]);
 	assert.match(text(await restarted.call({ action: "create", subject: "Next" })), /Created #15:/);
 });
 

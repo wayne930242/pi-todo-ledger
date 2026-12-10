@@ -173,6 +173,10 @@
       }
     },
     "verdictKind": { "enum": ["review", "visual", "acceptance", "other"] },
+    "phase": {
+      "description": "A check's phase, derived by the ledger (CONTRACT.md, Task check).",
+      "enum": ["none", "draft", "locked", "armed", "shown"]
+    },
     "checkVerdict": {
       "type": "object",
       "required": ["kind", "text"],
@@ -204,7 +208,7 @@
     },
     "changedEvent": {
       "title": "todo:changed payload",
-      "description": "Emitted on pi.events after every change and when a session's list is restored.",
+      "description": "Emitted on pi.events after every change and when a session's list is restored. Open for extension: later v1 releases add keys beside these, readers ignore keys they do not know, and v is the only version field.",
       "type": "object",
       "required": ["v", "sessionId", "tasks"],
       "properties": {
@@ -213,6 +217,11 @@
         "tasks": {
           "type": "array",
           "items": { "$ref": "#/$defs/task" }
+        },
+        "phases": {
+          "description": "The check phase of each task the change touched, by uid; a task without a uid is left out.",
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/phase" }
         }
       }
     },

@@ -178,3 +178,20 @@ export async function contains(repo: string, sha: string, base: string): Promise
 	if (run.code === 1) return false;
 	throw new GitReadError(`could not read ${what} (${run.stderr.split("\n")[0] || `git exited ${run.code}`})`);
 }
+
+/** How many reads that each spawn git a batch runs at once (a list's branch states, a restored list's phases). */
+export const GIT_READS_AT_ONCE = 4;
+
+/** `fn` over `items`, at most `limit` at a time, results in order. */
+export async function mapLimited<T, R>(items: readonly T[], fn: (item: T) => Promise<R>, limit = GIT_READS_AT_ONCE): Promise<R[]> {
+	const out = new Array<R>(items.length);
+	let next = 0;
+	const worker = async () => {
+		while (next < items.length) {
+			const i = next++;
+			out[i] = await fn(items[i]);
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+	return out;
+}

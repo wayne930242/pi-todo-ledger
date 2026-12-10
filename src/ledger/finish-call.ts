@@ -4,7 +4,8 @@ import type { TaskState } from "../state/state.ts";
 import { commitState, replaceState } from "../state/store.ts";
 import { buildToolResult } from "../tool/response-envelope.ts";
 import type { TaskAction, TaskMutationParams } from "../tool/types.ts";
-import { CHANGED_EVENT, type GuardOp, SNAPSHOT_ENTRY_TYPE, toChangedEvent, toSnapshot } from "./contract.ts";
+import { type GuardOp, SNAPSHOT_ENTRY_TYPE, toSnapshot } from "./contract.ts";
+import { emitChanged } from "./phase-event.ts";
 import type { TransferJournal } from "./transfer-journal.ts";
 import type { GuardRegistry } from "./guards.ts";
 import { type BindingWriter, headEvidenceRefusal } from "./head-evidence.ts";
@@ -80,7 +81,9 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 		}
 		if (action === "clear") replaceState(sessionId, result.state);
 		else commitState(sessionId, result.state);
-		pi.events.emit(CHANGED_EVENT, toChangedEvent(sessionId, result.state));
+		// The event carries the phase of each task the call touched, judged on the runs its completion was judged on.
+		const touched = changedTasks(result.op, input, result.state, before).map((c) => c.task);
+		await emitChanged(pi, sessionId, result.state, touched, { ...(runs ? { runs } : {}), ...(fails ? { fails } : {}) });
 		// The nested ledger: a todo that closed takes its children's rollups with it; a child's own rollup follows its list.
 		dropRollups(sessionId, before, result.state);
 		await writeRollup(sessionId);
@@ -108,7 +111,10 @@ export function makeCommitNow(pi: ExtensionAPI, namespaces: NamespaceRegistry) {
 		if (refusal) return refusal;
 		pi.appendEntry(SNAPSHOT_ENTRY_TYPE, toSnapshot(result.state, sessionId));
 		commitState(sessionId, result.state);
-		pi.events.emit(CHANGED_EVENT, toChangedEvent(sessionId, result.state));
+		// Published after the phase reads, in order with the session's other events; the write itself is done in this tick.
+		emitChanged(pi, sessionId, result.state, changedTasks(result.op, input, result.state, before).map((c) => c.task)).catch((error) => {
+			console.warn(`[pi-todo-ledger] a todo:changed listener threw: ${error instanceof Error ? error.message : String(error)}`);
+		});
 		return undefined;
 	};
 }
