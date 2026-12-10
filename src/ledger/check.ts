@@ -92,15 +92,17 @@ export function isLocked(task: Task): boolean {
 }
 
 const clean = (text: string) => normalize(text.replace(/`/g, "'"));
+const verdictLabel = (kind: VerdictKind) => `${kind[0].toUpperCase()}${kind.slice(1)} verdict`;
 
 /**
  * The readable `anchor` rendered from a check, for v1 readers: each command in its own code span, then the verdicts and setup as text
- * without code spans, so neither reads as a command to witness.
+ * without code spans, so neither reads as a command to witness. Each verdict reads `Review verdict: …`: anchorloop's close guard takes
+ * an anchor without code spans that opens with a capitalized word before a lowercase one as prose, never as one command.
  */
 export function renderAnchor(check: Check): string {
 	const parts: string[] = [];
 	if (check.commands?.length) parts.push(check.commands.map((c) => `\`${c}\``).join(" "));
-	if (check.verdicts?.length) parts.push(check.verdicts.map((v) => `${v.kind}: ${clean(v.text)}`).join("; "));
+	if (check.verdicts?.length) parts.push(check.verdicts.map((v) => `${verdictLabel(v.kind)}: ${clean(v.text)}`).join("; "));
 	if (check.setup?.length) parts.push(`setup: ${check.setup.map(clean).join("; ")}`);
 	return parts.join(" · ");
 }

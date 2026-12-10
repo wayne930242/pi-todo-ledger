@@ -69,7 +69,8 @@ A task holds at most one `check`, its own record of how done is shown. The schem
 | `recorded` | Recorded verdicts, oldest first: `{ kind, text, who, result, head?, at }`. Append-only, like `evidence`. |
 
 A check holds at least one command or verdict.
-The ledger renders `anchor` from it, so readers of version 1 keep working: each command in its own code span, then the verdicts as `kind: text` (backticks turned into `'`) and `setup: …`, neither in a code span, joined by ` · `.
+The ledger renders `anchor` from it, so readers of version 1 keep working: each command in its own code span, then the verdicts as `Kind verdict: text` (`Review verdict: fresh reviewer`; backticks turned into `'`) and `setup: …`, neither in a code span, joined by ` · `.
+A verdict-only anchor so opens with a capitalized word before a lowercase one, which a reader such as anchorloop's close guard takes as prose, never as one command to run.
 An update cannot set `anchor` on a task that has a check, and a call cannot set both.
 
 The agent sets it through the `todo` tool's `check` parameter on `create`, each `tasks[]` item, and `update`. On update each given field replaces that field, and the others stay; `recorded` is not a parameter, and `reanchor` takes only `{ why }`.

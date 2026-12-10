@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Tasks gain an optional `check` (contract v1, additive): `setup`, `commands`, `verdicts` (`review`, `visual`, `acceptance`, `other`), `new` and a ledger-recorded `reanchor`. `anchor` is rendered from it. The `todo` tool takes `check` on `create`, each `tasks[]` item and `update`, and `verdict: { index, who, result, head?, at? }` on `update`.
+- Tasks gain an optional `check` (contract v1, additive): `setup`, `commands`, `verdicts` (`review`, `visual`, `acceptance`, `other`), `new` and a ledger-recorded `reanchor`. `anchor` is rendered from it, verdicts as `Review verdict: …` so a reader of version 1 takes a verdict-only anchor as prose. The `todo` tool takes `check` on `create`, each `tasks[]` item and `update`, and `verdict: { index, who, result, head?, at? }` on `update`.
 - A string `anchor` reads as a check: command parts become `commands`, the rest one `other` verdict. A legacy anchor with commands completes as before; one with none is verdict-only.
 - Setting a check refuses entries that are not one command, and looks each command up in the repository by file reads (package.json scripts, Makefile targets, `./paths`). A bound todo is refused with the closest match; an unbound one gets a warning.
 - Setting a check, recording a verdict and `get` show the check's instructions and its phase (`draft`, `locked`, `armed`, `shown`).

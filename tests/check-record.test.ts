@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { legacyCheck } from "../src/ledger/check.ts";
+import { legacyCheck, renderAnchor } from "../src/ledger/check.ts";
+import { VERDICT_KINDS } from "../src/tool/types.ts";
+import { readsAsProse } from "./close-guard-prose.ts";
 import { isSnapshotV1 } from "../src/ledger/schema.ts";
 import { load, snapshots, text } from "./harness.ts";
 
@@ -18,7 +20,7 @@ test("a check is stored on the task, renders the anchor, and matches the schema"
 	assert.equal(r.isError, undefined, text(r));
 	const task = last(h);
 	assert.deepEqual(task.check, { ...check, commands: ["npm test -- parser", "npm run check"] });
-	assert.equal(task.anchor, "`npm test -- parser` `npm run check` · review: fresh reviewer, P0/P1 = 0, runs 'npm test' · setup: npm ci");
+	assert.equal(task.anchor, "`npm test -- parser` `npm run check` · Review verdict: fresh reviewer, P0/P1 = 0, runs 'npm test' · setup: npm ci");
 	assert.ok(isSnapshotV1(snapshots(h.branch).at(-1)), "the snapshot with a check matches the published schema");
 });
 
@@ -26,7 +28,7 @@ test("tasks[] items take check, and a top-level check beside tasks[] is refused"
 	const h = load();
 	const r = await h.call({ action: "create", tasks: [{ subject: "A", check: { verdicts: [{ kind: "acceptance", text: "the boss approves" }] } }, { subject: "B" }] });
 	assert.equal(r.isError, undefined, text(r));
-	assert.equal(last(h).anchor, "acceptance: the boss approves");
+	assert.equal(last(h).anchor, "Acceptance verdict: the boss approves");
 	const top = await h.call({ action: "create", tasks: [{ subject: "C" }], check: { commands: ["npm test"] } });
 	assert.match(text(top), /^Error: .*check on each item/);
 });
@@ -60,7 +62,7 @@ test("update replaces each given field of the check and re-renders the anchor; a
 	const r = await h.call({ action: "update", id: 1, check: { setup: ["npm ci"] } });
 	assert.equal(r.isError, undefined, text(r));
 	assert.deepEqual(last(h).check, { setup: ["npm ci"], commands: ["npm test"], verdicts: [{ kind: "visual", text: "screenshot" }] });
-	assert.equal(last(h).anchor, "`npm test` · visual: screenshot · setup: npm ci");
+	assert.equal(last(h).anchor, "`npm test` · Visual verdict: screenshot · setup: npm ci");
 	const hand = await h.call({ action: "update", id: 1, anchor: "`npm run check`" });
 	assert.match(text(hand), /^Error: .*rendered from its check; update check instead/);
 });
@@ -88,4 +90,14 @@ test("a list with checks replays after reload", async () => {
 	const got = await reloaded.call({ action: "get", id: 1 });
 	assert.match(text(got), /anchor: `npm test`/);
 	assert.deepEqual((got.details as { tasks: Array<{ check: unknown }> }).tasks[0].check, { commands: ["npm test"] });
+});
+
+test("a verdict-only anchor reads as prose to the close guard, a version 1 reader, so it is never taken as a command (R-F002)", () => {
+	assert.equal(readsAsProse("review: fresh reviewer", ""), false, "the copied rule reproduces the old rendering's misreading");
+	for (const kind of VERDICT_KINDS) {
+		const anchor = renderAnchor({ verdicts: [{ kind, text: "fresh reviewer" }, { kind: "other", text: "x" }], setup: ["npm ci"] });
+		assert.equal(readsAsProse(anchor, ""), true, anchor);
+		assert.equal(readsAsProse(anchor), true, `with this machine's PATH: ${anchor}`);
+	}
+	assert.equal(renderAnchor({ verdicts: [{ kind: "review", text: "P0/P1 = 0" }] }), "Review verdict: P0/P1 = 0");
 });
