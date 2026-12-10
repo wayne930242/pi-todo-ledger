@@ -2,7 +2,8 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { TaskState } from "../state/state.ts";
 import { newUid, withLegacyGraph } from "../state/state-reducer.ts";
-import type { Task } from "../tool/types.ts";
+import type { Check, Task } from "../tool/types.ts";
+import { renderAnchor } from "./check.ts";
 import { isSnapshotV1 } from "./schema.ts";
 import { readSessionSnapshot } from "./session-source.ts";
 
@@ -58,6 +59,8 @@ export interface AppendItem {
 	subject: string;
 	description?: string;
 	anchor?: string;
+	/** The task's check; its `anchor` is rendered from it. */
+	check?: Check;
 	blockedBy?: number[];
 	metadata?: Record<string, unknown>;
 }
@@ -93,6 +96,7 @@ export function prepareAppend(before: TaskState, items: readonly AppendItem[]): 
 			...(blockedBy.length ? { blockedBy } : {}),
 			...(item.metadata ? { metadata: structuredClone(item.metadata) } : {}),
 			...(item.anchor !== undefined ? { anchor: item.anchor } : {}),
+			...(item.check ? { check: structuredClone(item.check), anchor: renderAnchor(item.check) } : {}),
 		};
 	});
 	const state = { ...before, tasks: [...before.tasks, ...added], nextId: first + added.length };

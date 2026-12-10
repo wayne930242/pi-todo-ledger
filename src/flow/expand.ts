@@ -3,8 +3,9 @@
  * refused. Pure: it reads the list only to refuse a second open expansion of the same run, and writes nothing.
  */
 
+import { applyCheck, checkInputError } from "../ledger/check.ts";
 import type { AppendItem } from "../ledger/import-snapshot.ts";
-import type { Task } from "../tool/types.ts";
+import type { Check, CheckInput, Task } from "../tool/types.ts";
 import { FLOW_NAMESPACE, type FlowMetadata, flowOf } from "./metadata.ts";
 import { type FlowStep, type FlowTemplate, render } from "./template.ts";
 
@@ -20,6 +21,8 @@ export interface Expansion {
 	/** Every param's value, defaults filled in, in declaration order. */
 	values: Map<string, string>;
 	items: AppendItem[];
+	/** The ids of the steps that still use `anchor:`, read for one release. */
+	anchored: string[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -86,6 +89,21 @@ export function expandTemplate(template: FlowTemplate, input: FlowInput, tasks: 
 			error: `flow ${template.flow} key ${key} already has open todos ${open.map((t) => `#${t.id}`).join(", ")}; finish or delete them before expanding it again`,
 		};
 	}
+	// A step's check, its placeholders filled; a param can still render a command into more than one, which the check's rule refuses.
+	const checks = new Map<string, Check>();
+	for (const step of template.steps) {
+		if (!step.commands && !step.verdicts) continue;
+		const input: CheckInput = {
+			...(step.setup ? { setup: step.setup.map((c) => render(c, values)) } : {}),
+			...(step.commands ? { commands: step.commands.map((c) => render(c, values)) } : {}),
+			...(step.verdicts ? { verdicts: step.verdicts.map((v) => ({ kind: v.kind, text: render(v.text, values) })) } : {}),
+		};
+		const shape = checkInputError(input);
+		if (shape) return { error: `step ${step.id}: ${shape}` };
+		const made = applyCheck({ id: 0, subject: "", status: "pending" }, input, new Date().toISOString());
+		if ("error" in made) return { error: `step ${step.id}: ${made.error.replace(/^#0: /, "")}` };
+		checks.set(step.id, made.check);
+	}
 	const position = new Map(template.steps.map((step, i) => [step.id, i + 1]));
 	const items = template.steps.map((step): AppendItem => {
 		const flow: FlowMetadata = { name: template.flow, rev: template.rev, step: step.id, key, ...(auth ? { auth } : {}) };
@@ -94,10 +112,13 @@ export function expandTemplate(template: FlowTemplate, input: FlowInput, tasks: 
 		return {
 			subject: step.approve ? `${APPROVAL_PREFIX}${subject}` : subject,
 			...(text ? { description: text } : {}),
-			anchor: step.approve ? `The user approves, quoted: ${render(step.approve, values)}` : render(step.anchor!, values),
+			...(checks.has(step.id)
+				? { check: checks.get(step.id)! }
+				: { anchor: step.approve ? `The user approves, quoted: ${render(step.approve, values)}` : render(step.anchor!, values) }),
 			blockedBy: step.after.map((id) => position.get(id)!),
 			metadata: { [FLOW_NAMESPACE]: flow },
 		};
 	});
-	return { expansion: { key, values, items } };
+	const anchored = template.steps.filter((step) => step.anchor !== undefined).map((step) => step.id);
+	return { expansion: { key, values, items, anchored } };
 }

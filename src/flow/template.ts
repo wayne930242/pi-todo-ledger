@@ -5,6 +5,7 @@
  */
 
 import { parseDocument } from "yaml";
+import { type CheckVerdict, VERDICT_KINDS, type VerdictKind } from "../tool/types.ts";
 
 /** What a value matches when its param names no `pattern`: letters, digits, and `._@/+-`. */
 export const DEFAULT_PARAM_PATTERN = "[A-Za-z0-9._@/+-]+";
@@ -17,7 +18,7 @@ const PLACEHOLDER = /\{\{\s*([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}/g;
 
 const TOP_FIELDS = ["flow", "rev", "summary", "auth", "key", "params", "steps"] as const;
 const PARAM_FIELDS = ["doc", "pattern", "default"] as const;
-const STEP_FIELDS = ["id", "after", "subject", "do", "anchor", "run", "monitor", "waits", "approve"] as const;
+const STEP_FIELDS = ["id", "after", "subject", "do", "setup", "commands", "verdicts", "anchor", "run", "monitor", "waits", "approve"] as const;
 /** Step fields that may hold placeholders, with the template's `key`. */
 const RENDERED_STEP_FIELDS = ["subject", "do", "anchor", "run", "waits", "approve"] as const;
 
@@ -38,7 +39,11 @@ export interface FlowStep {
 	after: string[];
 	subject: string;
 	do?: string;
-	/** Absent only on an `approve` step, whose anchor is the approval. */
+	/** The step's check: commands prepared by `setup`, witnessed `commands`, and `verdicts`, each text with placeholders. */
+	setup?: string[];
+	commands?: string[];
+	verdicts?: CheckVerdict[];
+	/** The legacy form of the check, read for one release: absent when the step has a check, and on an `approve` step. */
 	anchor?: string;
 	run?: string;
 	monitor: boolean;
@@ -150,16 +155,36 @@ function parseStep(raw: unknown, index: number, errors: string[]): FlowStep | un
 	if (!Array.isArray(after) || !after.every(nonblank)) errors.push(`${at}: after must be a list of step ids`);
 	if (raw.monitor !== undefined && typeof raw.monitor !== "boolean") errors.push(`${at}: monitor must be true or false`);
 	if (raw.monitor === true && raw.run === undefined) errors.push(`${at}: monitor needs run, the command to watch`);
+	for (const field of ["setup", "commands"] as const) {
+		const list = raw[field];
+		if (list !== undefined && !(Array.isArray(list) && list.length > 0 && list.every(nonblank))) errors.push(`${at}: ${field} must be a list of commands, one per entry`);
+	}
+	if (raw.verdicts !== undefined) {
+		if (!Array.isArray(raw.verdicts) || raw.verdicts.length === 0) errors.push(`${at}: verdicts must be a list of { kind, text }`);
+		else raw.verdicts.forEach((v, i) => {
+			if (!isRecord(v) || Object.keys(v).some((k) => k !== "kind" && k !== "text") || !(VERDICT_KINDS as readonly string[]).includes(v.kind as string) || !nonblank(v.text)) {
+				errors.push(`${at}: verdicts[${i}] must be { kind: ${VERDICT_KINDS.join(" | ")}, text }`);
+			}
+		});
+	}
+	const checked = raw.commands !== undefined || raw.verdicts !== undefined;
 	if (raw.approve !== undefined && raw.anchor !== undefined) {
 		errors.push(`${at}: an approve step takes no anchor; the user's approval is its anchor`);
 	}
-	if (raw.approve === undefined && raw.anchor === undefined) errors.push(`${at}: anchor is required (how this step counts as done)`);
+	if (raw.approve !== undefined && (checked || raw.setup !== undefined)) errors.push(`${at}: an approve step takes no check; the user's approval is its check`);
+	if (raw.anchor !== undefined && (checked || raw.setup !== undefined)) errors.push(`${at}: write commands and verdicts, or anchor, not both`);
+	if (raw.approve === undefined && raw.anchor === undefined && !checked) {
+		errors.push(`${at}: commands or verdicts are required (how this step counts as done); setup alone shows nothing`);
+	}
 	if (errors.length > before) return undefined;
 	return {
 		id: raw.id as string,
 		after: [...(after as string[])],
 		subject: raw.subject as string,
 		...(raw.do !== undefined ? { do: raw.do as string } : {}),
+		...(raw.setup !== undefined ? { setup: [...(raw.setup as string[])] } : {}),
+		...(raw.commands !== undefined ? { commands: [...(raw.commands as string[])] } : {}),
+		...(raw.verdicts !== undefined ? { verdicts: (raw.verdicts as Array<{ kind: VerdictKind; text: string }>).map((v) => ({ kind: v.kind, text: v.text })) } : {}),
 		...(raw.anchor !== undefined ? { anchor: raw.anchor as string } : {}),
 		...(raw.run !== undefined ? { run: raw.run as string } : {}),
 		monitor: raw.monitor === true,
@@ -231,7 +256,11 @@ export function parseTemplate(text: string, file: string): ParsedTemplate {
 		}
 	};
 	if (typeof raw.key === "string") undeclared("key", raw.key);
-	for (const step of steps) for (const field of RENDERED_STEP_FIELDS) undeclared(`step ${step.id}.${field}`, step[field]);
+	for (const step of steps) {
+		for (const field of RENDERED_STEP_FIELDS) undeclared(`step ${step.id}.${field}`, step[field]);
+		for (const field of ["setup", "commands"] as const) step[field]?.forEach((c, i) => undeclared(`step ${step.id}.${field}[${i}]`, c));
+		step.verdicts?.forEach((v, i) => undeclared(`step ${step.id}.verdicts[${i}].text`, v.text));
+	}
 	if (errors.length) return { ok: false, broken: { file, ...(name ? { flow: name } : {}), errors } };
 	return {
 		ok: true,

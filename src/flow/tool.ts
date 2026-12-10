@@ -28,7 +28,7 @@ export const FlowParamsSchema = Type.Object({
 export type FlowParams = Static<typeof FlowParamsSchema>;
 
 export const FLOW_DESCRIPTION =
-	"Expand a flow template (~/.pi/agent/flows/*.yaml or <repo>/.pi/flows/*.yaml) into chained todos appended to the list in one write, each with its anchor. Without name, lists the templates and their params. dryRun previews without writing.";
+	"Expand a flow template (~/.pi/agent/flows/*.yaml or <repo>/.pi/flows/*.yaml) into chained todos appended to the list in one write, each with its check. Without name, lists the templates and their params. dryRun previews without writing.";
 
 export const FLOW_PROMPT_GUIDELINES: string[] = [
 	"Use flow when a fixed multi-step procedure has a template: call it without arguments to see the templates, then with name, params and, when the template requires it, auth quoting the user's words. Preview with dryRun when unsure.",
@@ -110,7 +110,7 @@ export function registerFlowTool(pi: ExtensionAPI, finish: FinishCall): void {
 		name: FLOW_TOOL_NAME,
 		label: "Flow",
 		description: FLOW_DESCRIPTION,
-		promptSnippet: "Expand a flow template into chained todos with anchors",
+		promptSnippet: "Expand a flow template into chained todos with checks",
 		promptGuidelines: FLOW_PROMPT_GUIDELINES,
 		parameters: FlowParamsSchema,
 
@@ -135,7 +135,10 @@ export function registerFlowTool(pi: ExtensionAPI, finish: FinishCall): void {
 				const before = getState(sessionId);
 				const expanded = expandTemplate(template, params, before.tasks);
 				if ("error" in expanded) return flowError(expanded.error);
-				const { key, values, items } = expanded.expansion;
+				const { key, values, items, anchored } = expanded.expansion;
+				const warning = anchored.length
+					? [`Flow warning: steps ${anchored.map(clean).join(", ")} use anchor:, read for this release only; write commands: (one command per entry) and verdicts: instead.`]
+					: [];
 				let prepared: ReturnType<typeof prepareAppend>;
 				try {
 					prepared = prepareAppend(before, items);
@@ -146,7 +149,7 @@ export function registerFlowTool(pi: ExtensionAPI, finish: FinishCall): void {
 				const head = `flow ${clean(template.flow)} rev ${template.rev}, key ${clean(key)}`;
 				if (params.dryRun) {
 					return {
-						content: [{ type: "text", text: [`Dry run, nothing written: ${head} would append ${range(prepared.taskIds)}`, ...previewLines(added)].join("\n") }],
+						content: [{ type: "text", text: [`Dry run, nothing written: ${head} would append ${range(prepared.taskIds)}`, ...previewLines(added), ...warning].join("\n") }],
 						details: { dryRun: true, flow: template.flow, rev: template.rev, key, tasks: added },
 					};
 				}
@@ -161,7 +164,7 @@ export function registerFlowTool(pi: ExtensionAPI, finish: FinishCall): void {
 				};
 				const result: FlowResult = await finish(sessionId, ctx.cwd, "import", input, before, { state: prepared.state, op: { kind: "import", taskIds: prepared.taskIds } }, signal);
 				if (result.isError) return result;
-				return { ...result, content: [{ type: "text", text: `${head}: appended ${range(prepared.taskIds)}` }, ...result.content] };
+				return { ...result, content: [{ type: "text", text: `${head}: appended ${range(prepared.taskIds)}` }, ...result.content, ...warning.map((text) => ({ type: "text" as const, text }))] };
 			});
 		},
 	});

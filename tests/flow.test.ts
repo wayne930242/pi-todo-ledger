@@ -298,7 +298,12 @@ test("template refusals: fields, placeholders, step graph, anchors", async () =>
 		["duplicate step id", tiny("  - id: a\n    subject: s\n    anchor: x\n  - id: a\n    subject: t\n    anchor: y\n", "flow: bad\nrev: 1\nsummary: s\nkey: k\n"), /step a: duplicate step id/],
 		["dangling after", tiny("  - id: a\n    after: [z]\n    subject: s\n    anchor: x\n", "flow: bad\nrev: 1\nsummary: s\nkey: k\n"), /step a: after names z, which is no step/],
 		["cycle", tiny("  - id: a\n    after: [b]\n    subject: s\n    anchor: x\n  - id: b\n    after: [a]\n    subject: t\n    anchor: y\n", "flow: bad\nrev: 1\nsummary: s\nkey: k\n"), /steps a, b wait on each other in a cycle/],
-		["missing anchor", tiny("  - id: a\n    subject: s\n", "flow: bad\nrev: 1\nsummary: s\nkey: k\n"), /step a: anchor is required/],
+		["missing check", tiny("  - id: a\n    subject: s\n", "flow: bad\nrev: 1\nsummary: s\nkey: k\n"), /step a: commands or verdicts are required/],
+		["anchor and commands", tiny("  - id: a\n    subject: s\n    anchor: x\n    commands: [npm test]\n", "flow: bad\nrev: 1\nsummary: s\nkey: k\n"), /step a: write commands and verdicts, or anchor, not both/],
+		["setup alone", tiny("  - id: a\n    subject: s\n    setup: [npm ci]\n", "flow: bad\nrev: 1\nsummary: s\nkey: k\n"), /step a: commands or verdicts are required/],
+		["approve with commands", tiny("  - id: a\n    subject: s\n    approve: q?\n    commands: [npm test]\n", "flow: bad\nrev: 1\nsummary: s\nkey: k\n"), /an approve step takes no check/],
+		["verdict shape", tiny("  - id: a\n    subject: s\n    verdicts: [{ kind: vibe, text: ok }]\n", "flow: bad\nrev: 1\nsummary: s\nkey: k\n"), /step a: verdicts\[0\] must be \{ kind: review \| visual \| acceptance \| other, text \}/],
+		["commands shape", tiny("  - id: a\n    subject: s\n    commands: npm test\n", "flow: bad\nrev: 1\nsummary: s\nkey: k\n"), /step a: commands must be a list of commands/],
 		["approve with anchor", tiny("  - id: a\n    subject: s\n    anchor: x\n    approve: q?\n", "flow: bad\nrev: 1\nsummary: s\nkey: k\n"), /an approve step takes no anchor/],
 		["monitor without run", tiny("  - id: a\n    subject: s\n    anchor: x\n    monitor: true\n", "flow: bad\nrev: 1\nsummary: s\nkey: k\n"), /monitor needs run/],
 		["numeric default", tiny(TINY_STEPS, "flow: bad\nrev: 1\nsummary: s\nkey: \"{{name}}\"\nparams:\n  name: { default: 0.10 }\n"), /params\.name\.default must be a string; quote it \(YAML read 0\.1\)/],
@@ -395,4 +400,36 @@ test("a file defines the flow of its own name: a broken file refuses only that n
 	assert.match(listed, /other\.yaml \(other\): YAML/);
 	assert.match(listed, /named\.yaml \(named\): flow tiny does not match/);
 	assert.match(listed, /^tiny rev 2/m);
+});
+
+test("a step's setup, commands and verdicts expand into its check, placeholders filled, with no warning", async () => {
+	userFlow("ship.yaml", tiny(
+		"  - id: build\n    subject: build {{name}}\n    setup: [npm ci]\n    commands: [\"npm test -- {{name}}\", npm run check]\n    verdicts:\n      - { kind: review, text: \"fresh reviewer on {{name}}\" }\n",
+		"flow: ship\nrev: 1\nsummary: s\nkey: \"{{name}}\"\nparams:\n  name: {}\n",
+	));
+	const h = session(repo);
+	const result = await h.callTool("flow", { name: "ship", params: { name: "parser" } });
+	assert.equal(result.isError, undefined, text(result));
+	assert.doesNotMatch(text(result), /anchor:/);
+	const [task] = last(h).tasks;
+	assert.deepEqual(task!.check, { setup: ["npm ci"], commands: ["npm test -- parser", "npm run check"], verdicts: [{ kind: "review", text: "fresh reviewer on parser" }] });
+	assert.equal(task!.anchor, "`npm test -- parser` `npm run check` · Review verdict: fresh reviewer on parser · setup: npm ci");
+	assert.ok(isSnapshotV1(last(h)));
+});
+
+test("a step's anchor still expands for this release, with a warning on the result", async () => {
+	userFlow("tiny.yaml", tiny(TINY_STEPS));
+	const h = session(repo);
+	const dry = await h.callTool("flow", { name: "tiny", params: { name: "n" }, dryRun: true });
+	assert.match(text(dry), /Flow warning: steps a, b use anchor:, read for this release only; write commands: \(one command per entry\) and verdicts: instead/);
+	const result = await h.callTool("flow", { name: "tiny", params: { name: "n" } });
+	assert.equal(result.isError, undefined, text(result));
+	assert.match(text(result), /Flow warning: steps a, b use anchor:/);
+	assert.equal(last(h).tasks[0]!.anchor, "a done");
+});
+
+test("a command a param renders into more than one command is refused at expansion", async () => {
+	userFlow("chain.yaml", tiny("  - id: a\n    subject: s\n    commands: [\"npm test {{name}}\"]\n", "flow: chain\nrev: 1\nsummary: s\nkey: \"{{name}}\"\nparams:\n  name: { pattern: \".+\" }\n"));
+	const h = await withThree();
+	await refused(h, { name: "chain", params: { name: "x && rm -rf y" } }, /step a: check\.commands\[0\] "npm test x && rm -rf y" is not one command/);
 });
