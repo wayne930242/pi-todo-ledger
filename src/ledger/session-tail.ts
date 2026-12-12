@@ -8,10 +8,10 @@
 import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import type { TodoSnapshotV1 } from "./contract.ts";
 import { DELTA_ENTRY_TYPE, SNAPSHOT_ENTRY_TYPE } from "./contract.ts";
-import { replayChain, replayLedger } from "./delta.ts";
+import { MAX_CHAIN_BYTES, replayChain, replayLedger } from "./delta.ts";
 import { isWitness, WITNESS_ENTRY_TYPE, WITNESS_FAIL_ENTRY_TYPE, type Witness } from "./witness.ts";
 
-/** How far back from the end the snapshot read looks; a list larger than this is not read. */
+/** How far back to look for the tip. Only a delta in this window can extend the read by one bounded chain. */
 export const TAIL_LIMIT = 16 * 1024 * 1024;
 const CHUNK = 256 * 1024;
 
@@ -30,10 +30,10 @@ const same = (a: Stamp, b: Stamp) => a.mtimeMs === b.mtimeMs && a.size === b.siz
 function* tailBranch(file: string, size: number): Generator<Slim> {
 	const fd = openSync(file, "r");
 	try {
-		let pos = size;
+		let pos = size, limit = TAIL_LIMIT;
 		let wanted: string | undefined;
 		let carry = Buffer.alloc(0);
-		while (pos > 0 && size - pos < TAIL_LIMIT) {
+		while (pos > 0 && size - pos < limit) {
 			const len = Math.min(CHUNK, pos);
 			pos -= len;
 			const chunk = Buffer.alloc(len);
@@ -51,6 +51,10 @@ function* tailBranch(file: string, size: number): Generator<Slim> {
 			for (let i = lines.length - 1; i >= 0; i--) {
 				const entry = parseLine(lines[i]);
 				if (!entry || entry.type === "session" || (wanted !== undefined && wanted !== entry.id)) continue;
+				// Output after a delta can push its checkpoint outside the tip window. Never extend recursively.
+				if (entry.customType === DELTA_ENTRY_TYPE && size - pos <= TAIL_LIMIT) {
+					limit = Math.max(limit, size - pos + MAX_CHAIN_BYTES);
+				}
 				yield entry;
 				if (!entry.parentId) return;
 				wanted = entry.parentId;

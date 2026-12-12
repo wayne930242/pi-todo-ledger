@@ -1,9 +1,8 @@
 /** The one append seam for tools, launches, spend and parent links. Never search all session entries for a base. */
-import { isDeepStrictEqual } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TaskState } from "../state/state.ts";
 import type { TodoSnapshotV1 } from "./contract.ts";
-import { advanceLedger, encodeLedger, isLedgerEntry, replayLedger, type LedgerHead } from "./delta.ts";
+import { advanceLedger, encodeLedger, isLedgerEntry, MAX_CHAIN_BYTES, type LedgerHead } from "./delta.ts";
 
 type Manager = ExtensionContext["sessionManager"];
 
@@ -13,23 +12,35 @@ export function rememberHead(state: TaskState, head: LedgerHead): void {
 	if (head.id) heads.set(state, head);
 }
 
+// Pi persists compact JSON plus LF. Count each intervening entry once, from memory. After a restart or tree switch,
+// entries on other branches may lie between the checkpoint and EOF: start a new span instead of guessing or doing I/O.
+const spans = new WeakMap<Manager, { id: string; bytes: number }>();
+const bytesOf = (entry: object) => Buffer.byteLength(JSON.stringify(entry)) + 1;
+export function resetJournalSpan(manager: Manager): void {
+	spans.delete(manager);
+}
+
+interface Base { head: LedgerHead; bytes?: number }
+
 /** Recheck at the actual append, after the last await. An intervening message, witness or launch is not a ledger write. */
-function currentBase(manager: Manager, before: TaskState, preparedLeaf?: string | null): LedgerHead | undefined {
+function currentBase(manager: Manager, before: TaskState, preparedLeaf?: string | null): Base | undefined {
 	const head = heads.get(before);
-	if (!manager.getEntry || (!head && preparedLeaf === manager.getLeafId?.())) return undefined;
+	if (!head || !manager.getEntry) return undefined;
+	const persisted = !!manager.getSessionFile?.();
+	const span = spans.get(manager);
+	if (persisted && span?.id !== head.id) return undefined;
+	let bytes = persisted ? span?.bytes : undefined;
 	const seen = new Set<string>();
 	let entry = manager.getLeafEntry?.();
 	while (entry && !seen.has(entry.id)) {
 		seen.add(entry.id);
 		if (isLedgerEntry(entry)) {
-			if (entry.id === head?.id) return !preparedLeaf || seen.has(preparedLeaf) ? head : undefined;
-			// A changed base with the same list is safe to checkpoint. Never overwrite another list with a proposal
-			// approved for the previous branch. The caller can retry; this does not fence the journal.
-			const active = replayLedger(manager.getBranch());
-			if (active && !isDeepStrictEqual(head?.snapshot, active.snapshot)) {
-				throw new Error("session branch changed during todo write; retry on the intended branch");
-			}
-			return undefined;
+			if (entry.id !== head.id || (preparedLeaf && !seen.has(preparedLeaf))) return undefined;
+			return { head, bytes };
+		}
+		if (bytes !== undefined) {
+			bytes += bytesOf(entry);
+			if (bytes >= MAX_CHAIN_BYTES) return undefined;
 		}
 		entry = entry.parentId ? manager.getEntry(entry.parentId) : undefined;
 	}
@@ -39,14 +50,20 @@ function currentBase(manager: Manager, before: TaskState, preparedLeaf?: string 
 /** Only the selected record is cloned for Pi. The returned proposal is used for transfer confirmation, always a checkpoint. */
 export function appendLedger(pi: ExtensionAPI, manager: Manager, before: TaskState, after: TaskState, checkpoint = false, preparedLeaf?: string | null): TodoSnapshotV1 {
 	const snapshot: TodoSnapshotV1 = { v: 1, sessionId: manager.getSessionId(), ...after };
-	const base = currentBase(manager, before, preparedLeaf);
-	const record = encodeLedger(snapshot, base, checkpoint);
+	const base = checkpoint ? undefined : currentBase(manager, before, preparedLeaf);
+	const record = encodeLedger(snapshot, base?.head, checkpoint, base?.bytes);
 	const data = structuredClone(record.data);
 	pi.appendEntry(record.customType, data);
 	const entry = manager.getLeafEntry?.();
 	if (entry?.type === "custom" && entry.customType === record.customType && entry.data === data) {
-		const head = advanceLedger(base, entry);
-		if (head && head !== base) rememberHead(after, head);
+		const head = advanceLedger(base?.head, entry);
+		if (head && head !== base?.head) {
+			rememberHead(after, head);
+			if (manager.getSessionFile?.()) {
+				const bytes = (head.depth ? base?.bytes ?? 0 : 0) + bytesOf(entry);
+				spans.set(manager, { id: entry.id, bytes });
+			}
+		}
 	}
 	return snapshot;
 }

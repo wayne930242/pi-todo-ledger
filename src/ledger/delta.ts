@@ -5,6 +5,8 @@ import { DELTA_ENTRY_TYPE, SNAPSHOT_ENTRY_TYPE, type TodoDeltaV1, type TodoSnaps
 import { isDeltaV1, isSnapshotV1 } from "./schema.ts";
 
 export const MAX_DELTAS = 31;
+/** Includes the checkpoint itself, intervening transcript entries, and the proposed delta. */
+export const MAX_CHAIN_BYTES = 4 * 1024 * 1024;
 
 /** A valid checkpoint may predate Pi's entry ids. It can be read but not extended with a delta. */
 export interface LedgerHead {
@@ -103,7 +105,7 @@ function cheaper(base: string, omitted: Task[], changed: number): boolean {
 }
 
 /** Encode an already prepared snapshot. Transfers and structural replacements are always independently readable. */
-export function encodeLedger(snapshot: TodoSnapshotV1, previous?: LedgerHead, checkpoint = false): LedgerRecord {
+export function encodeLedger(snapshot: TodoSnapshotV1, previous?: LedgerHead, checkpoint = false, spanBytes?: number): LedgerRecord {
 	const full = { customType: SNAPSHOT_ENTRY_TYPE, data: snapshot } as const;
 	const { v, sessionId, tasks, nextId, receivedMoves, parent } = snapshot;
 	if (checkpoint || !previous?.id || previous.depth >= MAX_DELTAS || !sessionId) return full;
@@ -125,5 +127,8 @@ export function encodeLedger(snapshot: TodoSnapshotV1, previous?: LedgerHead, ch
 	}
 	if (!cheaper(previous.id, omitted, changes.length)) return full;
 	const data = { v, base: previous.id, changes, nextId, sessionId, ...(receivedMoves && { receivedMoves }), ...(parent && { parent }) };
-	return { customType: DELTA_ENTRY_TYPE, data };
+	const delta = { customType: DELTA_ENTRY_TYPE, data } as const;
+	// Reserve space for Pi's type, entry and parent ids (up to UUID length), timestamp and line feed.
+	if (spanBytes !== undefined && spanBytes + Buffer.byteLength(JSON.stringify(delta)) + 256 > MAX_CHAIN_BYTES) return full;
+	return delta;
 }

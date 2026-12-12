@@ -195,6 +195,8 @@ For a file, follow `parentId` back from the last entry to select that branch fir
 
 The writer puts at most 31 deltas between checkpoints.
 It writes a checkpoint for a reset, a transfer, an uncertain base, or when the checkpoint costs no more bytes.
+In a session file, it also starts a new checkpoint if a delta would span more than 4 MiB from the start of its checkpoint, counting intervening messages and other entries.
+After a restart or tree switch the writer starts a new checkpoint rather than assume how far back the old one sits in the file.
 
 Calls that change nothing write no entry: `list`, `get`, an `update` whose values equal the current ones, a call the tool rejects, and a call a namespace validator or guard refuses.
 
@@ -340,7 +342,10 @@ At session start the child's ledger, its only writer, writes `parent: { session,
 A later start with the same values (a resume) keeps the link; one naming another parent is refused, and the child's `list` and `get` show a `Parent link:` note saying so. One variable without the other, an item that is no uid or `<session8>#<id>`, or a relative session path link nothing, with the same note. Without the variables the list behaves as before.
 
 **The child's header.** A child's `list` and `get` open with the parent item, read-only: its subject, status and [rendered instructions](#task-check), with its phase as the child's own witnessed runs stand, read by uid from the checkpoint and deltas on the parent's current branch.
-The child searches only the last 16 MiB of the parent's file and reports an unreadable list if the checkpoint falls outside that window. One line says that the child's todos only subdivide the parent item: a child todo exists only for a step smaller than the item, with a check that covers that step; a child doing the whole item creates none and works the parent's check. The parent item is never a task of the child's list, and an edit of the parent's check shows at the child's next read.
+The child looks for the latest ledger entry in the last 16 MiB of the parent's file.
+If it finds a delta there, it can read up to 4 MiB farther back to reach the checkpoint.
+It reports an unreadable list if it cannot reconstruct one within those limits.
+One line says that the child's todos only subdivide the parent item: a child todo exists only for a step smaller than the item, with a check that covers that step; a child doing the whole item creates none and works the parent's check. The parent item is never a task of the child's list, and an edit of the parent's check shows at the child's next read.
 
 **Rollup files.** The child's ledger writes one file, by atomic rename, after each change of its list or witnessed runs, and once at session start:
 

@@ -4,10 +4,11 @@ import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager, type Theme } from "@earendil-works/pi-coding-agent";
-import { advanceLedger, encodeLedger, replayLedger, type LedgerHead } from "../src/ledger/delta.ts";
+import { advanceLedger, encodeLedger, MAX_CHAIN_BYTES, replayLedger, type LedgerHead } from "../src/ledger/delta.ts";
 import type { TodoSnapshotV1 } from "../src/ledger/contract.ts";
 import { latestSnapshot, readSessionLedger, TAIL_LIMIT } from "../src/ledger/session-tail.ts";
 import { isDeltaV1 } from "../src/ledger/schema.ts";
+import { parentTask } from "../src/ledger/parent-link.ts";
 import { replayFromBranch } from "../src/state/replay.ts";
 import { renderTodoResult } from "../src/view/format.ts";
 import type { Task } from "../src/tool/types.ts";
@@ -161,7 +162,7 @@ test("guard input is complete, and an uncertain base at the end of an async guar
 	assert.deepEqual(replayFromBranch(h.ctx).tasks.map(t => t.subject), ["done", "unrelated"]);
 });
 
-test("an approved proposal cannot overwrite unrelated tasks if a guard switches to another list", async () => {
+test("a branch switch during approval uses a checkpoint for the approved proposal, not a new refusal or a cross-branch delta", async () => {
 	const manager = SessionManager.inMemory();
 	const h = load({ manager });
 	await h.call({ action: "create", tasks: seed });
@@ -170,10 +171,57 @@ test("an approved proposal cannot overwrite unrelated tasks if a guard switches 
 		manager.appendCustomEntry("todo/v1", { v: 1, tasks: [{ id: 1, subject: "different", status: "pending" }], nextId: 2 });
 		await h.fire("session_tree");
 	} });
-	const result = await h.call({ action: "update", id: 1, subject: "wrong" });
-	assert.match(text(result), /branch changed/);
-	assert.match(text(await h.call({ action: "list" })), /different/);
-	assert.deepEqual(replayFromBranch(h.ctx).tasks.map(t => t.subject), ["different"]);
+	const result = await h.call({ action: "update", id: 1, subject: "approved" });
+	assert.match(text(result), /Updated #1/);
+	assert.equal(replayLedger(manager.getBranch())?.depth, 0);
+	assert.deepEqual(replayFromBranch(h.ctx).tasks.map(t => t.subject), ["approved", "unrelated"]);
+});
+
+test("a no-op preserves the delta base across an unrelated append during the next guard", async () => {
+	const manager = SessionManager.inMemory();
+	const h = load({ manager });
+	await h.call({ action: "create", tasks: seed });
+	const base = manager.getLeafId();
+	assert.match(text(await h.call({ action: "update", id: 1, subject: "first" })), /No change/);
+	h.emit("todo:guard", { v: 1, id: "parallel", check: async () => {
+		await Promise.resolve();
+		manager.appendCustomEntry("other", { parallel: true });
+	} });
+	assert.match(text(await h.call({ action: "update", id: 1, subject: "changed" })), /Updated #1/);
+	const latest = manager.getLeafEntry();
+	assert.ok(latest?.type === "custom" && latest.customType === "todo/delta-v1");
+	assert.equal((latest.data as { base: string }).base, base);
+	assert.equal(replayFromBranch(h.ctx).tasks[0].subject, "changed");
+});
+
+test("a child reads a parent through large intervening output and trailing output that leaves only the delta in the search window", async t => {
+	const dir = mkdtempSync(join(tmpdir(), "ledger-parent-span-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const manager = SessionManager.create(dir, dir);
+	const output = (count: number) => {
+		for (let i = 0; i < count; i++) manager.appendMessage({ role: "user", content: "x".repeat(1024 * 1024), timestamp: Date.now() });
+	};
+	output(1);
+	const h = load({ manager });
+	await h.call({ action: "create", tasks: seed });
+	const item = replayFromBranch(h.ctx).tasks[0].uid!;
+	const link = { session: manager.getSessionFile()!, item };
+	output(4);
+	await h.call({ action: "update", id: 2, subject: "other edited" });
+	output(13);
+	await h.call({ action: "update", id: 1, status: "in_progress" });
+	const inProgress = parentTask(link);
+	assert.ok("task" in inProgress && inProgress.task.status === "in_progress", JSON.stringify(inProgress));
+	assert.equal(replayLedger(manager.getBranch())?.depth, 0);
+	output(2);
+	await h.call({ action: "update", id: 1, subject: "latest" });
+	assert.equal(replayLedger(manager.getBranch())?.depth, 1);
+	output(15);
+	const trailing = parentTask(link);
+	assert.ok("task" in trailing && trailing.task.subject === "latest", JSON.stringify(trailing));
+	output(2);
+	assert.equal(latestSnapshot(link.session), undefined, "the ledger tip itself still has to fall within 16 MiB");
+	await h.fire("session_shutdown");
 });
 
 test("a launch, synchronous spend, later list and reload see the same tasks across deltas", async () => {
@@ -220,7 +268,7 @@ test("bounded parent, incremental child and import readers agree through branche
 	appendFileSync(file, line({ type: "message", id: "msg", parentId: "child", message: { content: "大".repeat(100000) } })
 		+ "not JSON\nnull\n" + line({ ...delta, id: "wrong", parentId: "msg", data: { ...data, base: "sibling", changes: [{ ...task, subject: "bad" }] } }));
 	await check("right");
-	appendFileSync(file, line({ type: "message", id: "big", parentId: "wrong", content: "a".repeat(TAIL_LIMIT) })
+	appendFileSync(file, line({ type: "message", id: "big", parentId: "wrong", content: "a".repeat(TAIL_LIMIT + MAX_CHAIN_BYTES) })
 		+ line({ ...delta, id: "orphan", parentId: "big", data: { ...data, base: "child" } }));
 	assert.equal(latestSnapshot(file), undefined, "the parent read never goes outside the tail budget");
 });

@@ -32,7 +32,7 @@ import {
 	NAMESPACE_EVENT,
 	READY_EVENT,
 } from "./ledger/contract.ts";
-import { appendLedger } from "./ledger/journal.ts";
+import { appendLedger, resetJournalSpan } from "./ledger/journal.ts";
 import { emitChanged, forgetPhaseSession, notePhaseSession } from "./ledger/phase-event.ts";
 import { FLOW_NAMESPACE, validateFlowMetadata } from "./flow/metadata.ts";
 import { FLOW_TOOL_NAME, registerFlowTool } from "./flow/tool.ts";
@@ -332,6 +332,7 @@ export default function (
 		try {
 			id = sid(ctx);
 			// Every session replays into its OWN data slot (Phase 1 isolation).
+			resetJournalSpan(ctx.sessionManager);
 			await restore(id, ctx);
 			const file = ctx.sessionManager.getSessionFile?.();
 			noteSessionFile(id, file);
@@ -376,6 +377,8 @@ export default function (
 	});
 
 	pi.on("session_tree", async (_event, ctx) => {
+		// Abandoned entries still count towards the physical distance from the checkpoint.
+		try { resetJournalSpan(ctx.sessionManager); } catch (e) { if (!isStaleCtxError(e)) throw e; }
 		await replayAndRefresh(ctx);
 	});
 

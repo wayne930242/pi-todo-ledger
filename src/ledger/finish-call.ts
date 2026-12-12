@@ -74,7 +74,8 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 				if (signal?.aborted) return refuse(action, input, before, ABORTED);
 			}
 			if (result.op.kind === "received") journal?.confirmRecorded(result.op.moveId, "target");
-			commitState(sessionId, result.state);
+			// A no-op update can produce a new but equal reducer object. Keep the original with its ledger provenance.
+			commitState(sessionId, result.op.kind === "update" ? before : result.state);
 			return buildToolResult(action, input, result.state, result.op);
 		}
 		const preparedLeaf = sessionManager.getLeafId?.();
