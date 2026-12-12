@@ -145,7 +145,8 @@ test("receipts survive another write, clear and restored target process; retries
 test("legacy delete projection removes wait fields from value and task; transfer preserves them", async () => {
 	const a = load(),
 		b = load();
-	await a.call({ action: "create", subject: "held", waitsOn: "CI", until: "2099-01-01" });
+	const wait = { waitsOn: "item:p_12345678 todo:abcd1234#7", until: "2099-01-01" };
+	await a.call({ action: "create", subject: "held", ...wait });
 	const seen: unknown[] = [];
 	for (const ns of ["waitsOn", "until"])
 		a.emit("todo:namespace", {
@@ -160,8 +161,15 @@ test("legacy delete projection removes wait fields from value and task; transfer
 		["waitsOn", "delete", undefined, undefined, undefined],
 		["until", "delete", undefined, undefined, undefined],
 	]);
-	await b.call({ action: "import", append: true, path: (r.details as { movePath: string }).movePath });
-	assert.deepEqual(last(b).tasks[0]!.metadata, { waitsOn: "CI", until: "2099-01-01" });
+	const path = (r.details as { movePath: string }).movePath;
+	assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).tasks[0].metadata, wait);
+	assert.doesNotMatch(text(await a.call({ action: "list" })), /⏸/);
+	rmSync(path);
+	await a.fire("session_start");
+	await a.call({ action: "move", ids: [1], to: b.sessionId });
+	assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).tasks[0].metadata, wait, "a retry can reconstruct the wait");
+	await b.call({ action: "import", append: true, path });
+	assert.deepEqual(last(b).tasks[0]!.metadata, wait);
 });
 
 test("a legacy namespace sees a deletion, and a guard must opt in to judging a whole source batch", async () => {
