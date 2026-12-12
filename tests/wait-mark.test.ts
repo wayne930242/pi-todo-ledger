@@ -110,7 +110,9 @@ test("waitsOn advertises the six links but still stores a single v1 string witho
 	await h.call({ action: "create", tasks: waits.map((waitsOn) => ({ subject: "wait", waitsOn })) });
 	assert.ok(isSnapshotV1(snapshots(h.branch).at(-1)));
 	assert.deepEqual(waits.map((_, i) => metadataOf(h, i + 1)?.waitsOn), waits);
-	assert.ok(TodoParamsSchema.properties.waitsOn.description?.includes(
+	const field = TodoParamsSchema.properties.waitsOn;
+	assert.ok("description" in field && typeof field.description === "string");
+	assert.ok(field.description.includes(
 		"or links: car:<sha> train:<code> ticket:<id> release:<app>/<env>@<v> todo:<s8>#<id> item:<p_id>",
 	));
 });
