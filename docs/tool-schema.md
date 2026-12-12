@@ -253,7 +253,9 @@ that it was a no-op instead of a fresh `Updated #N`.
 | `#N is already deleted` | `delete` on a tombstone. |
 
 For errors returned in-band, `content` carries `Error: …` and `details.error` carries the bare message.
-The tool also sets `isError: true` for namespace and guard refusals, calls from inside a guard, aborted calls and failed imports.
+The tool sets `isError: true` for failed moves or imports, blocked ledger writes, aborted calls and calls from inside a guard.
+It also sets the flag when a ledger check, namespace validator or change guard refuses the call.
+Other rejections, such as `#N not found`, keep rpiv-todo's behaviour: they return `details.error` without setting `isError`.
 A transfer can fail after the journal append, so keep the file and follow the [retry instructions](../CONTRACT.md#move-selected-tasks).
 
 ## Prompt guidance
