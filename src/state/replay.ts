@@ -1,5 +1,5 @@
-import { SNAPSHOT_ENTRY_TYPE } from "../ledger/contract.ts";
-import { isSnapshotV1 } from "../ledger/schema.ts";
+import { replayLedger, type LedgerHead } from "../ledger/delta.ts";
+import { rememberHead } from "../ledger/journal.ts";
 import { LEGACY_STATE_ENTRY_TYPE, type Task, type TaskDetails, type TaskStatus, TOOL_NAME } from "../tool/types.ts";
 import { EMPTY_STATE, type ParentLink, type TaskState } from "./state.ts";
 import { withLegacyGraph } from "./state-reducer.ts";
@@ -35,7 +35,7 @@ function isTask(value: unknown): value is Task {
 export function isTaskDetails(value: unknown): value is TaskDetails {
 	if (!value || typeof value !== "object") return false;
 	const v = value as Record<string, unknown>;
-	return Array.isArray(v.tasks) && v.tasks.every(isTask) && Number.isSafeInteger(v.nextId);
+	return v.partial !== true && Array.isArray(v.tasks) && v.tasks.every(isTask) && Number.isSafeInteger(v.nextId);
 }
 
 /** Fresh `TaskState` from a persisted snapshot — deep-copies the tasks so replay never aliases branch data. */
@@ -46,12 +46,17 @@ export function stateOf(details: { tasks: Task[]; nextId: number; parent?: Paren
 		...(parent && typeof parent.session === "string" && typeof parent.item === "string" && { parent: { session: parent.session, item: parent.item } }) };
 }
 
+/** Normalize only after replay. In particular, transfer verification always sees raw persisted tasks. */
+export function stateFromHead(head: LedgerHead): TaskState {
+	const state = stateOf(head.snapshot, head.snapshot.receivedMoves);
+	rememberHead(state, head);
+	return state;
+}
+
 /**
- * Walk the current branch in chronological order and return the last persisted
- * snapshot (last-write-wins within a source). Sources, in order of authority:
+ * Read the latest state on the current branch. Sources, in order of authority:
  *
- * 1. `custom` entries of type `"todo/v1"` — the public snapshot this package
- *    writes for every state-changing call (CONTRACT.md).
+ * 1. The newest valid checkpoint and its deltas (CONTRACT.md).
  * 2. `custom` entries of type `"rpiv-todo-state"` — written by rpiv-todo before
  *    this fork; read so a session started under rpiv-todo keeps its list.
  * 3. `toolResult` messages with `toolName === "todo"` — the `details` envelope,
@@ -66,44 +71,31 @@ export function stateOf(details: { tasks: Task[]; nextId: number; parent?: Paren
  * store after this returns.
  */
 export function replayFromBranch(ctx: { sessionManager: { getBranch(): Iterable<unknown> } }): TaskState {
-	let fromV1: TaskState | undefined;
-	let fromLegacyEntries: TaskState | undefined;
-	let fromToolResults: TaskState | undefined;
-	for (const entry of ctx.sessionManager.getBranch()) {
+	const entries = ctx.sessionManager.getBranch();
+	const branch = Array.isArray(entries) ? entries : Array.from(entries);
+	const head = replayLedger(branch);
+	if (head) return stateFromHead(head);
+	let fromToolResults: TaskDetails | undefined;
+	for (let i = branch.length - 1; i >= 0; i--) {
+		const entry: unknown = branch[i];
+		if (!entry) continue;
 		const e = entry as {
 			type?: string;
 			customType?: string;
 			data?: unknown;
 			message?: { role?: string; toolName?: string; details?: unknown };
 		};
-		if (e.type === "custom") {
-			if (e.customType === SNAPSHOT_ENTRY_TYPE && isSnapshotV1(e.data)) fromV1 = stateOf(e.data, e.data.receivedMoves);
-			else if (e.customType === LEGACY_STATE_ENTRY_TYPE && isTaskDetails(e.data)) {
-				fromLegacyEntries = stateOf(e.data);
-			}
-			continue;
-		}
+		if (e.type === "custom" && e.customType === LEGACY_STATE_ENTRY_TYPE && isTaskDetails(e.data)) return stateOf(e.data);
 		if (e.type !== "message") continue;
 		const msg = e.message;
 		if (msg?.role !== "toolResult" || msg.toolName !== TOOL_NAME) continue;
-		if (!isTaskDetails(msg.details)) continue;
-		fromToolResults = stateOf(msg.details);
+		if (!fromToolResults && isTaskDetails(msg.details)) fromToolResults = msg.details;
 	}
-	return (
-		fromV1 ?? fromLegacyEntries ?? fromToolResults ?? { tasks: [...EMPTY_STATE.tasks], nextId: EMPTY_STATE.nextId }
-	);
+	return fromToolResults ? stateOf(fromToolResults) : { tasks: [...EMPTY_STATE.tasks], nextId: EMPTY_STATE.nextId };
 }
 
 /**
- * The list the session's live branch holds now, as `replayFromBranch` reads it, from its newest valid `todo/v1` snapshot when there is one (a walk back from the
- * leaf, which validates that one snapshot only). A writer that must commit onto the branch pi is on at this moment reads this, not the live slot: pi moves the leaf
+ * A writer that must commit onto the branch pi is on at this moment reads this, not the live slot: pi moves the leaf
  * before its `session_tree` handlers replay the slot.
  */
-export function listOnBranch(ctx: { sessionManager: { getBranch(): Iterable<unknown> } }): TaskState {
-	const branch = Array.from(ctx.sessionManager.getBranch());
-	for (let i = branch.length - 1; i >= 0; i--) {
-		const e = branch[i] as { type?: string; customType?: string; data?: unknown };
-		if (e?.type === "custom" && e.customType === SNAPSHOT_ENTRY_TYPE && isSnapshotV1(e.data)) return stateOf(e.data, e.data.receivedMoves);
-	}
-	return replayFromBranch({ sessionManager: { getBranch: () => branch } });
-}
+export const listOnBranch = replayFromBranch;

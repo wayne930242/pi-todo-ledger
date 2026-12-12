@@ -214,6 +214,28 @@ test("retry confirms the raw receipt entry, not a normalized legacy graph from b
 	assert.equal(snapshots(h.branch).length, 1);
 });
 
+test("transfer retries after later deltas verify both the raw checkpoint and the deltas on disk", async () => {
+	for (const damaged of ["checkpoint", "delta"]) {
+		const h = loadMove();
+		const journal = h.manager.getSessionFile()!;
+		await h.call({ action: "create", subject: "unchanged" });
+		const input = { action: "import", append: true, path: transferFile(h.sessionId) };
+		assert.match(text(await h.call(input)), /Appended/);
+		assert.equal((h.manager.getLeafEntry() as { customType: string }).customType, "todo/v1");
+		h.manager.appendCustomEntry("other", "x".repeat(90000));
+		await h.call({ action: "create", subject: "after transfer" });
+		assert.equal((h.manager.getLeafEntry() as { customType: string }).customType, "todo/delta-v1");
+		h.manager.appendCustomEntry("more", {});
+		assert.match(text(await h.call(input)), /already imported/);
+		const raw = readFileSync(journal, "utf8");
+		const changed = damaged === "checkpoint" ? raw.replace("payload", "Payload") : raw.replace("after transfer", "After transfer");
+		assert.notEqual(changed, raw);
+		writeFileSync(journal, changed);
+		assert.match(text(await h.call(input)), /not confirmed/);
+		assert.equal(readFileSync(journal, "utf8"), changed);
+	}
+});
+
 test("unreadable post-append state blocks all later ledger writes", async (t) => {
 	const h = loadMove();
 	const input = { action: "import", append: true, path: transferFile(h.sessionId) };

@@ -1,10 +1,12 @@
-# Bookkeeping contract, version 1
+# Bookkeeping contract: storage version 2, events and guards version 1
 
-Other pi extensions read and check the todo list through four things: a snapshot entry on the session branch, a change event, namespace validators, and change guards.
+Storage version 2 adds `todo/delta-v1` entries between `todo/v1` checkpoints.
+Upgrade journal readers first: a version 1 reader sees only the list at the last checkpoint.
+The checkpoint format, change event, namespace validators and change guards remain at version 1.
 They depend on this document and on [`schema/todo-v1.schema.json`](schema/todo-v1.schema.json), never on this package's code, so they need no import from it and keep working when its internals change.
 
-Every payload carries `v: 1`.
-Within version 1, later releases may add optional properties; readers ignore properties they do not know.
+Both journal formats carry `v: 1` in `data`; the entry's `customType` tells them apart.
+Within each format, later releases may add optional properties; readers ignore properties they do not know.
 Any other change to a name or shape below raises the version.
 
 ## Task
@@ -156,7 +158,8 @@ Added to version 1. A check that another runner runs, such as pi-straw-boss's tr
 
 ## 1. Snapshot entry `todo/v1`
 
-After every call that changes the list, the extension appends a custom session entry:
+Each change appends one custom entry on the current branch.
+The first write is a checkpoint:
 
 ```json
 { "type": "custom", "customType": "todo/v1", "data": { "v": 1, "tasks": [], "nextId": 1 } }
@@ -164,17 +167,41 @@ After every call that changes the list, the extension appends a custom session e
 
 `data` matches the schema's root: `v`, every task in id order including tombstones, and `nextId`, the id the next created task receives.
 In a child session launched on a todo it also carries `parent: { session, item }` (see [Nested ledger](#nested-ledger)); every later snapshot of that session repeats it, and no import or copy brings another session's `parent`.
-Each entry holds the whole list, so a reader needs only the newest one.
 
-To read the current list, walk `ctx.sessionManager.getBranch()` and keep the newest entry whose `customType` is `todo/v1` and whose `data` matches the schema.
-Read the branch, not every session entry: entries on abandoned branches describe another history.
+### Delta entry `todo/delta-v1`
+
+A delta names the previous ledger entry by its Pi entry id and carries complete versions of the tasks that changed.
+For example, after a checkpoint with Pi entry id `0cc8d425` and two tasks, this entry replaces task 2 and leaves task 1 alone:
+
+```json
+{ "type": "custom", "customType": "todo/delta-v1", "data": { "v": 1, "base": "0cc8d425", "changes": [{ "id": 2, "subject": "Review", "status": "completed" }], "nextId": 3, "sessionId": "s" } }
+```
+
+To read the list, walk `ctx.sessionManager.getBranch()` from the newest valid checkpoint in chronological order.
+For a file, follow `parentId` back from the last entry to select that branch first.
+
+1. A valid `todo/v1` checkpoint replaces the entire list and header.
+2. For `todo/delta-v1`, check `data` against `$defs/delta` and require `base` to equal the Pi entry id of the preceding **valid** checkpoint or delta on this branch.
+   Ignore intervening messages, witnesses and other entry types.
+3. Replace each existing task in place by `id`, including the removal of any fields the new task omits.
+   Append new tasks in `changes` order.
+   A delta never removes or reorders tasks, and `changes: []` can change the header alone.
+4. Take `v`, `nextId`, `sessionId`, `receivedMoves` and `parent` from the delta alone.
+   Omission clears an optional field.
+   Reject duplicate task ids in the base or in `changes`, and require `nextId` to exceed every resulting task id.
+5. Accept the entry only if the reconstructed snapshot matches the root schema.
+   Skip invalid entries whole, without advancing the base or applying any of their changes.
+   A delta without its base cannot restore a list.
+
+The writer puts at most 31 deltas between checkpoints.
+It writes a checkpoint for a reset, a transfer, an uncertain base, or when the checkpoint costs no more bytes.
 
 Calls that change nothing write no entry: `list`, `get`, an `update` whose values equal the current ones, a call the tool rejects, and a call a namespace validator or guard refuses.
 
 ### Import into an empty list
 
 Since 0.2.0, `todo` accepts `{ "action": "import", "path": "handover.json" }` as an additive operation within v1.
-Since 0.4.0, `{ "action": "import", "session": "<id, unique id prefix, or .jsonl path>" }` reads the snapshot from the newest `todo/v1` entry on another session's current branch instead, looking ids up in pi's session directories; a snapshot without `sessionId` takes the source session's id.
+Since 0.4.0, `{ "action": "import", "session": "<id, unique id prefix, or .jsonl path>" }` replays the checkpoint and deltas on another session's current branch instead, looking ids up in pi's session directories; a snapshot without `sessionId` takes the source session's id.
 The file contains the snapshot `data` itself, not the surrounding session entry.
 Import requires an empty list (even a tombstone counts as a task), unique task ids, a task for every `blockedBy` id, and a `nextId` greater than every task id.
 New snapshots carry the writer's `sessionId`. Import uses it to set each task's `origin.session`, replacing any previous source. If the snapshot lacks `sessionId`, import leaves `origin` untouched. All other task fields, including historical evidence timestamps, and the supplied `nextId` are preserved.
@@ -198,7 +225,8 @@ A second live writer, an unverifiable owner, or a manager whose view disagrees w
 The claim covers transfer calls only: it does not coordinate other tools, older extensions, remote hosts, or manual edits to the journal.
 Both sessions need a persisted pi journal: in-memory sessions and new sessions that have not yet written their first message cannot transfer tasks.
 The source confirms the new snapshot's exact journal entry on disk and syncs it before emitting `todo:changed` or publishing the file.
-The destination does the same before acknowledging receipt; a retry verifies the receipt in the raw journal entry, before replay normalizes any legacy fields.
+The destination does the same before acknowledging receipt.
+A retry verifies the raw checkpoint and each subsequent delta used to reconstruct the receipt or tombstone, before replay normalizes legacy fields.
 Before the append the ledger records the journal's size and verifies its last complete entry.
 If the append throws, the transfer fails; you can retry if pi rolled back its in-memory entry and the journal's identity, size and last record are unchanged.
 If the journal grew, pi cannot tell the ledger which bytes it wrote, so the ledger leaves the file intact, even when the extra bytes look like part of the expected record.
@@ -236,8 +264,10 @@ When a branch has no `todo/v1` entry, the extension restores the list from rpiv-
 1. custom entries with `customType: "rpiv-todo-state"`, whose `data` holds `tasks` and `nextId`;
 2. otherwise, `toolResult` messages of the `todo` tool, whose `details` hold `tasks` and `nextId`.
 
-Once a `todo/v1` entry exists it wins over both, even when an rpiv record appears later on the branch.
+A valid `todo/v1` checkpoint and its deltas win over both, even when an rpiv record appears later on the branch.
 The extension writes no rpiv records.
+New `todo` results mark `details.partial: true` and carry the action, any display rows, `error` on refusal or `movePath` on a successful move.
+Never replay these results, even for `list`.
 
 ## 2. Event `todo:changed`
 
@@ -251,7 +281,7 @@ pi.events.on("todo:changed", (data) => {
 
 It fires:
 
-- after every call that writes a `todo/v1` entry, with the list that entry holds;
+- after each checkpoint or delta, with the full resulting list;
 - after the extension restores a session's list on `session_start`, `session_compact`, and `session_tree`, including when the list is empty.
 
 `sessionId` is the session whose list changed; a child session has its own list and its own events.
@@ -291,7 +321,7 @@ The ledger's own launch hook puts the same verdict on the launch's result: after
 
 ## Reading the list
 
-Each `todo:changed` payload and each `todo/v1` snapshot holds the session's whole current list.
+Each `todo:changed` payload and each snapshot reconstructed from the journal holds the session's whole list at that point.
 A consumer replaces its copy of that session's list with it every time.
 It never merges tasks by `sessionId` and `id`: after `clear` or a branch switch, the same id names a different task, and a merge would keep tasks that no longer exist or attach old fields to new tasks.
 
@@ -309,7 +339,8 @@ Added to version 1. A subagent launched on a todo keeps its own list, linked to 
 At session start the child's ledger, its only writer, writes `parent: { session, item }` on its snapshot once. The variables apply only to a session with a session file that `PI_SUBAGENT_SESSION`, when set, names.
 A later start with the same values (a resume) keeps the link; one naming another parent is refused, and the child's `list` and `get` show a `Parent link:` note saying so. One variable without the other, an item that is no uid or `<session8>#<id>`, or a relative session path link nothing, with the same note. Without the variables the list behaves as before.
 
-**The child's header.** A child's `list` and `get` open with the parent item, read-only: its subject, status and [rendered instructions](#task-check), with its phase as the child's own witnessed runs stand, read from the newest `todo/v1` snapshot in the parent's session file (a read bounded from the file's end) by uid. One line says that the child's todos only subdivide the parent item: a child todo exists only for a step smaller than the item, with a check that covers that step; a child doing the whole item creates none and works the parent's check. The parent item is never a task of the child's list, and an edit of the parent's check shows at the child's next read.
+**The child's header.** A child's `list` and `get` open with the parent item, read-only: its subject, status and [rendered instructions](#task-check), with its phase as the child's own witnessed runs stand, read by uid from the checkpoint and deltas on the parent's current branch.
+The child searches only the last 16 MiB of the parent's file and reports an unreadable list if the checkpoint falls outside that window. One line says that the child's todos only subdivide the parent item: a child todo exists only for a step smaller than the item, with a check that covers that step; a child doing the whole item creates none and works the parent's check. The parent item is never a task of the child's list, and an edit of the parent's check shows at the child's next read.
 
 **Rollup files.** The child's ledger writes one file, by atomic rename, after each change of its list or witnessed runs, and once at session start:
 
@@ -446,7 +477,8 @@ A resume continues the same session file, so the ledger replaces that session's 
 A file that cannot be read adds the run and its time, not tokens.
 A later launch keeps `spend` when it rebinds `metadata.herdr`.
 
-The write is synchronous: in one tick it reads the list from the branch pi is on (its newest `todo/v1` snapshot, not the in-memory list, which a `session_tree` replay still to run may hold from the branch before), reads the files, and appends the snapshot.
+The write is synchronous: in one tick it replays the branch pi is on, reads the files and appends the checkpoint or delta.
+The in-memory list can still belong to the previous branch until `session_tree` runs.
 No branch switch, replay, or shutdown can come between the read and the append, so the write lands on the branch pi is on, with that branch's tasks: a branch that does not hold the bound task records nothing.
 A `todo` call of the session that is running or queued holds the list while its guards run; the write then waits its turn in the session's queue and does the same there, and one queued before `session_shutdown` is dropped.
 Namespace validators judge the write as any `update`; change guards (see [Change guards](#4-change-guards)) are not asked: they are awaited, and the write records a run that already happened (the boss's decision, 2026-11-28: 「不經過關卡」). A guard such as Straw Boss's train guard therefore never sees or refuses a spend write, which changes only `metadata.herdr`. A validator's refusal leaves the list unchanged and appends `Todo spend: <reason>` to the message.
@@ -861,7 +893,7 @@ Otherwise it appends the steps after the existing tasks, in an order where each 
 The write is the guarded import write of the `todo` tool (§1, §3, §4), and the session's calls run one at a time as in §4.
 Namespace validators see each appended task as a `create`, and the existing tasks are not judged again.
 Guards see one `op: "create"` with `params` `{ action: "import", flow, rev, key, params, auth? }`, `params.params` holding every value with the defaults filled in; a guard that has not opted in to imports refuses it.
-On success one `todo/v1` entry is written and `todo:changed` fires once.
+On success the ledger writes one checkpoint or delta and emits `todo:changed` once.
 
 ### `metadata.flow`
 

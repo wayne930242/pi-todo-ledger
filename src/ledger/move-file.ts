@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TaskState } from "../state/state.ts";
 import type { TaskMutationParams } from "../tool/types.ts";
 import { type FinishCall, refuse } from "./finish-call.ts";
@@ -27,16 +28,15 @@ async function publish(file: MoveFile): Promise<string> {
 export async function sendMove(
 	finish: FinishCall,
 	before: TaskState,
-	from: string,
-	cwd: string,
+	ctx: ExtensionContext,
 	params: TaskMutationParams,
 	signal: AbortSignal | undefined,
 	onOriginalBranch: () => boolean,
 	journal: TransferJournal,
 ) {
-	const { change, file } = prepareMove(before, from, params);
+	const { change, file } = prepareMove(before, ctx.sessionManager.getSessionId(), params);
 	const state = change?.state ?? before;
-	const result = change ? await finish(from, cwd, "move", params, before, change, signal, onOriginalBranch, journal) : undefined;
+	const result = change ? await finish(ctx, "move", params, before, change, signal, onOriginalBranch, journal) : undefined;
 	if (result && ("isError" in result || result.details.error)) return result;
 	if (!change) journal.confirmRecorded(file.moveId, "source");
 	let path: string;
@@ -45,12 +45,7 @@ export async function sendMove(
 	} catch (e) {
 		return refuse("move", params, state, `move recorded but file not published; retry the same ids and destination: ${String(e)}`);
 	}
-	const details = result?.details ?? {
-		action: "move" as const,
-		params: structuredClone(params),
-		tasks: structuredClone(state.tasks),
-		nextId: state.nextId,
-	};
+	const details = result?.details ?? { action: "move" as const, partial: true as const };
 	return {
 		details: { ...details, movePath: path },
 		content: [

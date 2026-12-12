@@ -14,7 +14,7 @@ export const COMMAND_NAME = "todos";
 
 /**
  * Custom session-entry type rpiv-todo wrote for every state-changing call,
- * carrying the call's `details`. This package writes `todo/v1` entries instead
+ * carrying the call's `details`. This package writes checkpoints and deltas instead
  * (src/ledger/contract.ts) and reads these only to replay sessions started
  * under rpiv-todo.
  */
@@ -168,17 +168,28 @@ export interface Task {
 	evidence?: Evidence[];
 }
 
-/**
- * Persistence + replay snapshot. Every successful `todo` tool call returns this
- * shape under `details`; `state/replay.ts` reads the latest one from the branch
- * to reconstruct module state. Field order and field names are pinned by
- * cross-version replay compatibility.
- */
+/** Legacy full details remain readable both by replay and by historical cards. */
 export interface TaskDetails {
 	action: TaskAction;
 	params: Record<string, unknown>;
 	tasks: Task[];
 	nextId: number;
+	error?: string;
+	movePath?: string;
+}
+
+/** A historical card needs the status and id, but a subject only for lists and batches. */
+export interface DisplayRow extends Pick<Task, "id" | "uid" | "status"> {
+	subject?: string;
+	moved?: { to: string };
+	metadata?: { waitsOn?: string; until?: string };
+}
+
+/** Never a replay source, not even for an unfiltered list. */
+export interface DisplayDetails {
+	action: TaskAction;
+	partial: true;
+	rows?: DisplayRow[];
 	error?: string;
 	movePath?: string;
 }

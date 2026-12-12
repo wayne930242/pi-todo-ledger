@@ -162,7 +162,7 @@ export function registerFlowTool(pi: ExtensionAPI, finish: FinishCall): void {
 					params: Object.fromEntries(values),
 					...(typeof params.auth === "string" && params.auth.trim() ? { auth: params.auth } : {}),
 				};
-				const result: FlowResult = await finish(sessionId, ctx.cwd, "import", input, before, { state: prepared.state, op: { kind: "import", taskIds: prepared.taskIds } }, signal);
+				const result: FlowResult = await finish(ctx, "import", input, before, { state: prepared.state, op: { kind: "import", taskIds: prepared.taskIds } }, signal);
 				if (result.isError) return result;
 				return { ...result, content: [{ type: "text", text: `${head}: appended ${range(prepared.taskIds)}` }, ...result.content, ...warning.map((text) => ({ type: "text" as const, text }))] };
 			});

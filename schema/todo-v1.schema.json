@@ -25,6 +25,21 @@
         }
       }
     },
+    "delta": {
+      "title": "todo/delta-v1",
+      "description": "Apply to the immediately preceding valid ledger entry on this branch. Replace tasks by id or append new ones in order. Replace the entire header, including absent optional fields.",
+      "type": "object",
+      "required": ["v", "base", "sessionId", "changes", "nextId"],
+      "properties": {
+        "v": { "const": 1 },
+        "base": { "type": "string", "minLength": 1 },
+        "sessionId": { "type": "string", "minLength": 1 },
+        "changes": { "type": "array", "items": { "$ref": "#/$defs/task" } },
+        "receivedMoves": { "$ref": "#/$defs/snapshot/properties/receivedMoves" },
+        "parent": { "$ref": "#/$defs/parentLink" },
+        "nextId": { "$ref": "#/$defs/snapshot/properties/nextId" }
+      }
+    },
     "parentLink": {
       "description": "In a child session launched on a todo: that todo. session is the absolute path of the launcher's session file; item is the todo's uid, or <session8>#<id>. Written once, from the launch.",
       "type": "object",

@@ -96,7 +96,7 @@ export function registerHerdrSpend(pi: ExtensionAPI, commit: CommitNow) {
 		// A fallback ends on another file than its launch's: record it on the run its id names, so a resume of that file is this todo's (review F012).
 		const last = end.attempts?.findLast((a) => a.file)?.file ?? end.file;
 		const bound = end.run && last ? aliasRun(herdr, end.run, last) : herdr;
-		const refused = commit(session, { action: "update", id: task.id, metadata: { herdr: { ...bound, spend } } }, before);
+		const refused = commit(ctx, { action: "update", id: task.id, metadata: { herdr: { ...bound, spend } } }, before);
 		// The file the bound run went on in is the todo's child too (launch-record.ts).
 		if (!refused && bound !== herdr && end.run && last) recordLaunch(pi, session, task.uid, end.run, last);
 		return refused;

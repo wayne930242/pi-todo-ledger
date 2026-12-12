@@ -21,19 +21,18 @@
  * their list.
  */
 
-import type { ExtensionAPI, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import type { KeyId } from "@earendil-works/pi-tui";
 import { conflictWarning } from './conflicts.ts';
 import { COLLAPSE_KEY_OFF, resolveCollapseKey } from "./config.ts";
 import {
 	CONTRACT_VERSION,
-	SNAPSHOT_ENTRY_TYPE,
-	toSnapshot,
 	GUARD_EVENT,
 	GUARD_TIMEOUT_MS,
 	NAMESPACE_EVENT,
 	READY_EVENT,
 } from "./ledger/contract.ts";
+import { appendLedger } from "./ledger/journal.ts";
 import { emitChanged, forgetPhaseSession, notePhaseSession } from "./ledger/phase-event.ts";
 import { FLOW_NAMESPACE, validateFlowMetadata } from "./flow/metadata.ts";
 import { FLOW_TOOL_NAME, registerFlowTool } from "./flow/tool.ts";
@@ -308,13 +307,13 @@ export default function (
 	};
 
 	// A child launched on a todo links its list to it once, from the launch's variables (ledger/parent-link.ts), and writes its rollup.
-	const linkParent = (id: string, ctx: { hasUI: boolean; ui: { notify(message: string, type?: "info" | "warning" | "error"): void } }, journal: string | undefined): Promise<void> => {
+	const linkParent = (id: string, ctx: ExtensionContext, journal: string | undefined): Promise<void> => {
 		const launch = launchLink(process.env, journal);
 		const took = takeLink(getState(id), launch);
 		let published = Promise.resolve();
 		setLinkNote(id, took.note);
 		if (took.write && !blockedWrite(id)) {
-			pi.appendEntry(SNAPSHOT_ENTRY_TYPE, toSnapshot(took.write, id));
+			appendLedger(pi, ctx.sessionManager, getState(id), took.write);
 			replaceState(id, took.write);
 			published = emitChanged(pi, id, getState(id), []);
 		}
@@ -323,7 +322,7 @@ export default function (
 			if (ctx.hasUI) ctx.ui.notify(message, "warning");
 			else console.error(message.replace(/[\r\n]+/g, " "));
 		}
-		noteRollupSession(id, (ctx as unknown as { sessionManager: Parameters<typeof noteRollupSession>[1] }).sessionManager, launch.link ? process.env[RUN_ENV] : undefined);
+		noteRollupSession(id, ctx.sessionManager, launch.link ? process.env[RUN_ENV] : undefined);
 		return published;
 	};
 

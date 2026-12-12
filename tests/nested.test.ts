@@ -7,6 +7,7 @@ import { test, type TestContext } from "node:test";
 import { randomUUID } from "node:crypto";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { load, snapshots, text, type Harness } from "./harness.ts";
+import { replayLedger } from "../src/ledger/delta.ts";
 
 // The nested ledger (spec 2026-12-10-todo-anchor, "The nested ledger"; CONTRACT.md "Nested ledger"): a child launched on a todo links
 // to it, shows it as a read-only header, writes a rollup file the parent reads, and its witnessed runs of the parent's own check count
@@ -51,8 +52,7 @@ function journal(id = randomUUID()) {
 }
 
 const list = (h: Harness) => snapshots(h.branch).at(-1)?.tasks ?? [];
-const snapshotOf = (manager: SessionManager) =>
-	(manager.getBranch() as Array<{ type: string; customType?: string; data?: Record<string, unknown> }>).filter((e) => e.type === "custom" && e.customType === "todo/v1").at(-1)?.data;
+const snapshotOf = (manager: SessionManager) => replayLedger(manager.getBranch())?.snapshot;
 
 let calls = 0;
 async function bash(h: Harness, command: string, exit = 0) {

@@ -1,6 +1,7 @@
 import { closeSync, fstatSync, fsyncSync, openSync, readSync, type Stats } from "node:fs";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { stateOf } from "../state/replay.ts";
+import { stateFromHead } from "../state/replay.ts";
+import { backwards, replayChain, type LedgerHead } from "./delta.ts";
 import { isSnapshotV1 } from "./schema.ts";
 import type { TransferWriters } from "./transfer-writers.ts";
 import { SNAPSHOT_ENTRY_TYPE, type TodoSnapshotV1 } from "./contract.ts";
@@ -28,22 +29,22 @@ function matchesAt(fd: number, start: number, expected: Buffer): boolean {
 }
 
 /** After replay search backwards in chunks. Match a short suffix first, not the entire snapshot at every newline. */
-function containsLine(fd: number, size: number, line: Buffer): boolean {
+function lineOffset(fd: number, size: number, line: Buffer): number {
 	const chunk = 64 * 1024,
 		suffix = line.subarray(-96),
 		block = Buffer.allocUnsafe(chunk + suffix.length - 1);
 	for (let end = size; end > 0;) {
 		const start = Math.max(0, end - chunk),
 			count = Math.min(size, end + suffix.length - 1) - start;
-		if (readSync(fd, block, 0, count, start) !== count) return false;
+		if (readSync(fd, block, 0, count, start) !== count) return -1;
 		const bytes = block.subarray(0, count);
 		for (let i = bytes.lastIndexOf(suffix); i >= 0; i = i ? bytes.lastIndexOf(suffix, i - 1) : -1) {
 			const at = start + i + suffix.length - line.length;
-			if (at > 0 && matchesAt(fd, at - 1, Buffer.from("\n")) && matchesAt(fd, at, line)) return true;
+			if (at > 0 && matchesAt(fd, at - 1, Buffer.from("\n")) && matchesAt(fd, at, line)) return at;
 		}
 		end = start;
 	}
-	return false;
+	return -1;
 }
 
 export class TransferJournal {
@@ -107,25 +108,29 @@ export class TransferJournal {
 	/** A failed sync does not undo an append. Only rebuild from a branch snapshot proven byte-for-byte present on disk. */
 	recoverState() {
 		this.checkCurrent();
-		const raw = this.readVerified(true, false, () => true);
-		return stateOf(raw, raw.receivedMoves);
+		return stateFromHead(this.readVerified(true, false, () => true));
 	}
 
-	private readVerified(replay: boolean, sync: boolean, accepts: (raw: TodoSnapshotV1) => boolean): TodoSnapshotV1 {
-		const entry = replay
-			? this.manager
-					.getBranch()
-					.findLast((e) => e.type === "custom" && e.customType === SNAPSHOT_ENTRY_TYPE && isSnapshotV1(e.data))
-			: this.manager.getLeafEntry();
+	private readVerified(replay: boolean, sync: boolean, accepts: (raw: TodoSnapshotV1) => boolean): LedgerHead {
 		const missing = "transfer snapshot not confirmed in session journal; reopen the journal before retrying";
-		if (entry?.type !== "custom" || entry.customType !== SNAPSHOT_ENTRY_TYPE || !isSnapshotV1(entry.data) || !accepts(entry.data))
-			throw new Error(missing);
-		const line = Buffer.from(JSON.stringify(entry) + "\n");
+		const leaf = this.manager.getLeafEntry();
+		if (!replay && (leaf?.type !== "custom" || leaf.customType !== SNAPSHOT_ENTRY_TYPE || !isSnapshotV1(leaf.data))) throw new Error(missing);
+		const chain = replayChain(replay ? backwards(this.manager.getBranch()) : [leaf]);
+		if (!chain || !accepts(chain.head.snapshot)) throw new Error(missing);
 		this.inspect((fd, size) => {
-			if (!matchesAt(fd, size - line.length, line) && !(replay && containsLine(fd, size, line))) throw new Error(missing);
+			// A delta alone cannot prove a receipt. Verify each contributing raw line once, newest first, in order.
+			let end = size;
+			for (const entry of backwards(chain.entries)) {
+				const line = Buffer.from(JSON.stringify(entry) + "\n");
+				const at = end - line.length;
+				if (at > 0 && matchesAt(fd, at, line) && matchesAt(fd, at - 1, Buffer.from("\n"))) end = at;
+				else if (replay) end = lineOffset(fd, end, line);
+				else throw new Error(missing);
+				if (end < 0) throw new Error(missing);
+			}
 			if (sync) fsyncSync(fd);
 		});
-		return entry.data;
+		return chain.head;
 	}
 
 	private inspect<T>(check: (fd: number, size: number, stat: Stats) => T): T {

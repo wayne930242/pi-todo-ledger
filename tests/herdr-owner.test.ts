@@ -28,7 +28,8 @@ for (const mode of ["uid", "session#id"] as const) {
 		const replay = load({ branch: [...h.branch] });
 		await replay.fire("session_start");
 		const get = await replay.call({ action: "get", id: 1 });
-		assert.deepEqual((get.details as { tasks: unknown[] }).tasks[0], last(h));
+		assert.ok(get.content[0]?.text?.includes(name));
+		assert.deepEqual((replay.events("todo:changed")[0] as { tasks: unknown[] }).tasks[0], last(h));
 		await start(h, item);
 		await ack(h, item, extra);
 		assert.equal(snapshots(h.branch).length, 2, "duplicate ack writes no snapshot");

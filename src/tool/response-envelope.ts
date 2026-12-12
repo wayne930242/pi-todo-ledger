@@ -4,7 +4,8 @@ import { deriveBlocks } from "../state/task-graph.ts";
 import { isOpen, resultSuffix } from "../view/task-labels.ts";
 import { spendLine } from "../ledger/spend.ts";
 import { sanitizeTerminalText } from "./sanitize.ts";
-import type { Task, TaskAction, TaskDetails, TaskMutationParams } from "./types.ts";
+import { displayDetails } from "./display-details.ts";
+import type { DisplayDetails, Task, TaskAction, TaskMutationParams } from "./types.ts";
 
 /**
  * Compact `list` row for the caller. The widget and /todos use the tree layout instead.
@@ -127,28 +128,14 @@ export function formatContent(op: Op, state: TaskState, rollup?: RollupLine): st
 	}
 }
 
-/**
- * Build the LLM-facing tool envelope after the store has committed the
- * reducer's new state. `details` is the persistence + replay snapshot —
- * `state/replay.ts` consumes this exact shape on session lifecycle events.
- *
- * Mirrors `packages/rpiv-ask-user-question/tool/response-envelope.ts:13-47`.
- */
+/** Text for the caller, and only the fields the transcript card needs for later renders. */
 export function buildToolResult(
 	action: TaskAction,
 	params: TaskMutationParams,
 	state: TaskState,
 	op: Op,
-): { content: Array<{ type: "text"; text: string }>; details: TaskDetails } {
+): { content: Array<{ type: "text"; text: string }>; details: DisplayDetails } {
 	const text = formatContent(op, state);
-	const details: TaskDetails = {
-		action,
-		params: structuredClone(params) as Record<string, unknown>,
-		// An independent copy: callers (renderers, scripts, other extensions) may hold or
-		// change `details`, and must not reach the live store through it.
-		tasks: structuredClone(state.tasks),
-		nextId: state.nextId,
-		...(op.kind === "error" ? { error: op.message } : {}),
-	};
+	const details = displayDetails({ action, params, tasks: state.tasks, ...(op.kind === "error" ? { error: op.message } : {}) });
 	return { content: [{ type: "text", text }], details };
 }

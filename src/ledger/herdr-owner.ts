@@ -122,7 +122,7 @@ export function registerHerdrOwner(pi: ExtensionAPI, finish: FinishCall) {
 					}
 				}
 				const params = { action: "update", id: task.id, owner: herdr.name, metadata: { herdr, ...(rebind ? { [BOUND_BRANCH]: { ...boundBranch, ...(base ? { base } : {}) } } : {}) } };
-				const result = await finish(session, ctx.cwd, "update", params, before, applyTaskMutation(before, "update", params), undefined, undefined, undefined, "launch");
+				const result = await finish(ctx, "update", params, before, applyTaskMutation(before, "update", params), undefined, undefined, undefined, "launch");
 				if (result.details.error) return warn(notice ? `${notice}; ${result.details.error}` : result.details.error);
 				// The child's session file, as this hook saw the launch acknowledge it: the only files whose witnessed runs count for the todo.
 				recordLaunch(pi, session, task.uid, d.id as string, nonblank(path) ? path : undefined);

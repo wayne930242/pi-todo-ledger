@@ -7,7 +7,7 @@
 
 import { readFileSync } from "node:fs";
 import { Compile } from "typebox/compile";
-import type { TodoSnapshotV1 } from "./contract.ts";
+import type { TodoDeltaV1, TodoSnapshotV1 } from "./contract.ts";
 import type { MoveFile } from "./move.ts";
 
 const SCHEMA_URL = new URL("../../schema/todo-v1.schema.json", import.meta.url);
@@ -15,7 +15,12 @@ const SCHEMA_URL = new URL("../../schema/todo-v1.schema.json", import.meta.url);
 export const TODO_V1_SCHEMA: Record<string, unknown> = JSON.parse(readFileSync(SCHEMA_URL, "utf8"));
 
 const validator = Compile(TODO_V1_SCHEMA as never);
+const deltaValidator = Compile({ ...TODO_V1_SCHEMA, $ref: "#/$defs/delta" } as never);
 const moveValidator = Compile({ ...TODO_V1_SCHEMA, $ref: "#/$defs/moveFile" } as never);
+
+export function isDeltaV1(value: unknown): value is TodoDeltaV1 {
+	return deltaValidator.Check(value);
+}
 
 export function isMoveFile(value: unknown): value is MoveFile {
 	return moveValidator.Check(value);

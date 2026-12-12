@@ -6,7 +6,8 @@ import type { TaskState } from "../state/state.ts";
 import { getActiveRenderSession } from "../state/store.ts";
 import { rollupLabel } from "../ledger/rollup-read.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
-import type { Task, TaskAction, TaskDetails, TaskMutationParams, TaskStatus } from "../tool/types.ts";
+import { displayDetails } from "../tool/display-details.ts";
+import type { DisplayDetails, Task, TaskAction, TaskDetails, TaskMutationParams, TaskStatus } from "../tool/types.ts";
 import type { PlanRow } from "./plan.ts";
 import { uidSuffix, waitingLabel } from "./task-labels.ts";
 
@@ -146,13 +147,13 @@ export function renderTodoResult(result: ToolResultView, theme: Theme, isError =
 	const failure = failureReason(result, isError);
 	if (failure !== undefined) return new Text(theme.fg("error", failure ? `✗ ${failure}` : "✗"), 0, 0);
 
-	const details = result.details as TaskDetails | undefined;
-	const tasks = echoedTasks(details);
-	if (tasks.length) {
+	const details = result.details as DisplayDetails | TaskDetails | undefined;
+	const tasks = details && ("partial" in details ? details.rows : details.tasks && details.params && displayDetails(details).rows);
+	if (tasks?.length) {
 		const rows = tasks.map(task => {
 			const wait = waitingLabel(task);
 			const label = task.moved ? `↗ moved → ${sanitizeTerminalText(task.moved.to)}` : wait ? `⏸ ${wait}` : `${STATUS_GLYPH[task.status]} ${formatStatusLabel(task.status)}`;
-			const subject = details?.action === "list" || tasks.length > 1 ? ` ${sanitizeTerminalText(task.subject)}` : "";
+			const subject = task.subject !== undefined ? ` ${sanitizeTerminalText(task.subject)}` : "";
 			return `${theme.fg(wait ? "warning" : STATUS_COLOR[task.status], label)} #${task.id}${subject}${theme.fg("dim", uidSuffix(task))}`;
 		});
 		return new Text(rows.join("\n"), 0, 0);
@@ -172,18 +173,4 @@ function failureReason(result: ToolResultView, isError: boolean): string | undef
 	if (!isError && !reducerError) return undefined;
 	const message = reducerError ?? result.content?.find((c) => c.type === "text")?.text ?? "";
 	return sanitizeTerminalText(message.split("\n")[0]);
-}
-
-/** Use the result's snapshot, not the live slot: a historic card belongs to its own call. */
-function echoedTasks(details?: TaskDetails): Task[] {
-	if (!details?.tasks || !details.params) return [];
-	const params = details.params as TaskMutationParams;
-	switch (details.action) {
-		case "create": return details.tasks.slice(-(params.tasks?.length ?? 1));
-		case "get":
-		case "update":
-		case "delete": return details.tasks.filter(t => t.id === params.id);
-		case "list": return details.tasks.filter(t => (params.includeDeleted || t.status !== "deleted" || t.moved) && (!params.status || t.status === params.status));
-		default: return [];
-	}
 }

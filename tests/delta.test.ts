@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SessionManager, type Theme } from "@earendil-works/pi-coding-agent";
+import { advanceLedger, encodeLedger, replayLedger, type LedgerHead } from "../src/ledger/delta.ts";
+import type { TodoSnapshotV1 } from "../src/ledger/contract.ts";
+import { latestSnapshot, readSessionLedger, TAIL_LIMIT } from "../src/ledger/session-tail.ts";
+import { isDeltaV1 } from "../src/ledger/schema.ts";
 import { replayFromBranch } from "../src/state/replay.ts";
+import { renderTodoResult } from "../src/view/format.ts";
+import type { Task } from "../src/tool/types.ts";
 import { load, text } from "./harness.ts";
 
 const seed = [
@@ -58,4 +67,180 @@ test("replay replaces tasks and headers atomically, skips a broken chain and nev
 	const entries = [start, delta("b", "a", [appended, one]), delta("c", "b", [prior, { ...untouched, points: 11 }]),
 		delta("d", "c", [prior]), delta("e", "a", [prior]), delta("f", "b", [prior, prior])];
 	assert.deepEqual(replayFromBranch({ sessionManager: { getBranch: () => entries } }), { tasks: [one, untouched, appended], nextId: 4 });
+	assert.equal(replayLedger(entries)?.id, "b");
+	assert.equal(replayLedger(entries.slice(1)), undefined);
+	assert.equal(replayLedger([...entries, delta("g", "b", [prior])])?.id, "g", "a valid record still names b");
+});
+
+test("every accepted record matches the full snapshot after JSON round trip (seed 1984)", () => {
+	let head: LedgerHead | undefined;
+	let n = 1984;
+	const random = (limit: number) => ((n = (Math.imul(n, 1664525) + 1013904223) >>> 0) % limit);
+	const entries: unknown[] = [];
+	let tasks: Task[] = [];
+	for (let i = 0; i < 160; i++) {
+		tasks = structuredClone(tasks);
+		if (!tasks.length || !random(4)) tasks.push({ id: i + 1, status: "pending", subject: `製程${i}\n\"` });
+		else if (i % 37 === 0) tasks.reverse();
+		else if (i % 43 === 0) tasks.pop();
+		else {
+			const task = tasks[random(tasks.length)];
+			task.subject = `${i}\t測試`;
+			if (random(2)) task.metadata = { extra: ["\u0000", "\\", "🌟", 42], waitsOn: "review" };
+			else delete task.metadata;
+		}
+		const nextId = 1 + Math.max(0, ...tasks.map(t => t.id));
+		const snapshot: TodoSnapshotV1 = { v: 1, sessionId: "s", tasks, nextId, ...(i % 3 && { parent: { session: "/p/資料", item: "it" } }) };
+		const encoded = encodeLedger(snapshot, head);
+		if (encoded.customType === "todo/delta-v1") {
+			assert.ok(isDeltaV1(encoded.data));
+			assert.ok(Buffer.byteLength(JSON.stringify(encoded)) < Buffer.byteLength(JSON.stringify({ customType: "todo/v1", data: snapshot })));
+		}
+		const entry = JSON.parse(JSON.stringify({ type: "custom", id: `e${i}`, ...encoded }));
+		entries.push(entry);
+		head = advanceLedger(head, entry);
+		assert.deepEqual(head?.snapshot, snapshot, `step ${i}`);
+		assert.deepEqual(replayLedger(entries), head, `reverse replay step ${i}`);
+	}
+});
+
+test("skip invalid headers, invalid tasks and missing bases without changing the last valid state", () => {
+	const task = { id: 1, subject: "kept", status: "pending" };
+	const checkpoint = { type: "custom", id: "old", customType: "todo/v1", data: { v: 1, tasks: [task], nextId: 2 } };
+	const delta = { type: "custom", id: "new", customType: "todo/delta-v1", data: { v: 1, base: "old", sessionId: "s", changes: [], nextId: 2 } };
+	for (const bad of [{ v: 2 }, { base: "" }, { base: "other" }, { sessionId: "" }, { parent: null }, { nextId: 0 }, { nextId: 1 },
+		{ changes: [null] }, { changes: [task, task] }, { receivedMoves: ["bad"] }, { changes: [{ ...task, metadata: [] }] }]) {
+		assert.equal(replayLedger([checkpoint, { ...delta, data: { ...delta.data, ...bad } }])?.id, "old", JSON.stringify(bad));
+	}
+	assert.equal(replayLedger([checkpoint, { ...delta, id: undefined }])?.id, "old");
+	const head = replayLedger([checkpoint, delta]);
+	assert.equal(head?.id, "new");
+	const guarded = { ...checkpoint, get data(): never { throw Error("old history scanned"); } };
+	assert.deepEqual(replayLedger([guarded, checkpoint, delta]), head);
+});
+
+test("a restored fork starts with a checkpoint and keeps the active branch on tree navigation", async () => {
+	const manager = SessionManager.inMemory();
+	const h = load({ manager });
+	const initial = manager.appendCustomEntry("todo/v1", { v: 1, sessionId: "source", tasks: [{ id: 1, status: "pending", subject: "inherited" }], nextId: 2 });
+	await h.fire("session_start");
+	await h.call({ action: "create", subject: "left" });
+	assert.equal(replayLedger(manager.getBranch())?.depth, 0);
+	await h.call({ action: "update", id: 1, subject: "changed" });
+	const left = manager.getLeafId()!;
+	assert.equal(replayLedger(manager.getBranch())?.depth, 1);
+	manager.branch(initial);
+	await h.fire("session_tree");
+	await h.call({ action: "create", subject: "right" });
+	assert.deepEqual(replayFromBranch(h.ctx).tasks.map(t => t.subject), ["inherited", "right"]);
+	manager.branch(left);
+	await h.fire("session_tree");
+	await h.call({ action: "update", id: 2, subject: "left again" });
+	const latest = manager.getLeafEntry();
+	assert.ok(latest?.type === "custom" && latest.customType === "todo/delta-v1");
+	assert.equal((latest.data as { base: string }).base, left);
+	assert.deepEqual(replayFromBranch(h.ctx).tasks.map(t => t.subject), ["changed", "left again"]);
+});
+
+test("guard input is complete, and an uncertain base at the end of an async guard forces a checkpoint", async () => {
+	const manager = SessionManager.inMemory();
+	const h = load({ manager });
+	await h.call({ action: "create", tasks: seed });
+	const entry = manager.getLeafEntry();
+	assert.ok(entry?.type === "custom");
+	let observed: unknown;
+	h.emit("todo:guard", { v: 1, id: "branch", check: async (change: { before: Task[]; after: Task[] }) => {
+		observed = [change.before.map(t => t.subject), change.after.map(t => t.subject)];
+		await Promise.resolve();
+		manager.resetLeaf();
+		manager.appendCustomEntry("todo/v1", structuredClone(entry.data));
+	} });
+	assert.match(text(await h.call({ action: "update", id: 1, subject: "done" })), /Updated/);
+	assert.deepEqual(observed, [["first", "unrelated"], ["done", "unrelated"]]);
+	assert.equal(replayLedger(manager.getBranch())?.depth, 0);
+	assert.deepEqual(replayFromBranch(h.ctx).tasks.map(t => t.subject), ["done", "unrelated"]);
+});
+
+test("an approved proposal cannot overwrite unrelated tasks if a guard switches to another list", async () => {
+	const manager = SessionManager.inMemory();
+	const h = load({ manager });
+	await h.call({ action: "create", tasks: seed });
+	h.emit("todo:guard", { v: 1, id: "switch", check: async () => {
+		manager.resetLeaf();
+		manager.appendCustomEntry("todo/v1", { v: 1, tasks: [{ id: 1, subject: "different", status: "pending" }], nextId: 2 });
+		await h.fire("session_tree");
+	} });
+	const result = await h.call({ action: "update", id: 1, subject: "wrong" });
+	assert.match(text(result), /branch changed/);
+	assert.match(text(await h.call({ action: "list" })), /different/);
+	assert.deepEqual(replayFromBranch(h.ctx).tasks.map(t => t.subject), ["different"]);
+});
+
+test("a launch, synchronous spend, later list and reload see the same tasks across deltas", async () => {
+	const manager = SessionManager.inMemory();
+	const h = load({ manager });
+	await h.fire("session_start");
+	await h.call({ action: "create", tasks: seed });
+	const item = replayFromBranch(h.ctx).tasks[0].uid!;
+	await h.fire("tool_result", { toolName: "subagent", toolCallId: "a", input: { item }, content: [],
+		details: { item, status: "started", name: "reader", id: "r" } });
+	assert.equal(replayLedger(manager.getBranch())?.depth, 1);
+	h.emit("subagent:run-end", { v: 1, kind: "result", id: "r", elapsed: 12 });
+	assert.equal(replayLedger(manager.getBranch())?.depth, 2);
+	await h.fire("session_compact");
+	const tasks = replayFromBranch(h.ctx).tasks;
+	assert.equal(tasks[0].owner, "reader");
+	assert.equal((tasks[0].metadata?.herdr as { spend: { ms: number } }).spend.ms, 12000);
+	assert.equal(tasks[1].subject, "unrelated");
+	assert.deepEqual((h.events("todo:changed").at(-1) as { tasks: Task[] }).tasks, tasks);
+});
+
+test("bounded parent, incremental child and import readers agree through branches, unrelated entries and malformed lines", async t => {
+	const dir = mkdtempSync(join(tmpdir(), "delta-read-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const file = join(dir, "thesession.jsonl");
+	const line = (entry: unknown) => `${JSON.stringify(entry)}\n`;
+	const task = { id: 1, subject: "original", status: "pending" };
+	const checkpoint = { type: "custom", id: "start", parentId: null, customType: "todo/v1", data: { v: 1, sessionId: "s", tasks: [task], nextId: 2 } };
+	const data = { v: 1, base: "start", changes: [{ ...task, subject: "right" }], nextId: 2, sessionId: "s" };
+	const delta = { type: "custom", id: "child", parentId: "start", customType: "todo/delta-v1", data };
+	writeFileSync(file, line({ type: "session", id: "s", version: 3 }) + line(checkpoint) + line(delta));
+	const check = async (subject: string) => {
+		assert.equal(latestSnapshot(file)?.tasks[0].subject, subject);
+		const child = readSessionLedger(file);
+		assert.ok(typeof child !== "string", String(child));
+		assert.equal(child.snapshot?.tasks[0].subject, subject);
+		const h = load();
+		assert.equal(text(await h.call({ action: "import", session: file })), "Imported 1 tasks");
+		assert.equal(replayFromBranch(h.ctx).tasks[0].subject, subject);
+	};
+	await check("right");
+	appendFileSync(file, line({ ...delta, id: "sibling", data: { ...data, changes: [{ ...task, subject: "left" }] } }));
+	await check("left");
+	appendFileSync(file, line({ type: "message", id: "msg", parentId: "child", message: { content: "大".repeat(100000) } })
+		+ "not JSON\nnull\n" + line({ ...delta, id: "wrong", parentId: "msg", data: { ...data, base: "sibling", changes: [{ ...task, subject: "bad" }] } }));
+	await check("right");
+	appendFileSync(file, line({ type: "message", id: "big", parentId: "wrong", content: "a".repeat(TAIL_LIMIT) })
+		+ line({ ...delta, id: "orphan", parentId: "big", data: { ...data, base: "child" } }));
+	assert.equal(latestSnapshot(file), undefined, "the parent read never goes outside the tail budget");
+});
+
+test("new and legacy cards agree on wait labels, filtered lists, errors and batch subjects after serialization", async () => {
+	const h = load();
+	const theme = { fg: (color: string, s: string) => `${color}:${s}` } as Theme;
+	const render = (details: unknown) => renderTodoResult({ details }, theme).render(180);
+	for (const params of [
+		{ action: "create", tasks: [{ subject: "one", waitsOn: "QA" }, { subject: "two" }] },
+		{ action: "update", id: 2, status: "in_progress" }, { action: "get", id: 1 }, { action: "list", status: "pending" },
+		{ action: "delete", id: 1 }, { action: "list" }, { action: "list", includeDeleted: true },
+		{ action: "get", id: 99 }, { action: "clear" },
+	]) {
+		const { details } = await h.call(params);
+		const legacy = { ...replayFromBranch(h.ctx), action: params.action, params, error: (details as { error?: string }).error };
+		assert.deepEqual(render(JSON.parse(JSON.stringify(details))), render(legacy), params.action);
+	}
+	const legacy = { tasks: [{ id: 1, status: "pending", subject: "prior" }], nextId: 2 };
+	const message = (details: unknown) => ({ type: "message", message: { role: "toolResult", toolName: "todo", details } });
+	const branch = [message(legacy), message({ partial: true, tasks: [], nextId: 1 })];
+	assert.deepEqual(replayFromBranch({ sessionManager: { getBranch: () => branch } }), legacy);
 });

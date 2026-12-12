@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import type { ExtensionAPI, ExtensionContext, SessionManager, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import extension from "../src/index.ts";
+import { advanceLedger, type LedgerHead } from "../src/ledger/delta.ts";
 
 export interface ToolResult {
 	content: Array<{ type: string; text?: string }>;
@@ -80,8 +81,8 @@ export function load(
 		},
 		appendEntry: (customType: string, data: unknown) => {
 			if (options.failAppend?.()) throw new Error("disk full");
-			options.manager?.appendCustomEntry(customType, data);
-			branch.push({ type: "custom", customType, data });
+			const id = options.manager?.appendCustomEntry(customType, data);
+			branch.push({ type: "custom", customType, data, ...(id && { id }) });
 		},
 		on: (event: string, handler: (event: unknown, ctx: ExtensionContext) => unknown) => {
 			handlers.set(event, [...(handlers.get(event) ?? []), handler]);
@@ -162,9 +163,12 @@ export function stableText(result: ToolResult): string {
 	return text(result).replace(/\bt_[a-z2-7]{10}\b/g, "<uid>");
 }
 
-/** `data` of every `todo/v1` entry on the branch. */
+/** Logical snapshots, one per accepted ledger write. Raw entry checks use the actual Pi branch instead. */
 export function snapshots(branch: unknown[]): Array<{ v: number; tasks: Array<Record<string, unknown>>; nextId: number }> {
-	return branch
-		.filter((e) => (e as { customType?: string }).customType === "todo/v1")
-		.map((e) => (e as { data: never }).data);
+	let head: LedgerHead | undefined;
+	return branch.flatMap(entry => {
+		const before = head;
+		head = advanceLedger(before, entry);
+		return head && head !== before ? [head.snapshot as unknown as { v: number; tasks: Array<Record<string, unknown>>; nextId: number }] : [];
+	});
 }

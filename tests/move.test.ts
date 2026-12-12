@@ -251,7 +251,7 @@ test("two OS processes exchange only the file path", () => {
 		`const a=load({sessionId:'external-source'}); await a.call({action:'create',subject:'cross process'}); console.log((await a.call({action:'move',ids:[1],to:'external-target'})).details.movePath);`,
 	);
 	const result = run(
-		`const b=load({sessionId:'external-target'}); await b.call({action:'create',subject:'existing'}); const r=await b.call({action:'import',path:process.argv[1],append:true}); console.log(JSON.stringify(r.details.tasks));`,
+		`const b=load({sessionId:'external-target'}); await b.call({action:'create',subject:'existing'}); const r=await b.call({action:'import',path:process.argv[1],append:true}); if(r.isError) throw Error(r.content[0].text); console.log(JSON.stringify(b.events('todo:changed').at(-1).tasks));`,
 		[path],
 	);
 	assert.deepEqual(

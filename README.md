@@ -4,7 +4,8 @@ A todo list for [pi](https://github.com/earendil-works/pi) agents that other ext
 It is a fork of [`@juicesharp/rpiv-todo`](https://github.com/juicesharp/rpiv-mono/tree/main/packages/rpiv-todo) 2.15.0: the `todo` tool, the `/todos` command, and the live panel above the editor work as they do in rpiv-todo.
 On top of them it publishes a bookkeeping contract, [CONTRACT.md](CONTRACT.md):
 
-- **Snapshot entry.** Every change appends a `todo/v1` entry with the whole list to the session branch. Its shape is fixed by [`schema/todo-v1.schema.json`](schema/todo-v1.schema.json).
+- **Session journal.** Each change writes a full `todo/v1` checkpoint or a `todo/delta-v1` entry with just the changed tasks.
+  [The schema](schema/todo-v1.schema.json) defines both records.
 - **Change event.** `todo:changed` on `pi.events` carries `{ v: 1, sessionId, tasks }` after every change and when a session's list is restored.
 - **Check probe.** A launcher emits `todo:check` with `{ v: 1, item, cwd, out? }` before it binds a todo; the ledger fills `out` synchronously with the todo's check instructions, or why the launch's repository refuses its commands.
 - **Phase query.** A close guard emits `todo:phase` with `{ v: 1, session, items, fresh?, out? }`; the ledger sets `out` to a promise of each todo's phase, what its check still lacks, and whether a completion would be accepted now, judged by the same function as a real completion.
@@ -21,7 +22,7 @@ Install this package or its predecessor, `@juicesharp/rpiv-todo`, not both. At s
 With both installed, the two `todo` tools clash.
 
 Switching keeps your lists.
-On a session started under rpiv-todo, the extension restores the list from rpiv-todo's records (`rpiv-todo-state` entries, else `todo` tool results) and writes `todo/v1` entries from the next change on.
+On a session started under rpiv-todo, the extension restores the list from rpiv-todo's records (`rpiv-todo-state` entries, else `todo` tool results) and writes a `todo/v1` checkpoint on the next change.
 It reads rpiv-todo's config file too, until you create one of its own (see [Configuration](#configuration)).
 
 ```sh
@@ -148,10 +149,11 @@ To pick up another session's list, for example after its pane died, call `todo` 
 { "action": "import", "session": "01a2130c" }
 ```
 
-The tool looks the id up in pi's session directories (`PI_CODING_AGENT_SESSION_DIR` when set, and `sessions` under the agent directory, `PI_CODING_AGENT_DIR` or `~/.pi/agent`) and restores the newest `todo/v1` snapshot on that session's current branch.
+The tool looks the id up in pi's session directories (`PI_CODING_AGENT_SESSION_DIR` when set, and `sessions` under the agent directory, `PI_CODING_AGENT_DIR` or `~/.pi/agent`) and restores the list from the latest checkpoint and subsequent deltas on that session's current branch.
 An id that matches several sessions, or none, is refused.
 
-A snapshot file works too: save the `data` from a `todo/v1` entry as JSON and import it by path.
+To copy a past checkpoint, save the `data` from that `todo/v1` entry as JSON and import it by path.
+A delta alone cannot serve as a snapshot file.
 
 ```json
 { "action": "import", "path": "handover.json" }
@@ -196,21 +198,17 @@ After that the todos are the only record of the run. The format and the checks a
 
 ## Reading the list from another extension
 
-Listen for the event, or read the newest snapshot on the branch:
+Listen for `todo:changed` to get the whole list after each change and on session restore:
 
 ```ts
 pi.events.on("todo:changed", (data) => {
   const { sessionId, tasks, phases } = data as { v: 1; sessionId: string; tasks: Array<{ id: number; status: string }>; phases?: Record<string, string> };
 });
-
-function currentTasks(ctx: ExtensionContext) {
-  let tasks: unknown[] = [];
-  for (const entry of ctx.sessionManager.getBranch()) {
-    if (entry.type === "custom" && entry.customType === "todo/v1") tasks = (entry.data as { tasks: unknown[] }).tasks;
-  }
-  return tasks;
-}
 ```
+
+If you read the journal directly, [replay the active branch](CONTRACT.md#1-snapshot-entry-todov1) from its newest valid checkpoint through its deltas.
+Upgrade journal readers before enabling storage version 2: a reader that looks only for `todo/v1` can miss up to 31 changes.
+New tool result `details` hold only display data and cannot restore a list.
 
 `phases` holds the check phase (`none`, `draft`, `locked`, `armed`, `shown`) of each task the change touched, by uid. The payload is open for extension: ignore keys you do not know.
 [CONTRACT.md](CONTRACT.md) describes when each fires, how validators and guards register, and what a refusal looks like.

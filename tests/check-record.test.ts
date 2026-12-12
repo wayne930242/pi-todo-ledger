@@ -89,7 +89,7 @@ test("a list with checks replays after reload", async () => {
 	await reloaded.fire("session_start", {});
 	const got = await reloaded.call({ action: "get", id: 1 });
 	assert.match(text(got), /anchor: `npm test`/);
-	assert.deepEqual((got.details as { tasks: Array<{ check: unknown }> }).tasks[0].check, { commands: ["npm test"] });
+	assert.deepEqual((reloaded.events("todo:changed")[0] as { tasks: Array<{ check: unknown }> }).tasks[0].check, { commands: ["npm test"] });
 });
 
 test("a verdict-only anchor reads as prose to the close guard, a version 1 reader, so it is never taken as a command (R-F002)", () => {

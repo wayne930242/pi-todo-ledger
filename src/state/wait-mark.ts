@@ -51,7 +51,7 @@ export function withoutWait(metadata: Record<string, unknown> | undefined): Reco
 }
 
 /** What an open task waits on and until when, as display text parts; empty when it does not wait. */
-export function waitParts(task: Task): { on?: string; until?: number } {
+export function waitParts(task: Pick<Task, "status" | "metadata">): { on?: string; until?: number } {
 	if (task.status !== "pending" && task.status !== "in_progress") return {};
 	const who = task.metadata?.waitsOn;
 	const on = typeof who === "string" && who.trim() ? who : undefined;

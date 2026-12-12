@@ -112,7 +112,8 @@ test("void is not a pass even when this session witnessed the anchor", async (t)
 	assert.equal(done.isError, undefined, text(done));
 	assert.doesNotMatch(text(done), /runs this session witnessed/);
 	const list = await h.call({ action: "list", status: "completed" });
-	const [task] = (list.details as { tasks: Array<{ metadata: typeof metadata; evidence: Array<{ result: string }> }> }).tasks;
+	assert.match(text(list), /\[completed\] #1/);
+	const task = last(h) as { metadata: typeof metadata; evidence: Array<{ result: string }> };
 	assert.deepEqual(task.metadata.void, metadata.void);
 	assert.deepEqual(task.evidence.map(e => e.result), ["fail"]);
 	const erase = await h.call({ action: "update", id: 1, metadata: { void: null } });

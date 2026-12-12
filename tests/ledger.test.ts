@@ -164,13 +164,15 @@ test("todo/v1 snapshots match the schema and replay to the same list in a new se
 
 test("tool result details do not alias live state", async () => {
 	const h = load();
-	const created = await h.call({ action: "create", subject: "Original", metadata: { k: 1 } });
-	const details = created.details as { tasks: Array<{ subject: string; metadata: { k: number } }> };
-	details.tasks[0]!.subject = "mutated";
-	details.tasks[0]!.metadata.k = 2;
+	await h.call({ action: "create", subject: "Original", metadata: { k: 1 }, waitsOn: "review" });
+	const list = await h.call({ action: "list" });
+	const details = list.details as { rows: Array<{ subject: string; metadata: { waitsOn: string } }> };
+	details.rows[0]!.subject = "mutated";
+	details.rows[0]!.metadata.waitsOn = "mutated";
 	const got = await h.call({ action: "get", id: 1 });
 	assert.match(text(got), /Original/);
-	assert.deepEqual((got.details as { tasks: Array<{ metadata: unknown }> }).tasks[0]?.metadata, { k: 1 });
+	assert.deepEqual((got.details as { rows: Array<{ metadata: unknown }> }).rows[0]?.metadata, { waitsOn: "review" });
+	assert.deepEqual(replayFromBranch(h.ctx).tasks[0]?.metadata, { k: 1, waitsOn: "review" });
 });
 
 test("a failed snapshot append leaves the list unchanged and emits nothing", async () => {

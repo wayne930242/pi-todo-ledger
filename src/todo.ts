@@ -125,7 +125,7 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 							journal = new TransferJournal(ctx.sessionManager, writers);
 							journal.checkCurrent();
 						}
-						if (action === "move") return await sendMove(finish, before, sessionId, ctx.cwd, input, signal, onOriginalBranch, journal!);
+						if (action === "move") return await sendMove(finish, before, ctx, input, signal, onOriginalBranch, journal!);
 						result = input.append === true
 							? await importMove(before, sessionId, ctx.cwd, input, signal)
 							: { state: await readImport(before, ctx.cwd, { path: input.path, session: input.session, self: sessionId }, signal), op: { kind: "import" } };
@@ -139,7 +139,7 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 				// children launched on it, read from their session files (Boss decision 7).
 				const target = action === "update" ? before.tasks.find((t) => t.id === input.id) : undefined;
 				const proof = completionProof(ctx, target);
-				const done = await finish(sessionId, ctx.cwd, action, input, before, result, signal, transfer ? onOriginalBranch : undefined, journal, "tool", proof.runs, proof.fails);
+				const done = await finish(ctx, action, input, before, result, signal, transfer ? onOriginalBranch : undefined, journal, "tool", proof.runs, proof.fails);
 				if (("isError" in done && done.isError) || done.details.error) return done;
 				const after = getState(sessionId);
 				const notes: string[] = [];

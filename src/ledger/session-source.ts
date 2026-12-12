@@ -1,8 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
-import { SNAPSHOT_ENTRY_TYPE } from "./contract.ts";
-import { isSnapshotV1 } from "./schema.ts";
+import { replayChain } from "./delta.ts";
 
 /** Pi's session directories: `PI_CODING_AGENT_SESSION_DIR` when set, and `<agent dir>/sessions`. */
 async function sessionRoots(): Promise<string[]> {
@@ -50,7 +49,7 @@ async function resolveSessionFile(session: string, cwd: string, self: string, si
 type Entry = { type?: string; id?: string; parentId?: string | null; customType?: string; data?: unknown };
 
 /**
- * The newest valid `todo/v1` snapshot on the current branch of a session file
+ * The newest valid checkpoint and deltas on the current branch of a session file
  * (the branch ending at its last entry), stamped with the source session's id
  * when the snapshot does not carry one. Unvalidated beyond the schema; the
  * caller checks it as it checks a snapshot file.
@@ -61,7 +60,8 @@ export async function readSessionSnapshot(session: string, cwd: string, self: st
 	for (const line of (await readFile(file, { encoding: "utf8", signal })).split("\n")) {
 		if (!line.trim()) continue;
 		try {
-			entries.push(JSON.parse(line) as Entry);
+			const entry = JSON.parse(line) as Entry | null;
+			if (entry && typeof entry.id === "string" && entry.id) entries.push(entry);
 		} catch {
 			// Pi skips a malformed line too.
 		}
@@ -69,14 +69,16 @@ export async function readSessionSnapshot(session: string, cwd: string, self: st
 	const header = entries.find((entry) => entry.type === "session");
 	const id = header?.id ?? /_([^_]+)\.jsonl$/.exec(file)?.[1] ?? session;
 	const byId = new Map(entries.filter((entry) => entry.id && entry.type !== "session").map((entry) => [entry.id!, entry]));
-	let cursor = [...byId.values()].at(-1);
-	const seen = new Set<string>();
-	while (cursor && !seen.has(cursor.id!)) {
-		seen.add(cursor.id!);
-		if (cursor.type === "custom" && cursor.customType === SNAPSHOT_ENTRY_TYPE && isSnapshotV1(cursor.data)) {
-			return cursor.data.sessionId ? cursor.data : { ...cursor.data, sessionId: id };
+	function* currentBranch() {
+		let cursor = entries.findLast(entry => entry.type !== "session");
+		const seen = new Set<string>();
+		while (cursor && !seen.has(cursor.id!)) {
+			seen.add(cursor.id!);
+			yield cursor;
+			cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
 		}
-		cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
 	}
-	throw new Error(`session ${id} has no todo/v1 snapshot`);
+	const snapshot = replayChain(currentBranch())?.head.snapshot;
+	if (!snapshot) throw new Error(`session ${id} has no todo/v1 snapshot`);
+	return snapshot.sessionId ? snapshot : { ...snapshot, sessionId: id };
 }

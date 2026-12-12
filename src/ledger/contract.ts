@@ -2,7 +2,7 @@
  * The public bookkeeping contract (CONTRACT.md, schema/todo-v1.schema.json).
  *
  * Other extensions depend on these names and shapes, never on this package's
- * code: they read `todo/v1` entries from the session branch, listen for
+ * code: they replay checkpoints and deltas on the session branch, listen for
  * `todo:changed`, and register metadata validators with `todo:namespace`.
  * Changing anything here is a breaking change of the contract version.
  */
@@ -13,8 +13,10 @@ import type { Task } from "../tool/types.ts";
 
 export const CONTRACT_VERSION = 1;
 
-/** `customType` of the session entry carrying a snapshot after every change. */
+/** Storage v2 adds delta entries. The checkpoint, events and guards still speak v1. */
+export const STORAGE_VERSION = 2;
 export const SNAPSHOT_ENTRY_TYPE = "todo/v1";
+export const DELTA_ENTRY_TYPE = "todo/delta-v1";
 
 /** Emitted on `pi.events` after every change and when a session's list is restored. */
 export const CHANGED_EVENT = "todo:changed";
@@ -40,6 +42,13 @@ export interface TodoSnapshotV1 {
 	receivedMoves?: string[];
 	/** Set in a child session launched on a todo: that todo, in its launcher's session file. */
 	parent?: ParentLink;
+}
+
+/** Complete task replacements and a replacement snapshot header, relative to one Pi entry. */
+export interface TodoDeltaV1 extends Omit<TodoSnapshotV1, "tasks"> {
+	sessionId: string;
+	base: string;
+	changes: Task[];
 }
 
 /**

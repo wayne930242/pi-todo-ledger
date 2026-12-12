@@ -1,10 +1,11 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { applyTaskMutation, changesState, type ApplyResult } from "../state/state-reducer.ts";
 import type { TaskState } from "../state/state.ts";
 import { commitState, replaceState } from "../state/store.ts";
 import { buildToolResult } from "../tool/response-envelope.ts";
 import type { TaskAction, TaskMutationParams } from "../tool/types.ts";
-import { type GuardOp, SNAPSHOT_ENTRY_TYPE, toSnapshot } from "./contract.ts";
+import type { GuardOp } from "./contract.ts";
+import { appendLedger } from "./journal.ts";
 import { emitChanged } from "./phase-event.ts";
 import type { TransferJournal } from "./transfer-journal.ts";
 import type { GuardRegistry } from "./guards.ts";
@@ -54,7 +55,9 @@ export async function ledgerVerdict(
 
 /** Shared commit boundary for tool calls and acknowledged Herdr launches. Caller holds the session lock. */
 export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, guards: GuardRegistry) {
-	return async (sessionId: string, cwd: string, action: TaskAction, input: TaskMutationParams, before: TaskState, result: ApplyResult, signal?: AbortSignal, onOriginalBranch?: () => boolean, journal?: TransferJournal, writer: BindingWriter = "tool", runs?: () => readonly Witness[], fails?: () => readonly Witness[]) => {
+	return async (ctx: ExtensionContext, action: TaskAction, input: TaskMutationParams, before: TaskState, result: ApplyResult, signal?: AbortSignal, onOriginalBranch?: () => boolean, journal?: TransferJournal, writer: BindingWriter = "tool", runs?: () => readonly Witness[], fails?: () => readonly Witness[]) => {
+		const { sessionManager, cwd } = ctx;
+		const sessionId = sessionManager.getSessionId();
 		const blocked = blockedWrite(sessionId);
 		if (blocked && action !== "list" && action !== "get") return refuse(action, input, before, blocked);
 		const guardChange = {
@@ -74,16 +77,17 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 			commitState(sessionId, result.state);
 			return buildToolResult(action, input, result.state, result.op);
 		}
+		const preparedLeaf = sessionManager.getLeafId?.();
 		const verdict = await ledgerVerdict(namespaces, sessionId, cwd, input, before, result, writer, runs, fails);
 		const refusal = verdict.refusal ?? (await guards.check(guardChange));
 		if (refusal) return refuse(action, input, before, refusal);
 		if (signal?.aborted) return refuse(action, input, before, ABORTED);
 		if (onOriginalBranch && !onOriginalBranch()) return branchRefusal();
-		const snapshot = toSnapshot(result.state, sessionId);
+		const checkpoint = !!journal || action === "clear" || (result.op.kind === "import" && !result.op.taskIds);
 		const tail = journal?.checkCurrent();
 		let appended = false;
 		try {
-			pi.appendEntry(SNAPSHOT_ENTRY_TYPE, snapshot);
+			const snapshot = appendLedger(pi, sessionManager, before, result.state, checkpoint, preparedLeaf);
 			appended = true;
 			journal?.confirm(snapshot);
 		} catch (error) {
@@ -123,7 +127,8 @@ export type FinishCall = ReturnType<typeof makeFinishCall>;
  * a write that awaits can land on a branch the session switched to meanwhile (pi moves the leaf before its `session_tree` handlers run). Returns the refusal, if any.
  */
 export function makeCommitNow(pi: ExtensionAPI, namespaces: NamespaceRegistry) {
-	return (sessionId: string, input: TaskMutationParams, before: TaskState): string | undefined => {
+	return (ctx: ExtensionContext, input: TaskMutationParams, before: TaskState): string | undefined => {
+		const sessionId = ctx.sessionManager.getSessionId();
 		const blocked = blockedWrite(sessionId);
 		if (blocked) return blocked;
 		const result = applyTaskMutation(before, "update", input);
@@ -131,7 +136,7 @@ export function makeCommitNow(pi: ExtensionAPI, namespaces: NamespaceRegistry) {
 		if (!changesState(result.op)) return undefined;
 		const refusal = namespaces.check(changedTasks(result.op, input, result.state, before));
 		if (refusal) return refusal;
-		pi.appendEntry(SNAPSHOT_ENTRY_TYPE, toSnapshot(result.state, sessionId));
+		appendLedger(pi, ctx.sessionManager, before, result.state);
 		commitState(sessionId, result.state);
 		// Published after the phase reads, in order with the session's other events; the write itself is done in this tick.
 		emitChanged(pi, sessionId, result.state, changedTasks(result.op, input, result.state, before).map((c) => c.task)).catch((error) => {
