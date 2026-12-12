@@ -42,6 +42,30 @@ test("real todo writes at most 31 deltas per checkpoint, naming the preceding le
 	assert.equal((manager.getLeafEntry() as { customType: string }).customType, "todo/v1");
 });
 
+test("storage v2 readers ignore a 32nd consecutive delta until a valid checkpoint resets the chain", () => {
+	const manager = SessionManager.inMemory();
+	const task = (subject: string) => ({ id: 1, status: "pending", subject });
+	const checkpoint = (subject: string) => manager.appendCustomEntry("todo/v1", { v: 1, sessionId: "s", tasks: [task(subject)], nextId: 2 });
+	const delta = (base: string, subject: string) => manager.appendCustomEntry("todo/delta-v1", {
+		v: 1, base, changes: [task(subject)], nextId: 2, sessionId: "s",
+	});
+	let base = checkpoint("start");
+	for (let i = 1; i <= 31; i++) base = delta(base, `change ${i}`);
+	const last = replayLedger(manager.getBranch());
+	assert.equal(last?.id, base);
+	assert.equal(last?.snapshot.tasks[0].subject, "change 31");
+	const excess = delta(base, "change 32");
+	assert.equal(advanceLedger(last, manager.getLeafEntry()), last);
+	delta(excess, "depends on rejected change");
+	manager.appendCustomEntry("todo/v1", { v: 1, tasks: null });
+	delta(base, "still too deep");
+	assert.deepEqual(replayLedger(manager.getBranch()), last);
+	const reset = checkpoint("restored");
+	assert.equal(replayLedger(manager.getBranch())?.depth, 0);
+	delta(reset, "next change");
+	assert.equal(replayFromBranch({ sessionManager: manager }).tasks[0].subject, "next change");
+});
+
 test("tool results are display-only, not replay sources or copies of arguments or unrelated tasks", async () => {
 	const h = load({ manager: SessionManager.inMemory() });
 	for (const input of [
