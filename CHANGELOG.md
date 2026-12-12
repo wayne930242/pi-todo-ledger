@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.18.0
+
+**Upgrade journal readers before the writer.** Readers that only understand `todo/v1` will miss changes after the latest checkpoint.
+Storage v2 writes a full `todo/v1` checkpoint followed by up to 31 `todo/delta-v1` entries containing only changed tasks and the current list header.
+The writer starts a new checkpoint if a chain would span more than 4 MiB of the journal, including intervening messages.
+Tool results keep the rows needed to display each call instead of a second copy of the list.
+The ledger reads older sessions without rewriting them; live events and guards still receive full lists.
+
+**請先更新讀取待辦紀錄的套件，再更新寫入端。** 只認得 `todo/v1` 的舊版工具會漏掉最近一份快照之後的變更。
+新版在完整的 `todo/v1` 快照之後，最多連寫 31 筆 `todo/delta-v1`，每筆只記錄有變動的待辦和清單的基本資料。
+從快照起算，連同中間的訊息若會超過 4 MiB，就改寫一份新快照。
+工具回覆只保留顯示當次結果所需的資料，不再重存整份清單。
+新版能直接讀取舊紀錄，不會改寫舊檔；即時事件和變更檢查仍使用完整清單。
+
 ## 0.17.0
 
 - `todo:phase` on `pi.events` (contract v1, additive): a reply slot `{ v: 1, session, items, fresh?, out? }` whose `out` is a promise of `{ items: Record<uid, PhaseReport> }`. Each report gives the todo's phase, whether it is bound and its head, whether `update { status: "completed" }` would be accepted now, with the refusal as `reason`, and what blocks it, empty when completable: commands, `new` commands without their red run (both as stored), unrecorded verdicts, and a missing runner outcome. `completable` comes from the same function that judges a real completion, on the same runs, including those of children launched on the todo. Git reads are cached for a minute (`fresh: true` reads again); a git failure gives a reason, never a rejection. Unknown uids are left out; malformed requests and other versions get no `out`.
