@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.19.0
+
+An extension in the destination session can now emit `todo:import` to append a move file under the same checks as the `todo` tool.
+The ledger returns the new local ids after it confirms the write.
+If the call fails after the write, retry the same file on the same branch: `ids: []` confirms the earlier import without adding the tasks again.
+The `waitsOn` help now lists the links pi-straw-boss accepts, including `todo:<uid>` and `car:<sha>` (7–40 hex digits).
+
+目的會話中的擴充套件現在可以發出 `todo:import`，把移交檔裡的待辦加到清單，檢查規則與 `todo` 工具相同。
+帳本確認寫入後，會回傳這批待辦在目的會話中的新編號。
+若寫入後才收到失敗回覆，請在同一分支用原檔重試。
+回覆中的 `ids: []` 表示上次已匯入，這次沒有重複新增。
+`waitsOn` 的說明也列出 pi-straw-boss 接受的連結格式，包括 `todo:<uid>` 和 `car:<sha>`（7 至 40 位十六進位數字）。
+
 ## 0.18.0
 
 **Upgrade journal readers before the writer.** Readers that only understand `todo/v1` will miss changes after the latest checkpoint.

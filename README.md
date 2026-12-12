@@ -7,6 +7,7 @@ On top of them it publishes a bookkeeping contract, [CONTRACT.md](CONTRACT.md):
 - **Session journal.** Each change writes a full `todo/v1` checkpoint or a `todo/delta-v1` entry with just the changed tasks.
   [The schema](schema/todo-v1.schema.json) defines both records.
 - **Change event.** `todo:changed` on `pi.events` carries `{ v: 1, sessionId, tasks }` after every change and when a session's list is restored.
+- **Move import.** An extension in the destination session can emit [`todo:import`](CONTRACT.md#event-todoimport-a-reply-slot) with `{ v: 1, sessionId, path, append: true }` and await `out` for the new local ids, an empty list on a confirmed retry, or a refusal.
 - **Check probe.** A launcher emits `todo:check` with `{ v: 1, item, cwd, out? }` before it binds a todo; the ledger fills `out` synchronously with the todo's check instructions, or why the launch's repository refuses its commands.
 - **Phase query.** A close guard emits `todo:phase` with `{ v: 1, session, items, fresh?, out? }`; the ledger sets `out` to a promise of each todo's phase, what its check still lacks, and whether a completion would be accepted now, judged by the same function as a real completion.
 - **Nested ledger.** A subagent launched on a todo links its own list to that todo (`parent` on its snapshot), shows the todo as a read-only header, and writes a small rollup file the parent shows as one line (`child: 3/5, shown`); `get` on the parent expands the child's todos and witnessed runs.

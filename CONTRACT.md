@@ -199,7 +199,8 @@ The writer starts a new checkpoint after 31 deltas, for a reset or transfer, whe
 In a session file, it also starts a new checkpoint if a delta would span more than 4 MiB from the start of its checkpoint, counting intervening messages and other entries.
 After a restart or tree switch the writer starts a new checkpoint rather than assume how far back the old one sits in the file.
 
-Calls that change nothing write no entry: `list`, `get`, an `update` whose values equal the current ones, a call the tool rejects, and a call a namespace validator or guard refuses.
+`list`, `get` and an `update` whose values equal the current ones write no entry.
+Neither does a call that the tool, a namespace validator or a guard rejects before the append.
 
 ### Import into an empty list
 
@@ -237,7 +238,10 @@ If the journal grew or the ledger cannot verify the original tail, the result re
 The session then refuses further ledger writes; stop pi, repair the journal and restart before retrying.
 A sync error after append is not a rollback: the tool reports failure and restores its live list from the snapshot it can verify on disk, so a later edit cannot erase the receipt or revive a moved task.
 If the journal cannot be verified, that pi process blocks further ledger writes for the session; restore the journal and restart pi before retrying.
-They keep the old task data and add `moved`; `list` and `get` show the destination and time, but `update` cannot change them.
+
+The source marks each moved task `deleted` and adds `moved`; `list` and `get` show the destination and time, but `update` cannot change the tombstone.
+The source no longer waits on the task.
+It keeps the original fields in the tombstone so it can reconstruct the move file.
 A successful result includes the absolute `details.movePath`: `<agent dir>/todo-ledger/moves/<moveId>.json`, published by rename with mode `0600`.
 If the file was not written after the commit, or the path was lost, repeat the same selection and destination before clearing the source list: this reconstructs the file from its tombstones without a second move or event.
 
@@ -253,7 +257,7 @@ Snapshot *copy* does not import another session's receipts.
 Keep the file until the destination acknowledges its import; it is safe to remove afterwards.
 
 A source namespace registration with `moves: true` gets `validate(value, tombstone, "move")`; without it the validator sees the result of an ordinary `"delete"` on the original task: no `moved`, `metadata.waitsOn`, or `metadata.until`, and a removed key's value is `undefined`.
-The move file still carries the original wait fields.
+Only that deletion view drops the wait fields: the task in the move file and the task at the destination keep `metadata.waitsOn` and `metadata.until`, including on a retry.
 For example, sb can refuse a move when `op === "move"` and its child still runs.
 A kept task that loses dependencies is validated as an update.
 All source change guards must register `moves: true` to judge the batch as `op: "move"`, including any removed edges in `after`; otherwise the move is refused.
@@ -284,7 +288,7 @@ pi.events.on("todo:changed", (data) => {
 
 It fires:
 
-- after each checkpoint or delta, with the full resulting list;
+- after each checkpoint or delta, with the full resulting list (a transfer must also pass journal confirmation);
 - after the extension restores a session's list on `session_start`, `session_compact`, and `session_tree`, including when the list is empty.
 
 `sessionId` is the session whose list changed; a child session has its own list and its own events.
@@ -297,6 +301,38 @@ const { phases } = data as { phases?: Record<string, "none" | "draft" | "locked"
 
 The payload is open for extension: later releases add keys beside `v`, `sessionId`, `tasks` and `phases` (pi-straw-boss will add a structured `waits`), and readers ignore the keys they do not know. `v` is its only version field. The ledger itself listens to no `todo:changed`.
 The payload matches `$defs/changedEvent` in the schema.
+
+### Event `todo:import` (a reply slot)
+
+An extension in the destination session can ask the ledger to [append a move file](#move-selected-tasks) without a separate `todo` call:
+
+```ts
+type ImportReply = { ok: true; ids: number[] } | { ok: false; refusal: string };
+const req: { v: 1; sessionId: string; path: string; append: true; out?: Promise<ImportReply> } =
+  { v: 1, sessionId: ctx.sessionManager.getSessionId(), path: movePath, append: true };
+pi.events.emit("todo:import", req);
+const reply = await req.out; // undefined if no ledger answered
+```
+
+Only the ledger running in the active session with that exact `sessionId` answers version 1.
+It sets `out` to a promise before `emit` returns, leaving an existing answer alone.
+If no ledger answers, `out` stays `undefined` and the event writes nothing.
+The caller can still import the same file with `todo({action: "import", path: movePath, append: true})`.
+
+`path` must be a non-blank string, absolute or relative to the session's working directory.
+The event requires `append: true` and accepts no `session` source or snapshot copy.
+It uses the tool's session queue, branch and journal checks, namespace validators and import guards, including `sb-pool` when registered.
+The promise resolves after the import finishes:
+
+- A new batch writes one `todo/v1` entry and emits `todo:changed` once before returning `{ ok: true, ids }` with the new local ids in source id order.
+- A verified receipt returns `{ ok: true, ids: [] }` without a second write or event, even after `clear`.
+- A malformed request for this session or a failed import resolves to `{ ok: false, refusal }` with the reason.
+  If the session or branch changes before commit, the pending import cannot write to the replacement.
+
+A refusal can arrive after the tasks and receipt are already on disk, for example if the journal sync reports an error after the append.
+Keep the move file and follow the [recovery steps](#move-selected-tasks) if the journal needs repair.
+Retry the same file on the same destination branch before considering whether to release a work claim.
+A reply of `{ ok: true, ids: [] }` confirms the earlier import; it does not mean the batch was empty.
 
 ### Event `todo:check` (a reply slot)
 
@@ -422,7 +458,21 @@ Since 0.8.0 the `todo` tool's `waitsOn` and `until` fields write these two top-l
 A task waits while its `status` is `pending` or `in_progress` and either `waitsOn` is a non-blank string or `until` is a time after now.
 A reader that judges open work, such as a close or stale reminder, treats a waiting task as held up rather than forgotten.
 An `update` to `completed` or `deleted`, and `delete`, remove both keys; a namespace validator registered for a key the task had sees the removal. A validator for a wait key follows the general rule in [Namespaces](#3-namespaces): it runs when the task carries the key after the change, or when the call sets the key or removes one the task had; ending the wait of a task that never had a key does not run that key's validator.
-The snapshot version stays 1.
+
+`metadata.waitsOn` stays a single non-empty string and the snapshot version stays 1.
+If the first whitespace-separated token starts with a known kind and a colon, pi-straw-boss (sb) reads the string as a list of links:
+
+```text
+car:<sha>  train:<code>  ticket:<id>  release:<app>/<env>@<v>  todo:<uid>  todo:<s8>#<id>  item:<p_id>
+```
+
+Separate links with whitespace; every token must be a link, and every link must be satisfied.
+A car reference takes 7–40 hex digits, in either case.
+For a todo, use its stable uid (`todo:t_k7wrx2jzfq`) or the first eight lowercase hex digits of its session id and its positive local id (`todo:abcd1234#7`).
+For example, `car:817d7ebf1 todo:abcd1234#7` waits for both the car and task 7 in the session whose id starts with `abcd1234`.
+Any other first token makes the whole string free text, even if a later token looks like a link.
+On `create` or `update`, sb refuses a malformed link list only when the caller explicitly sets `waitsOn`.
+The ledger does not parse links or recheck their syntax when it imports a task or changes another field.
 
 ### Optional Herdr launch identity (`metadata.herdr`)
 
@@ -774,7 +824,8 @@ On import, namespace validators see each relevant task as a `create`.
 Guard registration accepts an optional `imports: true` field within v1.
 If any registered guard has not opted in, the tool returns `Error: guard <id> refused: guard does not accept imports` without calling the guards or committing the list.
 On a snapshot copy each opted-in guard sees one `op: "create"` with `params.action: "import"`, the original `path` or `session`, an empty `before`, and the full imported list in `after`.
-A guard that accepts imports must judge the tasks in `change.after`, not `change.params`: the arguments name the snapshot file but do not contain its tasks.
+A [move import](#move-selected-tasks) through the tool or `todo:import` has `params.append: true` and can have a nonempty `before`.
+A guard that accepts imports must judge the tasks in `change.after`, not `change.params`: the arguments do not contain the imported tasks.
 A [flow append](#5-flow-templates) is an import too, with `params.flow` set: `before` holds the current list and `after` adds the appended tasks; a guard finds them as the tasks of `after` whose ids are not in `before`.
 A valid `update` that changes nothing, such as setting `in_progress` on a task already in progress after `/reload`, reaches the guards too, flagged `noop: true`: it is how an agent restates a task's state, and a guard may track it.
 `change` matches `$defs/change` in the schema and is a copy:

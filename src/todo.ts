@@ -14,13 +14,11 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { loadConfig, validateGuidanceFields } from "./config.ts";
-import { ABORTED, blockedWrite, type FinishCall, refuse } from "./ledger/finish-call.ts";
+import { ABORTED, type FinishCall, refuse } from "./ledger/finish-call.ts";
 import { runningGuard } from "./ledger/guards.ts";
 import { readImport } from "./ledger/import-snapshot.ts";
 import type { TransferWriters } from "./ledger/transfer-writers.ts";
-import { TransferJournal } from "./ledger/transfer-journal.ts";
-import { branchWitness } from "./ledger/transfer-branch.ts";
-import { importMove, sendMove } from "./ledger/move-file.ts";
+import { transfer } from "./ledger/transfer.ts";
 import { failuresOn, witnessesOn } from "./ledger/witness.ts";
 import { anchorChangeNote } from "./ledger/head-evidence.ts";
 import { checkChangeNotes, checksSet } from "./ledger/check-set.ts";
@@ -33,7 +31,6 @@ import { branchLabels, branchView } from "./ledger/branch-state.ts";
 import type { Task } from "./tool/types.ts";
 import { formatContent } from "./tool/response-envelope.ts";
 import { formatStatusLabel, t } from "./state/i18n-bridge.ts";
-import { listOnBranch } from "./state/replay.ts";
 import { selectTasksByStatus, selectTodoCounts, selectVisibleTasks } from "./state/selectors.ts";
 import { applyTaskMutation, type ApplyResult } from "./state/state-reducer.ts";
 import { withSessionLock } from "./state/session-lock.ts";
@@ -97,38 +94,23 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 			const sessionId = sid(ctx);
 			// The `todo:phase` query reads this session's witnessed runs through its manager, as a completion here does.
 			notePhaseSession(sessionId, ctx.sessionManager);
+			const action = params.action as TaskAction;
+			const input = params as TaskMutationParams;
+			if (action === "move" || (action === "import" && input.append === true)) {
+				return (await transfer(ctx, action, input, signal, finish, writers)).tool;
+			}
 			// A guard reads `change.before` / `change.after`; calling `todo` for its own session would
 			// wait on the queue its own call holds. Refuse at once, before queueing.
 			const guardId = runningGuard(sessionId);
-			if (guardId !== undefined) {
-				const action = params.action as TaskAction;
-				return refuse(action, params as TaskMutationParams, getState(sessionId), `todo called from inside guard ${guardId}`);
-			}
-			const action = params.action as TaskAction;
-			const input = params as TaskMutationParams;
-			const transfer = action === "move" || (action === "import" && input.append === true);
-			const enqueued = transfer ? branchWitness(ctx) : undefined;
+			if (guardId !== undefined) return refuse(action, input, getState(sessionId), `todo called from inside guard ${guardId}`);
 			return withSessionLock(sessionId, async () => {
-				const blocked = blockedWrite(sessionId);
-				if (transfer && blocked) return refuse(action, input, getState(sessionId), blocked);
-				if (enqueued && !enqueued()) return refuse(action, input, getState(sessionId), "session branch changed while transfer was queued");
-				const prepared = transfer ? branchWitness(ctx) : undefined;
-				const onOriginalBranch = () => (!enqueued || enqueued()) && (!prepared || prepared());
-				const before = transfer ? listOnBranch(ctx) : getState(sessionId);
+				const before = getState(sessionId);
 				// A call aborted while it waited in the queue, or while its guards ran, commits nothing.
 				if (signal?.aborted) return refuse(action, input, before, ABORTED);
 				let result: ApplyResult;
-				let journal: TransferJournal | undefined;
-				if (action === "move" || action === "import") {
+				if (action === "import") {
 					try {
-						if (transfer) {
-							journal = new TransferJournal(ctx.sessionManager, writers);
-							journal.checkCurrent();
-						}
-						if (action === "move") return await sendMove(finish, before, ctx, input, signal, onOriginalBranch, journal!);
-						result = input.append === true
-							? await importMove(before, sessionId, ctx.cwd, input, signal)
-							: { state: await readImport(before, ctx.cwd, { path: input.path, session: input.session, self: sessionId }, signal), op: { kind: "import" } };
+						result = { state: await readImport(before, ctx.cwd, { path: input.path, session: input.session, self: sessionId }, signal), op: { kind: "import" } };
 					} catch (error) {
 						return refuse(action, input, before, signal?.aborted ? ABORTED : String(error instanceof Error ? error.message : error));
 					}
@@ -139,7 +121,7 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 				// children launched on it, read from their session files (Boss decision 7).
 				const target = action === "update" ? before.tasks.find((t) => t.id === input.id) : undefined;
 				const proof = completionProof(ctx, target);
-				const done = await finish(ctx, action, input, before, result, signal, transfer ? onOriginalBranch : undefined, journal, "tool", proof.runs, proof.fails);
+				const done = await finish(ctx, action, input, before, result, signal, undefined, undefined, "tool", proof.runs, proof.fails);
 				if (("isError" in done && done.isError) || done.details.error) return done;
 				const after = getState(sessionId);
 				const notes: string[] = [];

@@ -45,6 +45,7 @@ import { GuardRegistry } from "./ledger/guards.ts";
 import { BOUND_BRANCH, validateBoundBranch } from "./ledger/head-evidence.ts";
 import { registerHerdrOwner } from "./ledger/herdr-owner.ts";
 import { registerCheckProbe } from "./ledger/check-launch.ts";
+import { registerImport } from "./ledger/import-event.ts";
 import { registerBranchProbe } from "./ledger/branch-state.ts";
 import { registerPhaseQuery } from "./ledger/phase-query.ts";
 import { registerHerdrSpend } from "./ledger/herdr-spend.ts";
@@ -228,6 +229,7 @@ export default function (
 	const finish = makeFinishCall(pi, namespaces, guards);
 	const transferWriters = new TransferWriters();
 	registerTodoTool(pi, finish, transferWriters);
+	registerImport(pi, finish, transferWriters);
 	registerFlowTool(pi, finish);
 	registerHerdrOwner(pi, finish);
 	registerCheckProbe(pi);

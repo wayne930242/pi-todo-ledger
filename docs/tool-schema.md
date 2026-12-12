@@ -117,11 +117,14 @@ extensions read, so the snapshot keeps its v1 shape; like `graph`, their schema 
 over the same key passed there. `until` must be an ISO 8601 date or date-time (`T` between them, hours 00 to 23) on a
 real calendar day, after the call; to end a wait early, clear both keys that are set. Setting `status` to `completed` or `deleted`, or `delete`, removes both
 keys, however they were written.
+A move carries both keys to the destination.
+With pi-straw-boss, `waitsOn` can name several [links](../CONTRACT.md#wait-marks-metadatawaitson-metadatauntil) in one string, for example `car:817d7ebf1 todo:abcd1234#7`.
+The wait requires both links.
+Use 7–40 hex digits for `car:<sha>` and either `todo:<uid>` or `todo:<s8>#<id>` for a todo.
 
 `import` reads `{ "v": 1, "tasks": [...], "nextId": n }` from a JSON file and keeps every task field as stored.
-With `session` instead of `path`, it reads the newest valid `todo/v1` entry on the
-current branch (the one ending at the last entry) of another session's file. A
-`session` ending in `.jsonl` or containing a path separator is a file path
+With `session` instead of `path`, it replays the newest valid `todo/v1` checkpoint and subsequent deltas on the current branch of another session's file (the branch ending at its last entry).
+A `session` ending in `.jsonl` or containing a path separator is a file path
 relative to the cwd; anything else is a full session id or a unique id prefix,
 matched against the `<time>_<id>.jsonl` files in `PI_CODING_AGENT_SESSION_DIR`
 (when set) and `<agent dir>/sessions`, directly or one directory down. The calling
@@ -130,6 +133,7 @@ If the file is unreadable or does not match the snapshot schema, the tool report
 Task ids must be unique, every `blockedBy` target must exist, and `nextId` must exceed the largest task id.
 A snapshot copy requires a destination with no tasks, including tombstones.
 For `append: true`, see [Move selected tasks](../CONTRACT.md#move-selected-tasks).
+Extensions can request the same append through [`todo:import`](../CONTRACT.md#event-todoimport-a-reply-slot).
 
 ## Status transitions
 
@@ -162,28 +166,18 @@ tasks' `blockedBy` arrays.
 
 ```ts
 {
-  content: [{ type: "text", text: string }], // human-readable summary of the op
-  details: {                                 // full snapshot — replay reads this back
+  content: Array<{ type: "text", text: string }>,
+  details: {                                 // display data, never a replay source
     action: TaskAction,
-    params: Record<string, unknown>,
-    tasks: Array<{
+    partial: true,
+    rows?: Array<{
       id: number,
-      uid?: string,                          // stable across branches and import
-      moved?: { moveId: string, from: string, to: string, at: string, status: "pending" | "in_progress" | "completed" },
-      origin?: { session: string, id?: number },          // source session on import, when known
-      subject: string,
-      description?: string,
-      activeForm?: string,
+      uid?: string,
       status: "pending" | "in_progress" | "completed" | "deleted",
-      blockedBy?: number[],
-      owner?: string,
-      metadata?: Record<string, unknown>,
-      points?: number,
-      anchor?: string,
-      graph?: "single-loop" | "fan-out/fan-in" | "orchestrator-worker",
-      evidence?: Array<{ command: string, sha?: string, ref?: string, result: "pass" | "fail", at: string }>,
+      subject?: string,
+      moved?: { to: string },
+      metadata?: { waitsOn?: string, until?: string },
     }>,
-    nextId: number,
     movePath?: string,                       // source move: absolute file path
     error?: string,                          // present on an unsuccessful call
   }
@@ -192,22 +186,14 @@ tasks' `blockedBy` arrays.
 
 ## Persistence
 
-Every call that changes the list (`create`, `import`, `move`, `delete`, `clear`, or an `update`
-that changed something) appends a `todo/v1` custom entry holding the whole list
-to the session branch, and emits `todo:changed`. Both are part of the public
-contract in [CONTRACT.md](../CONTRACT.md). Custom entries are never sent to the
-model. The tool result's `details` still embeds the complete post-mutation
-snapshot, as in rpiv-todo.
+Each successful change appends a `todo/v1` checkpoint or a `todo/delta-v1` entry to the session branch and emits `todo:changed` with the full list.
+When a move or its import writes a journal entry, that entry is always a checkpoint.
+A retry that confirms an existing receipt writes nothing and emits no event.
+An `import` result omits `details.rows`; extensions that need the new local ids can request the append through [`todo:import`](../CONTRACT.md#event-todoimport-a-reply-slot).
 
-The custom entry matters when `todo` is called from another tool, such as a Pi
-codemode script: Pi records that call only as a short summary on the outer
-tool's result, so its own `details` never reach the branch.
-
-The session-lifecycle handlers rebuild state by walking the branch and taking
-the last `todo/v1` snapshot. Sessions started under rpiv-todo fall back to its
-last `rpiv-todo-state` entry, then to the last `todo` tool result's `details`.
-Either way, tasks survive `/reload`, `/resume`, `/tree` and compaction without
-any disk writes.
+On `/reload`, `/resume`, `/tree` and compaction, the ledger [replays the current branch](../CONTRACT.md#1-snapshot-entry-todov1) from its latest valid checkpoint through its deltas.
+Without a checkpoint it falls back to the last valid `rpiv-todo-state` entry, then to a legacy `todo` result with full `details`.
+A result with `partial: true` never restores a list.
 
 ## Content strings
 
@@ -266,10 +252,9 @@ that it was a no-op instead of a fresh `Updated #N`.
 | `addBlockedBy would create a cycle in the blockedBy graph` | The edge would close a cycle. |
 | `#N is already deleted` | `delete` on a tombstone. |
 
-Errors are returned in-band: `content` carries `Error: …` and `details.error`
-carries the bare message. Task state is unchanged. A namespace or guard refusal, a call from inside a guard,
-and an aborted call are also flagged `isError: true`, so pi reports it to the model as a failed call; other
-rejections keep rpiv-todo's behaviour and are not flagged.
+For errors returned in-band, `content` carries `Error: …` and `details.error` carries the bare message.
+The tool also sets `isError: true` for namespace and guard refusals, calls from inside a guard, aborted calls and failed imports.
+A transfer can fail after the journal append, so keep the file and follow the [retry instructions](../CONTRACT.md#move-selected-tasks).
 
 ## Prompt guidance
 

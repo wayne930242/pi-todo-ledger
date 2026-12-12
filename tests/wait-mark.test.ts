@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { isSnapshotV1 } from "../src/ledger/schema.ts";
+import { TodoParamsSchema } from "../src/tool/types.ts";
 import { load, snapshots, text } from "./harness.ts";
 
 const FUTURE = "2099-12-01T18:47:00+08:00";
@@ -101,6 +102,21 @@ test("namespace validators for a wait key see only calls that set or actually re
 	await h.call({ action: "update", id: 4, until: FUTURE });
 	assert.match(text(await h.call({ action: "update", id: 4, status: "completed" })), /^Error: metadata\.until refused #4/);
 	assert.deepEqual(seen, [[FUTURE, "update", 4], [undefined, "update", 4]]);
+});
+
+test("waitsOn advertises six link kinds but still stores a single v1 string without parsing it", async () => {
+	const h = load();
+	const waits = ["car:817d7ebf1 train:2026-12-09-a", "todo:t_k7wrx2jzfq", "CI: rerun", "car:old text"];
+	await h.call({ action: "create", tasks: waits.map((waitsOn) => ({ subject: "wait", waitsOn })) });
+	assert.ok(isSnapshotV1(snapshots(h.branch).at(-1)));
+	assert.deepEqual(waits.map((_, i) => metadataOf(h, i + 1)?.waitsOn), waits);
+	const field = TodoParamsSchema.properties.waitsOn;
+	assert.ok("description" in field && typeof field.description === "string");
+	assert.ok(field.description.includes(
+		"or links: car:<sha> train:<code> ticket:<id> release:<app>/<env>@<v> todo:<s8>#<id> item:<p_id>",
+	));
+	assert.match(field.description, /7–40 hex digits/);
+	assert.ok(field.description.includes("todo:<uid>"));
 });
 
 test("the prompt says to clear both fields to end a wait early", async () => {
