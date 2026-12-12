@@ -192,9 +192,10 @@ For a file, follow `parentId` back from the last entry to select that branch fir
 5. Accept the entry only if the reconstructed snapshot matches the root schema.
    Skip invalid entries whole, without advancing the base or applying any of their changes.
    A delta without its base cannot restore a list.
+6. Storage version 2 allows at most 31 accepted deltas after a checkpoint.
+   Once the reader accepts the 31st, it keeps that state and ignores all further deltas until the next valid checkpoint resets the count.
 
-The writer puts at most 31 deltas between checkpoints.
-It writes a checkpoint for a reset, a transfer, an uncertain base, or when the checkpoint costs no more bytes.
+The writer starts a new checkpoint after 31 deltas, for a reset or transfer, when the base is uncertain, or when the checkpoint costs no more bytes.
 In a session file, it also starts a new checkpoint if a delta would span more than 4 MiB from the start of its checkpoint, counting intervening messages and other entries.
 After a restart or tree switch the writer starts a new checkpoint rather than assume how far back the old one sits in the file.
 

@@ -53,7 +53,8 @@ export function advanceLedger(previous: LedgerHead | undefined, entry: unknown):
 	if (entry.customType === SNAPSHOT_ENTRY_TYPE) {
 		return isSnapshotV1(entry.data) ? { id, snapshot: entry.data, depth: 0 } : previous;
 	}
-	if (!id || !previous?.id || id === previous.id || !isDeltaV1(entry.data) || entry.data.base !== previous.id) return previous;
+	if (!id || !previous?.id || id === previous.id || previous.depth >= MAX_DELTAS) return previous;
+	if (!isDeltaV1(entry.data) || entry.data.base !== previous.id) return previous;
 	const snapshot = applyDelta(previous.snapshot, entry.data);
 	return snapshot ? { id, snapshot, depth: previous.depth + 1 } : previous;
 }
