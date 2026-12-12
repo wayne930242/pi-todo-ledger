@@ -117,6 +117,9 @@ extensions read, so the snapshot keeps its v1 shape; like `graph`, their schema 
 over the same key passed there. `until` must be an ISO 8601 date or date-time (`T` between them, hours 00 to 23) on a
 real calendar day, after the call; to end a wait early, clear both keys that are set. Setting `status` to `completed` or `deleted`, or `delete`, removes both
 keys, however they were written.
+A move carries both keys to the destination.
+With pi-straw-boss, `waitsOn` can name several [links](../CONTRACT.md#wait-marks-metadatawaitson-metadatauntil) in one string, for example `car:817d7ebf1 todo:abcd1234#7`.
+The wait requires both links.
 
 `import` reads `{ "v": 1, "tasks": [...], "nextId": n }` from a JSON file and keeps every task field as stored.
 With `session` instead of `path`, it reads the newest valid `todo/v1` entry on the
@@ -130,6 +133,7 @@ If the file is unreadable or does not match the snapshot schema, the tool report
 Task ids must be unique, every `blockedBy` target must exist, and `nextId` must exceed the largest task id.
 A snapshot copy requires a destination with no tasks, including tombstones.
 For `append: true`, see [Move selected tasks](../CONTRACT.md#move-selected-tasks).
+Extensions can request the same append through [`todo:import`](../CONTRACT.md#event-todoimport-a-reply-slot).
 
 ## Status transitions
 

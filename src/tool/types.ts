@@ -314,7 +314,7 @@ export const TodoParamsSchema = Type.Object({
 	verdict: Type.Optional(VerdictSchema),
 	graph: Type.Optional(Type.Union([Type.String(), Type.Null()], { description: "single-loop, fan-out/fan-in or orchestrator-worker; null clears." })),
 	evidence: Type.Optional({ ...EvidenceSchema, description: "Check runs: update only appends. ref: run or child:<id>; sha: tested revision; at: ISO 8601 (default now)." }),
-	waitsOn: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()], { description: "What is pending. Wait shows ⏸, suppresses close/stale reminders; complete/delete clears it. null clears on update." })),
+	waitsOn: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()], { description: "What is pending, or links: car:<sha> train:<code> ticket:<id> release:<app>/<env>@<v> todo:<s8>#<id> item:<p_id>. Wait shows ⏸, suppresses close/stale reminders; complete/delete clears it. null clears on update." })),
 	until: Type.Optional(Type.Union([Type.String(), Type.Null()], { description: "ISO 8601 deadline; an until-only wait ends then. null clears on update." })),
 	id: Type.Optional(Type.Number({ description: "Required for update/get/delete." })),
 	includeDeleted: Type.Optional(Type.Boolean({ description: "list: include tombstones (default false)." })),
