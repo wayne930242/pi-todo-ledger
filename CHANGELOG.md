@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.20.0
+
+Extensions can now check for move support with `todo:move-capable` without changing the list.
+To move selected tasks, send `todo:move` with the entire source list in `expected`.
+If even an unselected task has changed since the preview, the ledger refuses the move.
+
+擴充套件現在可以用 `todo:move-capable` 確認帳本是否支援移交，不會改動清單。
+要移交選取的待辦，請發出 `todo:move`，並在 `expected` 帶入預覽時的完整來源清單。
+預覽後，即使只有未選取的待辦有變動，帳本也會拒絕這次移交。
+
 ## 0.19.0
 
 An extension in the destination session can now emit `todo:import` to append a move file under the same checks as the `todo` tool.
