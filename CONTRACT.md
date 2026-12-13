@@ -302,6 +302,46 @@ const { phases } = data as { phases?: Record<string, "none" | "draft" | "locked"
 The payload is open for extension: later releases add keys beside `v`, `sessionId`, `tasks` and `phases` (pi-straw-boss will add a structured `waits`), and readers ignore the keys they do not know. `v` is its only version field. The ledger itself listens to no `todo:changed`.
 The payload matches `$defs/changedEvent` in the schema.
 
+### Events `todo:move-capable` and `todo:move` (reply slots)
+
+An extension in the source session can [move selected tasks](#move-selected-tasks) on condition that the whole list still matches the snapshot it read.
+For a preview, ask whether the ledger supports this operation:
+
+```ts
+const sessionId = ctx.sessionManager.getSessionId();
+const probe: { v: 1; sessionId: string; out?: true } = { v: 1, sessionId };
+pi.events.emit("todo:move-capable", probe);
+```
+
+The ledger sets `probe.out` to `true` before `emit` returns.
+The probe writes nothing and does not check whether a particular move would succeed.
+For example, sb can preview a handoff, write the backlog and read it back before requesting the move to `backlog-<digest>`:
+
+```ts
+type MoveReply = { ok: true; movePath: string } | { ok: false; refusal: string };
+const req: { v: 1; sessionId: string; ids: number[]; to: string; expected: Task[]; out?: Promise<MoveReply> } =
+  { v: 1, sessionId, ids, to: `backlog-${digest}`, expected: snapshot.tasks };
+pi.events.emit("todo:move", req);
+const reply = await req.out; // undefined if no ledger answered
+```
+
+Both events require version 1 and the active session's exact `sessionId`.
+The ledger leaves an existing `out` alone and sets the move promise before `emit` returns.
+If no ledger answers, `out` stays `undefined` and nothing moves.
+
+Pass `expected` as the complete `tasks` array [reconstructed from the current branch](#delta-entry-tododelta-v1), in order, including unselected tasks and tombstones.
+The ledger copies the request's arrays at `emit`, compares `expected` by deep equality when the request reaches the front of the session queue, and checks again after the guards, immediately before committing.
+A change to any task, even a nested metadata field, invalidates the snapshot.
+The move uses the tool's branch, writer and journal checks, namespace validators and move guards.
+The event accepts no `dropBlockers` option: include both ends of each dependency.
+
+Success returns `{ ok: true, movePath }` after the ledger verifies and syncs the source journal and publishes the file.
+A malformed request for this session, a stale snapshot or a failed move returns `{ ok: false, refusal }`.
+A sync or publication failure can leave the move recorded even though the caller got no path.
+Before retrying, read the source branch again and check which tasks moved.
+To recover a recorded move, send the same full batch of `ids` and `to` with the **current** `snapshot.tasks`, including the move tombstones.
+The ledger verifies and syncs the recorded move and republishes the same file without another journal entry or `todo:changed` event.
+
 ### Event `todo:import` (a reply slot)
 
 An extension in the destination session can ask the ledger to [append a move file](#move-selected-tasks) without a separate `todo` call:

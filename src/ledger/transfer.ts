@@ -1,8 +1,10 @@
+import { isDeepStrictEqual } from "node:util";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { listOnBranch } from "../state/replay.ts";
+import { listOnBranch, stateFromHead } from "../state/replay.ts";
 import { withSessionLock } from "../state/session-lock.ts";
 import { getState, sid } from "../state/store.ts";
 import type { TaskMutationParams } from "../tool/types.ts";
+import { replayLedger } from "./delta.ts";
 import { ABORTED, blockedWrite, type FinishCall, refuse } from "./finish-call.ts";
 import { runningGuard } from "./guards.ts";
 import { importMove, sendMove } from "./move-file.ts";
@@ -17,10 +19,19 @@ interface TransferResult {
 	imported?: number[];
 }
 
-/** Both the tool and todo:import pin the branch before joining the queue, then propose and commit under the same lock. */
+/** Compare the actual checkpoint and deltas, before replay adds any legacy fields. */
+function expectedHead(ctx: ExtensionContext, expected: readonly unknown[]) {
+	const head = replayLedger(ctx.sessionManager.getBranch());
+	if (!head || !isDeepStrictEqual(head.snapshot.tasks, expected)) {
+		throw new Error("stale todo snapshot; read the full current list including tombstones before retrying");
+	}
+	return head;
+}
+
+/** Tool and event transfers pin the branch before joining the queue, then propose and commit under the same lock. */
 export async function transfer(
 	ctx: ExtensionContext, action: "move" | "import", input: TaskMutationParams, signal: AbortSignal | undefined,
-	finish: FinishCall, writers: TransferWriters, current: () => boolean = () => true,
+	finish: FinishCall, writers: TransferWriters, current: () => boolean = () => true, expected?: readonly unknown[],
 ): Promise<TransferResult> {
 	const id = sid(ctx);
 	const fail = (message: string, state = getState(id)) => ({ tool: refuse(action, input, state, message) });
@@ -32,8 +43,14 @@ export async function transfer(
 		if (blocked) return fail(blocked);
 		if (!current() || !enqueued()) return fail("session branch changed while transfer was queued");
 		const prepared = branchWitness(ctx);
-		const onOriginalBranch = () => current() && enqueued() && prepared();
-		const before = listOnBranch(ctx);
+		// A retry goes straight from this read to synchronous journal verification, without calling finish.
+		const before = expected ? stateFromHead(expectedHead(ctx, expected)) : listOnBranch(ctx);
+		const onOriginalBranch = () => {
+			if (!current() || !enqueued() || !prepared()) return false;
+			// An async guard can leave the original leaf on the branch but advance its ledger.
+			if (expected) expectedHead(ctx, expected);
+			return true;
+		};
 		if (signal?.aborted) return fail(ABORTED, before);
 		let journal: TransferJournal;
 		let result: Awaited<ReturnType<typeof importMove>>;

@@ -6,7 +6,11 @@ import { transfer } from "./transfer.ts";
 import type { TransferWriters } from "./transfer-writers.ts";
 
 export const IMPORT_EVENT = "todo:import";
-export type ImportReply = { ok: true; ids: number[] } | { ok: false; refusal: string };
+export const MOVE_EVENT = "todo:move";
+export const MOVE_CAPABLE_EVENT = "todo:move-capable";
+type Refusal = { ok: false; refusal: string };
+export type ImportReply = { ok: true; ids: number[] } | Refusal;
+export type MoveReply = { ok: true; movePath: string } | Refusal;
 
 interface Session {
 	ctx: ExtensionContext;
@@ -14,10 +18,10 @@ interface Session {
 	manager: ExtensionContext["sessionManager"];
 }
 
-const refuse = (refusal: string): ImportReply => ({ ok: false, refusal });
+const refuse = (refusal: string): Refusal => ({ ok: false, refusal });
 
 /** Claim the reply slot before queuing any work. Only the active runtime can append to its own journal. */
-export function registerImport(pi: ExtensionAPI, finish: FinishCall, writers: TransferWriters): void {
+export function registerTransferEvents(pi: ExtensionAPI, finish: FinishCall, writers: TransferWriters): void {
 	let active: Session | undefined;
 	pi.on("session_start", (_event, ctx) => {
 		active = undefined;
@@ -27,7 +31,7 @@ export function registerImport(pi: ExtensionAPI, finish: FinishCall, writers: Tr
 	});
 	pi.on("session_shutdown", () => { active = undefined; });
 
-	pi.events.on(IMPORT_EVENT, (payload) => {
+	for (const event of [IMPORT_EVENT, MOVE_EVENT, MOVE_CAPABLE_EVENT] as const) pi.events.on(event, (payload) => {
 		const session = active;
 		if (!session?.id || !payload || typeof payload !== "object" || Array.isArray(payload)) return;
 		const req = payload as Record<string, unknown>;
@@ -35,14 +39,29 @@ export function registerImport(pi: ExtensionAPI, finish: FinishCall, writers: Tr
 		const current = () => session === active && ctx.sessionManager === manager && sid(ctx) === id;
 		try {
 			if (req.v !== CONTRACT_VERSION || req.sessionId !== id || req.out !== undefined || !current() || !listGeneration(id)) return;
-			const { promise, resolve } = Promise.withResolvers<ImportReply>();
+			if (event === MOVE_CAPABLE_EVENT) {
+				Reflect.set(req, "out", true);
+				return;
+			}
+			const { promise, resolve } = Promise.withResolvers<ImportReply | MoveReply>();
 			if (!Reflect.set(req, "out", promise) || Reflect.get(req, "out") !== promise) return;
-			resolve(append(req, ctx, current));
-		} catch { /* A stale session or an unwritable reply slot must not start an import. */ }
+			resolve(answer(event, req, ctx, current));
+		} catch { /* A stale session or an unwritable reply slot must not start a transfer. */ }
 	});
 
-	async function append(req: Record<string, unknown>, ctx: ExtensionContext, current: () => boolean): Promise<ImportReply> {
+	async function answer(event: typeof IMPORT_EVENT | typeof MOVE_EVENT, req: Record<string, unknown>, ctx: ExtensionContext, current: () => boolean): Promise<ImportReply | MoveReply> {
 		try {
+			if (event === MOVE_EVENT) {
+				const { ids, to, expected } = req;
+				if (!Array.isArray(expected)) return refuse("todo:move requires expected: the complete snapshot tasks");
+				if (!Array.isArray(ids) || typeof to !== "string") return refuse("todo:move requires ids and a destination (to)");
+				if (req.dropBlockers !== undefined) return refuse("todo:move does not accept dropBlockers");
+				// Detach both arrays before the caller regains control. Only tool arguments reach the guards.
+				const input = { action: "move", ids: [...ids], to };
+				const { tool } = await transfer(ctx, "move", input, ctx.signal, finish, writers, current, structuredClone(expected));
+				const { movePath, error } = tool.details;
+				return movePath ? { ok: true, movePath } : refuse(error ?? "move not confirmed");
+			}
 			const { path } = req;
 			if (req.append !== true) return refuse("todo:import requires append: true");
 			if (typeof path !== "string" || !path.trim() || req.session !== undefined) {
