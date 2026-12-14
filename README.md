@@ -128,9 +128,17 @@ With pi-straw-boss loaded, the panel also shows the merge-train cars the session
 `/todos` and the panel's full view indent each open task under its first unfinished blocker; the panel's default focus view lists tasks flat and names every unfinished blocker after the subject. Both show the owner as `@owner`.
 To mark a task as waiting, pass `waitsOn` with what it waits on (a person, CI, `trains to end`); to defer it until a particular time, pass `until` with an ISO timestamp, e.g. `2027-01-15T09:00:00+08:00`.
 `create` and `update` take both, `update` with `null` clears one, and completing or deleting the task clears both.
-They are stored as `metadata.waitsOn` and `metadata.until`, which earlier releases already read, so setting those keys directly still works.
 An open task shows `⏸` with what it waits on or the future deadline in local time.
-A wait neither schedules a wake-up nor changes the task's `status`; it tells readers such as anchorloop's close guard and sb's board that the task is held up, not forgotten.
+The ledger records the wait without changing the task's `status` or scheduling a wake-up.
+
+For a monitor or loop, set `waitsOn` to `monitor:<uuid>` or `loop:<uuid>` alone, using the stable lowercase UUIDv4 rather than a local number.
+For example, `monitor:254e8f04-84f2-4af2-b1f7-3b256156cc64` is valid, but enclosing it in quotes or parentheses or adding another link makes it invalid.
+On `create` (including batches) and `update`, the ledger checks the reference in `metadata.waitsOn` if the call omits the top-level `waitsOn`.
+It leaves existing waits alone on unrelated edits, imports, moves and replay.
+The monitor extension handles notifications; extensions can query the active session's waits synchronously through [`todo:waits`](CONTRACT.md#event-todowaits-a-synchronous-reply-slot).
+Free text such as `check CI at 09:00` requires manual follow-up.
+
+The ledger stores the two fields as `metadata.waitsOn` and `metadata.until`.
 A wait with only `until` ends when that time passes; a `waitsOn` wait lasts until it is cleared, so to end a wait early clear both fields you set.
 `until` takes an ISO date or date-time with a `T` on a real calendar day, the form pi-straw-boss reads; `2099-02-30` and `2099-12-01 09:00` are refused, and such a value written straight into metadata does not mark the task as waiting.
 

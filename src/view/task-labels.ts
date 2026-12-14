@@ -23,7 +23,7 @@ export function waitingLabel(task: Pick<Task, "status" | "metadata">, surface: "
 	return [
 		party && `${t('wait.party','waits')} ${party}`,
 		until && `${t('wait.until','until')} ${localTime.format(new Date(until))}`,
-		manual && t("wait.manual", "untracked: manual follow-up required; for tracking use monitor:<uuid> or loop:<uuid> alone"),
+		manual && t("wait.manual", "manual follow-up"),
 	].filter(Boolean).join(" · ");
 }
 

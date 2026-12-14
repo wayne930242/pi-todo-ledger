@@ -38,10 +38,28 @@ for (const kind of ["monitor", "loop"]) {
 	});
 }
 
+test("wrapping a reserved wait never turns it into prose, but word suffixes remain prose", async () => {
+	const h = load();
+	for (const ref of [monitor, loop]) {
+		for (const [open, close] of ["``", "''", '""', "()", "[]", "{}", "“”", "「」", "（）"]) {
+			const waitsOn = `${open}${ref}${close}`;
+			for (const input of [{ waitsOn }, { metadata: { waitsOn: `check ${waitsOn}` } }]) {
+				const result = await h.call({ action: "create", subject: "held", ...input });
+				assert.match(text(result), /^Error: waitsOn/, waitsOn);
+			}
+		}
+	}
+	assert.deepEqual(snapshots(h.branch), []);
+	for (const waitsOn of ["submonitor:busy", "my_loop:7", "迴圈loop:7", "pre-monitor:busy"]) {
+		const result = await h.call({ action: "create", subject: "manual", waitsOn });
+		assert.match(text(result), /manual follow-up/i, waitsOn);
+	}
+});
+
 test("explicit metadata and batch writes cannot bypass wait validation; an update cannot partially commit", async () => {
 	const h = load();
 	await h.call({ action: "create", subject: "held", waitsOn: monitor });
-	for (const invalid of [{ waitsOn: "loop:7" }, { metadata: { waitsOn: "monitor:busy" } }]) {
+	for (const invalid of [{ waitsOn: "loop:7" }, { metadata: { waitsOn: "monitor:busy" } }, { metadata: { waitsOn: "(loop:7)" } }]) {
 		const batch = await h.call({ action: "create", tasks: [{ subject: "ok", waitsOn: loop }, { subject: "bad", ...invalid }] });
 		assert.match(text(batch), /^Error: tasks\[1\]: waitsOn/);
 		const update = await h.call({ action: "update", id: 1, owner: "other", ...invalid });
@@ -61,7 +79,7 @@ test("tool text and cards mark prose for manual follow-up without inferring link
 			assert.ok(body.includes(prose), body);
 			assert.match(body, /manual follow-up/i);
 		}
-		assert.match(text(r), /monitor:<uuid>.*loop:<uuid>/);
+		assert.doesNotMatch(text(r), /monitor:<uuid>|loop:<uuid>/);
 	}
 	for (const waitsOn of [monitor, loop, links, "train:2026-12-09-a", "ticket:MP-1", "release:app/prod@1", "item:p_k7wrx2jzfq", "todo:t_k7wrx2jzfq", null]) {
 		const r = await h.call({ action: "update", id: 1, waitsOn });
