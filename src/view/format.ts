@@ -151,7 +151,7 @@ export function renderTodoResult(result: ToolResultView, theme: Theme, isError =
 	const tasks = details && ("partial" in details ? details.rows : details.tasks && details.params && displayDetails(details).rows);
 	if (tasks?.length) {
 		const rows = tasks.map(task => {
-			const wait = waitingLabel(task);
+			const wait = waitingLabel(task, "result");
 			const label = task.moved ? `↗ moved → ${sanitizeTerminalText(task.moved.to)}` : wait ? `⏸ ${wait}` : `${STATUS_GLYPH[task.status]} ${formatStatusLabel(task.status)}`;
 			const subject = task.subject !== undefined ? ` ${sanitizeTerminalText(task.subject)}` : "";
 			return `${theme.fg(wait ? "warning" : STATUS_COLOR[task.status], label)} #${task.id}${subject}${theme.fg("dim", uidSuffix(task))}`;

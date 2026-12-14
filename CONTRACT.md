@@ -299,8 +299,31 @@ It fires:
 const { phases } = data as { phases?: Record<string, "none" | "draft" | "locked" | "armed" | "shown"> };
 ```
 
-The payload is open for extension: later releases add keys beside `v`, `sessionId`, `tasks` and `phases` (pi-straw-boss will add a structured `waits`), and readers ignore the keys they do not know. `v` is its only version field. The ledger itself listens to no `todo:changed`.
+The payload is open for extension: later releases may add keys beside `v`, `sessionId`, `tasks` and `phases`, and readers ignore the keys they do not know.
+`v` is its only version field.
+The ledger itself listens to no `todo:changed`.
 The payload matches `$defs/changedEvent` in the schema.
+
+### Event `todo:waits` (a synchronous reply slot)
+
+An extension that missed `todo:changed` can read the active session's [wait marks](#wait-marks-metadatawaitson-metadatauntil):
+
+```ts
+interface Wait { uid: string; id: number; waitsOn?: string; until?: string }
+const req: { v: 1; out?: { sessionId: string; waits: Wait[] } } = { v: 1 };
+pi.events.emit("todo:waits", req);
+const current = req.out;
+```
+
+The ledger sets `out` before `emit` returns, even when `waits` is empty.
+It leaves the slot alone for another version, an existing answer or no active session.
+The query reads the committed list without writing a journal entry, running guards or emitting a change.
+Changing the reply cannot change the list.
+
+Each open waiting task contributes one row in list order, with its nonblank `waitsOn`, its future `until` in the original ISO spelling, or both.
+An expired deadline drops out of the reply without cancelling a `waitsOn` or triggering `todo:changed`.
+For a legacy task without a uid, `uid: ""` means no stable identity and must not be used as a routing key.
+A move removes the row from the source and the destination import restores it with the same uid and wait marks but a new local `id`.
 
 ### Events `todo:move-capable` and `todo:move` (reply slots)
 
@@ -500,7 +523,14 @@ A reader that judges open work, such as a close or stale reminder, treats a wait
 An `update` to `completed` or `deleted`, and `delete`, remove both keys; a namespace validator registered for a key the task had sees the removal. A validator for a wait key follows the general rule in [Namespaces](#3-namespaces): it runs when the task carries the key after the change, or when the call sets the key or removes one the task had; ending the wait of a task that never had a key does not run that key's validator.
 
 `metadata.waitsOn` stays a single non-empty string and the snapshot version stays 1.
-If the first whitespace-separated token starts with a known kind and a colon, pi-straw-boss (sb) reads the string as a list of links:
+To wait on a monitor or loop, use exactly one `monitor:<uuid>` or `loop:<uuid>`, for example `monitor:254e8f04-84f2-4af2-b1f7-3b256156cc64`.
+Use the stable lowercase UUIDv4, including hyphens, not a session-local number.
+On `create` (including batch items) and `update`, the ledger rejects a malformed reserved token or one combined with text or other links.
+It checks the value the call sets, including `metadata.waitsOn` when the top-level field is absent.
+Replay, import, moves and unrelated edits preserve existing marks without revalidating them.
+The ledger checks syntax only: the monitor extension uses `todo:waits` and `todo:changed` to handle delivery.
+
+If the first whitespace-separated token starts with one of the following kinds and a colon, pi-straw-boss (sb) reads the string as a list of links:
 
 ```text
 car:<sha>  train:<code>  ticket:<id>  release:<app>/<env>@<v>  todo:<uid>  todo:<s8>#<id>  item:<p_id>
@@ -510,9 +540,11 @@ Separate links with whitespace; every token must be a link, and every link must 
 A car reference takes 7–40 hex digits, in either case.
 For a todo, use its stable uid (`todo:t_k7wrx2jzfq`) or the first eight lowercase hex digits of its session id and its positive local id (`todo:abcd1234#7`).
 For example, `car:817d7ebf1 todo:abcd1234#7` waits for both the car and task 7 in the session whose id starts with `abcd1234`.
-Any other first token makes the whole string free text, even if a later token looks like a link.
+Only sb validates these links and decides when they are satisfied.
 On `create` or `update`, sb refuses a malformed link list only when the caller explicitly sets `waitsOn`.
-The ledger does not parse links or recheck their syntax when it imports a task or changes another field.
+
+Other text, such as `check CI at 09:00`, requires manual follow-up, even if a later word looks like an sb link.
+The tool flags that text in its results and never infers a monitor, schedule or deadline from it.
 
 ### Optional Herdr launch identity (`metadata.herdr`)
 

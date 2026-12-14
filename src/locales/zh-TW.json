@@ -25,6 +25,7 @@
 	"command.section.completed": "── 已完成 ──",
 	"wait.party": "等",
 	"wait.until": "等到",
+	"wait.manual": "純文字需手動追蹤；自動追蹤請單獨填入 monitor:<uuid> 或 loop:<uuid>",
 	"run.count": "個工作階段",
 	"run.cancel.requested": "取消中",
 	"run.cancel.unconfirmed": "取消未確認",

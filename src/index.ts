@@ -48,6 +48,7 @@ import { registerCheckProbe } from "./ledger/check-launch.ts";
 import { registerTransferEvents } from "./ledger/transfer-events.ts";
 import { registerBranchProbe } from "./ledger/branch-state.ts";
 import { registerPhaseQuery } from "./ledger/phase-query.ts";
+import { registerWaitQuery } from "./ledger/wait-query.ts";
 import { registerHerdrSpend } from "./ledger/herdr-spend.ts";
 import { NamespaceRegistry } from "./ledger/namespaces.ts";
 import { refuseWitnessed, WITNESSED } from "./ledger/witness.ts";
@@ -235,6 +236,7 @@ export default function (
 	registerCheckProbe(pi);
 	registerBranchProbe(pi);
 	registerPhaseQuery(pi, namespaces);
+	registerWaitQuery(pi);
 	registerHerdrSpend(pi, makeCommitNow(pi, namespaces));
 	registerWitnessRecorder(pi);
 	registerTodosCommand(pi);
