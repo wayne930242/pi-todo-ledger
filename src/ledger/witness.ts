@@ -22,12 +22,18 @@ export interface WitnessHead {
 	sha: string;
 }
 
-/** A bash call or MonitorCreate monitor this session ran to exit 0 on a clean bound head. One run may cover several checks. */
-export interface Witness {
-	v: 1;
-	/** The session that ran it; a copy of the entry in another session (a fork) does not count there. */
+/** One execution can serve many checks. A retry has a new call id. */
+export interface AttemptRef {
 	session: string;
 	toolCallId: string;
+}
+
+export const attemptRef = ({ session, toolCallId }: AttemptRef): AttemptRef => ({ session, toolCallId });
+
+/** A bash call or MonitorCreate monitor this session witnessed on a clean checkout. */
+export interface Witness extends AttemptRef {
+	v: 1;
+	monitorId?: string;
 	/** The command as the tool ran it. */
 	command: string;
 	/** ISO 8601 time the run was recorded. */
@@ -80,6 +86,43 @@ export function witnessesOn(ctx: SessionCtx): Witness[] {
 export function failuresOn(ctx: SessionCtx): Witness[] {
 	return entriesOn(ctx, WITNESS_FAIL_ENTRY_TYPE);
 }
+
+export const ATTEMPT_ENTRY_TYPE = "todo/attempt";
+
+/** Only the cases that have no witness entry. This record cannot express a pass or a red. */
+export type Unwitnessed = { outcome: "failed"; exitCode: number } | { outcome: "cancelled" | "unknown" | "unverified" };
+
+export type VerificationAttempt = AttemptRef & { at: string; tool: "bash" | "MonitorCreate"; monitorId?: string } & (
+	| (Unwitnessed & { proof?: never })
+	| { outcome: "passed"; proof: "green" }
+	| { outcome: "failed"; exitCode: number; proof: "red" }
+);
+
+/** Read only terminal facts on this branch. Never copy the witness's command, checkout or arbitrary fields into the count. */
+export function verificationAttemptsOn(ctx: SessionCtx): VerificationAttempt[] {
+	const session = sid(ctx);
+	const byCall = new Map<string, VerificationAttempt>();
+	for (const entry of ctx.sessionManager.getBranch()) {
+		if (!record(entry) || entry.type !== "custom") continue;
+		const { customType, data } = entry;
+		if (customType !== ATTEMPT_ENTRY_TYPE && customType !== WITNESS_ENTRY_TYPE && customType !== WITNESS_FAIL_ENTRY_TYPE) continue;
+		if (!record(data) || data.v !== 1 || data.session !== session || typeof data.toolCallId !== "string" || !data.toolCallId || typeof data.at !== "string") continue;
+		const { toolCallId, at, monitorId, exitCode, outcome } = data;
+		if (byCall.has(toolCallId) || (monitorId !== undefined && typeof monitorId !== "string")) continue;
+		const tool = customType === ATTEMPT_ENTRY_TYPE ? data.tool : monitorId === undefined ? "bash" : "MonitorCreate";
+		if (tool !== "bash" && tool !== "MonitorCreate") continue;
+		const base = { session, toolCallId, at, tool, ...(monitorId === undefined ? {} : { monitorId }) } as const;
+		if (customType !== ATTEMPT_ENTRY_TYPE) {
+			if (!isWitness(data) || !data.heads.length) continue;
+			if (customType === WITNESS_ENTRY_TYPE && exitCode === undefined) byCall.set(toolCallId, { ...base, outcome: "passed", proof: "green" });
+			else if (customType === WITNESS_FAIL_ENTRY_TYPE && positiveExit(exitCode)) byCall.set(toolCallId, { ...base, outcome: "failed", exitCode, proof: "red" });
+		} else if (outcome === "failed" && positiveExit(exitCode)) byCall.set(toolCallId, { ...base, outcome, exitCode });
+		else if (outcome === "unknown" || outcome === "cancelled" || outcome === "unverified") byCall.set(toolCallId, { ...base, outcome });
+	}
+	return [...byCall.values()];
+}
+
+export const positiveExit = (code: unknown): code is number => typeof code === "number" && Number.isSafeInteger(code) && code > 0;
 
 /** `text` with every run of whitespace made one space. */
 export const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
@@ -340,15 +383,15 @@ const names = (command: string, run: Witness) => normalize(run.command) === comm
  * for the existing merge exemptions and relocated repositories, a passing entry must still name the run and commit.
  */
 export function coverage(evidence: readonly Evidence[], parts: readonly string[] | undefined, runs: readonly Witness[], direct?: (head: WitnessHead) => boolean) {
-	const covered = new Map<string, Set<number>>();
+	const covered = new Map<string, Map<number, AttemptRef>>();
 	const used = new Map<string, Array<{ command: string; checkout?: string; session: string }>>();
 	const misses: Array<{ sha: string; why: string }> = [];
 	const add = (run: Witness, head: WitnessHead): boolean => {
 		const plan = checkRun(run.command);
 		const found = plan && parts ? matchedParts(plan, parts) : [];
 		if (!found.length) return false;
-		const set = covered.get(head.sha) ?? new Set<number>();
-		for (const k of found) set.add(k);
+		const set = covered.get(head.sha) ?? new Map<number, AttemptRef>();
+		for (const k of found) if (!set.has(k)) set.set(k, attemptRef(run));
 		covered.set(head.sha, set);
 		const checks = used.get(head.sha) ?? [];
 		if (!checks.some((r) => r.command === run.command && r.checkout === run.checkout && r.session === run.session)) checks.push({ command: run.command, checkout: run.checkout, session: run.session });
@@ -388,6 +431,8 @@ export function coverage(evidence: readonly Evidence[], parts: readonly string[]
 		misses,
 		/** The witnessed runs that tested `sha`, a full sha: their commands, checkouts and sessions. */
 		used: (sha: string) => used.get(sha) ?? [],
+		/** The first witness covering each part, by call id, not another execution. */
+		source: (sha: string, index: number) => covered.get(sha)?.get(index),
 		/** The command parts no witnessed run covers on `sha`, a full sha. */
 		missing: (sha: string) => (parts ?? []).filter((_, k) => !covered.get(sha)?.has(k)),
 	};

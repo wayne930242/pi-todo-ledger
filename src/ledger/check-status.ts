@@ -10,7 +10,7 @@ import type { RunnerOutcome, Task, VerdictRecord } from "../tool/types.ts";
 import { checkOf, isLocked, type Requirement, requirementOf, runnerOutcome, verdictsPassed } from "./check.ts";
 import { commitOf, contains, GitReadError } from "./git-branch.ts";
 import { type BoundBranch, boundBranchOf } from "./head-evidence.ts";
-import { checkRun, coverage, matchedParts, type Witness } from "./witness.ts";
+import { attemptRef, type AttemptRef, checkRun, coverage, matchedParts, type Witness } from "./witness.ts";
 
 export type Phase = "none" | "draft" | "locked" | "armed" | "shown";
 
@@ -21,10 +21,10 @@ export interface CheckFacts {
 	head?: string;
 	/** Why the branch could not be read. */
 	readError?: string;
-	/** Per command: witnessed green on the bound head. */
-	green: boolean[];
-	/** Per command: a `new` command seen failing on a commit of the branch's own work. */
-	red: boolean[];
+	/** Per command: the witness adopted on this head, or false. The same call may serve several commands or tasks. */
+	green: Array<AttemptRef | false>;
+	/** Per `new` command: the failing witness on the branch's own work, or false. */
+	red: Array<AttemptRef | false>;
 	/** Per verdict of the check: its latest record. */
 	records: Array<VerdictRecord | undefined>;
 	/** A runner check: the outcome its runner wrote, `null` when none yet. */
@@ -51,9 +51,9 @@ const ranAlone = (run: Witness, command: string) => {
  * from the binding's `start` (without being it) and is an ancestor of, or is, `head`. A binding made by hand has no start; there the
  * commit need only be an ancestor of the head. A git read that gives no answer throws a `GitReadError`.
  */
-export async function redsSeen(req: Requirement, binding: BoundBranch, head: string, fails: readonly Witness[]): Promise<boolean[]> {
+export async function redsSeen(req: Requirement, binding: BoundBranch, head: string, fails: readonly Witness[]): Promise<CheckFacts["red"]> {
 	const start = binding.start ? await commitOf(binding.repo, binding.start) : undefined;
-	const seen: boolean[] = req.commands.map(() => false);
+	const seen: CheckFacts["red"] = req.commands.map(() => false);
 	for (const i of req.fresh) {
 		const command = req.commands[i];
 		for (const run of fails) {
@@ -62,7 +62,7 @@ export async function redsSeen(req: Requirement, binding: BoundBranch, head: str
 				if (h.repo !== binding.repo || h.ref !== binding.ref) continue;
 				if (binding.start && (!start || h.sha === start || !(await contains(binding.repo, start, h.sha)))) continue;
 				if (!(await contains(binding.repo, h.sha, head))) continue;
-				seen[i] = true;
+				seen[i] = attemptRef(run);
 				break;
 			}
 			if (seen[i]) break;
@@ -92,8 +92,7 @@ export async function checkFacts(task: Task, runs: readonly Witness[], fails: re
 			else if (head) {
 				facts.head = head;
 				const cov = coverage([], req.commands, runs, (h) => h.sha === head && h.ref === binding.ref && h.repo === binding.repo);
-				const left = cov.missing(head);
-				facts.green = req.commands.map((c) => !left.includes(c));
+				facts.green = req.commands.map((_, i) => cov.source(head, i) ?? false);
 				facts.red = await redsSeen(req, binding, head, fails);
 			}
 		} catch (error) {

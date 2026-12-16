@@ -5,15 +5,17 @@
  * never re-derives it from the snapshot. Change guards (`todo:guard`) are not asked: a guard that asks would wait on itself.
  */
 
+import { isAbsolute } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { applyTaskMutation, changesState } from "../state/state-reducer.ts";
 import type { TaskState } from "../state/state.ts";
 import { getState } from "../state/store.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { Task, TaskMutationParams } from "../tool/types.ts";
-import { checkFacts, type Phase } from "./check-status.ts";
+import { checkFacts, type CheckFacts, type Phase } from "./check-status.ts";
+import { renderCheckBlock } from "./check-view.ts";
 import { blockedWrite, ledgerVerdict } from "./finish-call.ts";
-import { cachedGitReads, commitOf, mapLimited } from "./git-branch.ts";
+import { cachedGitReads, cleanAt, commitOf, commonDirOf, headAt, mapLimited, pathIdentity, readCheckout } from "./git-branch.ts";
 import { boundBranchOf, type CompletionGaps } from "./head-evidence.ts";
 import type { NamespaceRegistry } from "./namespaces.ts";
 import { completionProof } from "./nested-view.ts";
@@ -42,6 +44,8 @@ export interface PhaseReport {
 		/** The runner whose passed outcome on the head is still missing. */
 		runner?: string;
 	};
+	/** Fresh instructions for the requested checkout only; absence says nothing about the check. */
+	rendered?: string;
 	/** The completion gate's refusal, when not completable. */
 	reason?: string;
 }
@@ -93,7 +97,24 @@ function missingOf(task: Task, gaps: CompletionGaps | undefined): PhaseReport["m
 	};
 }
 
-async function reportOf(namespaces: NamespaceRegistry, session: string, before: TaskState, task: Task): Promise<PhaseReport> {
+/** A phase is about the branch; dispatch also needs to know that this child will see that clean checkout. */
+async function dispatchBlock(task: Task, facts: CheckFacts, cwd: string): Promise<string | undefined> {
+	const { binding, head } = facts;
+	if (!binding || !head || facts.readError || facts.runner !== undefined || !facts.green.length) return;
+	if (task.status !== "pending" && task.status !== "in_progress") return;
+	if (binding.worktree && pathIdentity(binding.worktree) !== pathIdentity(cwd)) return;
+	try {
+		const checkout = await readCheckout(cwd, binding.ref);
+		if (!checkout.onBranch) return;
+		const repo = await commonDirOf(binding.repo);
+		if (!repo || !(await cleanAt(cwd))) return;
+		const here = await headAt(cwd);
+		if (here?.commonDir !== repo || here.head !== head || !checkout.reusable()) return;
+		return renderCheckBlock(task, facts, cwd);
+	} catch { return undefined; } // An unusable renderCwd must not change the ordinary phase answer.
+}
+
+async function reportOf(namespaces: NamespaceRegistry, session: string, before: TaskState, task: Task, renderCwd?: string): Promise<PhaseReport> {
 	const binding = boundBranchOf(task);
 	try {
 		const proof = completionProof(sessionOf(session), task);
@@ -102,7 +123,11 @@ async function reportOf(namespaces: NamespaceRegistry, session: string, before: 
 		let head = facts?.head;
 		if (binding && !facts) head = await commitOf(binding.repo, `refs/heads/${binding.ref}`).catch(() => undefined);
 		const { reason, gaps } = await completionRefusal(namespaces, session, before, task, runs, fails);
+		// A non-check refusal has no gaps; a merge exemption may complete without a green head. Neither is dispatch proof.
+		const rendered = renderCwd && facts && (reason === undefined ? facts.phase === "shown" : gaps)
+			? await dispatchBlock(task, facts, renderCwd) : undefined;
 		return {
+			...(rendered && getState(session) === before && phaseSession(session)?.getSessionId() === session ? { rendered } : {}),
 			phase: facts?.phase ?? "none",
 			bound: !!binding,
 			...(head ? { head } : {}),
@@ -119,17 +144,17 @@ async function reportOf(namespaces: NamespaceRegistry, session: string, before: 
 	}
 }
 
-async function answer(namespaces: NamespaceRegistry, session: string, items: readonly string[], fresh: boolean): Promise<{ items: Record<string, PhaseReport> }> {
+async function answer(namespaces: NamespaceRegistry, session: string, items: readonly string[], fresh: boolean, renderCwd?: string): Promise<{ items: Record<string, PhaseReport> }> {
 	// The list as it stands when asked; no session lock, since a change guard that asks runs inside a call that holds it.
 	const before = getState(session);
 	const wanted = new Set(items);
 	const found = before.tasks.filter((t): t is Task & { uid: string } => typeof t.uid === "string" && wanted.has(t.uid));
-	const reports = await cachedGitReads(fresh, () => mapLimited(found, (task) => reportOf(namespaces, session, before, task)));
+	const reports = await cachedGitReads(fresh, () => mapLimited(found, (task) => reportOf(namespaces, session, before, task, renderCwd)));
 	return { items: Object.fromEntries(found.map((t, i) => [t.uid, reports[i]])) };
 }
 
 /**
- * `todo:phase` (a reply slot): `{ v: 1, session, items, fresh?, out? }`. The handler sets `out` synchronously to a promise of
+ * `todo:phase` (a reply slot): `{ v: 1, session, items, fresh?, renderCwd?, out? }`. The handler sets `out` synchronously to a promise of
  * `{ items: Record<uid, PhaseReport> }` for the todos of `session` whose uid `items` names; the promise never rejects. Git reads are
  * cached for 60 seconds; `fresh: true` reads again. Another version, a malformed request, or an `out` already set gets nothing.
  */
@@ -138,6 +163,9 @@ export function registerPhaseQuery(pi: ExtensionAPI, namespaces: NamespaceRegist
 		if (!isRecord(request) || request.v !== 1 || request.out !== undefined) return;
 		const { session, items } = request;
 		if (typeof session !== "string" || !Array.isArray(items) || !items.every((i) => typeof i === "string")) return;
-		request.out = answer(namespaces, session, items as string[], request.fresh === true).catch(() => ({ items: {} }));
+		const fresh = request.fresh === true;
+		const cwd = request.renderCwd;
+		const renderCwd = fresh && typeof cwd === "string" && isAbsolute(cwd) && !/[\0\r\n]/.test(cwd) ? cwd : undefined;
+		request.out = answer(namespaces, session, items as string[], fresh, renderCwd).catch(() => ({ items: {} }));
 	});
 }

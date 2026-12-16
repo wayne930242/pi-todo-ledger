@@ -100,6 +100,10 @@ test("monitor starts do not pass; stopped, unknown and failed finishes count onc
 	for (const [id, status, exitCode] of [["1", "stopped", null], ["2", "error", 9], ["3", "completed", null], ["4", "completed", 0]] as const) {
 		const event = call(`m${id}`, command, "MonitorCreate");
 		await h.fire("tool_call", event);
+		if (id === "2") {
+			h.emit("monitor:started", { monitorId: "1", command });
+			h.emit("monitor:finished", { monitorId: "1", status: "completed", exitCode: 0 });
+		}
 		h.emit("monitor:started", { monitorId: id, command });
 		await h.fire("tool_result", { ...event, content: [], isError: false });
 		await h.fire("agent_end", {});

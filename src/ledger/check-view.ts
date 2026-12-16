@@ -43,14 +43,19 @@ export function renderCheckBlock(task: Task, facts: CheckFacts, cwd: string, lau
 			return `${clean(command)}${marks.length ? `  [${marks.join("; ")}]` : ""}`;
 		}));
 		const dir = facts.binding?.worktree ?? (facts.binding ? `a checkout of ${facts.binding.ref}` : binds ? launch : cwd);
+		const reuse = facts.green.some(Boolean);
+		if (reuse) lines.push("  reuse:  do not repeat green runs while this head stays clean and unchanged.");
 		lines.push(
-			"  how:    commit first; run each line alone with bash or MonitorCreate in",
+			`  how:    commit first; run each ${reuse ? "remaining " : ""}line alone with bash or MonitorCreate in`,
 			`${PAD}${clean(dir)} on a clean head;`,
 			`${PAD}one leading \`cd <dir> &&\` and trailing redirections are allowed;`,
 			`${PAD}pipes, chains, other prefixes and expansions do not count.`,
 		);
 		if (!facts.binding && !binds) lines.push(`${PAD}Runs are witnessed only while the todo is bound to a branch.`);
-		if (req.fresh.length) lines.push(`  new:    run each [new] line once failing on a commit after the binding's start (the red-test commit), before the fix.`);
+		if (req.fresh.some((i) => !facts.red[i])) {
+			const target = facts.red.some(Boolean) ? "[new] line without a red" : "[new] line";
+			lines.push(`  new:    run each ${target} once failing on a commit after the binding's start (the red-test commit), before the fix.`);
+		}
 	}
 	if (check.verdicts?.length) {
 		const informational = legacy && req.commands.length > 0;

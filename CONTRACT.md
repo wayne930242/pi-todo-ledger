@@ -692,7 +692,7 @@ interface BranchEntry {
 **Event `todo:phase` (a reply slot).** Added to version 1. A close guard asks whether todos would complete now, instead of deriving it from the snapshot:
 
 ```ts
-const req: { v: 1; session: string; items: string[]; fresh?: boolean; out?: Promise<{ items: Record<string, PhaseReport> }> } = { v: 1, session, items };
+const req: { v: 1; session: string; items: string[]; fresh?: boolean; renderCwd?: string; out?: Promise<{ items: Record<string, PhaseReport> }> } = { v: 1, session, items };
 pi.events.emit("todo:phase", req); // the ledger's handler sets req.out synchronously
 const { items } = await req.out;
 
@@ -708,6 +708,7 @@ interface PhaseReport {
     runner?: string;     // the runner whose passed outcome on the head is missing
   };
   reason?: string;       // the completion's refusal, verbatim, when not completable
+  rendered?: string;     // fresh check instructions for a matching child checkout
 }
 ```
 
@@ -716,6 +717,44 @@ interface PhaseReport {
 - `missing` comes from the same judgement: what the rule that refused the completion found lacking, and nothing when the todo is completable. A refused bound check lists its commands not witnessed green on the head, its `new` commands not seen failing, and its verdicts not recorded as passing; a runner check lists `runner` while its runner's passed outcome on the head is missing, and its unrecorded verdicts. A refusal for any other reason (no check on a branch with commits of its own, a repository that cannot be read, the void rule, a blocked session) leaves `missing` empty and says why in `reason`. `phase` is the check's phase, as `get` shows it. `missing.commands` and `missing.red` are byte for byte the stored entries of `check.commands` (for a legacy anchor, its code spans as written), without normalizing, rendering or a `cd` prefix, so a caller can quote them.
 - Git reads are cached for 60 seconds, as the branch state `list` and `get` show; `fresh: true` reads git again and refreshes the cache. A cached answer may lag a commit made within that minute, so a caller about to close or complete a todo on the answer passes `fresh: true`. A git read that fails, or any other error while judging a todo, gives `completable: false` with `reason`; the promise never rejects.
 - `out` left `undefined` means no ledger answered (none loaded, `v` is another version), or the request was malformed: no `session` string, or `items` not an array of strings. A handler leaves an `out` already set alone.
+
+**Dispatch.** A launcher can ask for the current instructions by passing `fresh: true` and `renderCwd`, the absolute path of the child's checkout.
+The ledger returns `rendered` only for an open, bound command check when it can confirm the checkout, repository, named branch, head and clean working tree.
+It uses the same check facts as `get`, including the [direct children's witnesses](#nested-ledger).
+Skip commands marked `green on head` only while that checkout stays clean and on that commit.
+A missing red run or verdict still needs attention.
+
+The extra fields are optional in v1.
+A cached query, an invalid directory, an uncertain result, a runner check or an older ledger can leave `rendered` absent.
+Keep the original `todo:check` instructions in that case; empty `missing` lists alone never show that a command passed.
+The synchronous `todo:check` probe and its refusals still apply.
+
+### Verification attempts (`todo/attempt`)
+
+The ledger counts one attempt per `(session, toolCallId)` when a `bash` or `MonitorCreate` call matches all its steps to one open bound check, including a parent check.
+A retry has a new call id.
+A diagnostic hint, a quoted command and a monitor started outside the session do not count.
+A monitor start identifies the call; only its finish can show the result.
+
+A `todo/witness` or `todo/witness-fail` entry already records the attempt.
+For a call without either witness, the ledger writes one custom `todo/attempt` entry instead:
+
+```json
+{ "type": "custom", "customType": "todo/attempt", "data": { "v": 1, "session": "s", "toolCallId": "c", "tool": "MonitorCreate", "monitorId": "41", "at": "2026-12-16T05:12:09.411Z", "outcome": "failed", "exitCode": 2 } }
+```
+
+`failed` carries a positive exit code; `cancelled` records a stopped monitor; `unverified` records exit zero without proof, for example after `HEAD` moved.
+`unknown` means the ledger could not establish the result or attribute it to a call, including an interrupted call or an ambiguous monitor start.
+`monitorId` is present only when the ledger identified the monitor.
+A hard crash before the journal write can leave no record; absence does not establish a result.
+None of these entries can satisfy a check, show a red run, change spend or lock a re-anchor.
+
+`verificationAttemptsOn(ctx)` in `src/ledger/witness.ts` reads the session's current branch, counting each call once across the three entry types.
+It reports `proof: "green"` for a passing witness and `proof: "red"` for a failing witness, without copying commands or output.
+To see which attempts a task uses, pass its `completionProof` runs and failures to `checkFacts`.
+Each `green` or `red` slot is `false` or a reference `{ session, toolCallId }` to the witness that covers that command.
+Two commands, two tasks or a parent and child can refer to the same attempt without adding an execution.
+Older journals supply only the facts they recorded.
 
 ### Witnessed runs (`todo/witness`)
 
@@ -750,7 +789,7 @@ A command the ledger's handler first sees in one of these forms, written so by h
 
 `<q …>` is POSIX single quoting: `'` and `'` around the text, each `'` in it written `'\''`. The wrapper's own `sb: ` lines on stderr are not read; only the exit code counts.
 Either way, when the run ends, `HEAD` must still be that head, and `git status` may list only new untracked paths: output the run wrote itself, such as a coverage report, since the checkout had none when it started. Any other line, a changed, staged or deleted tracked file, refuses.
-A stopped or failed monitor, and a monitor this session did not start, are not recorded.
+A stopped or failed monitor, and a monitor this session did not start, cannot supply a passing witness.
 The ledger then appends one custom entry to the session branch:
 
 ```json
@@ -761,15 +800,15 @@ The ledger then appends one custom entry to the session branch:
 
 A failing run of a check's `new` command is recorded too, as the red run that must come before that command's green.
 It is the same entry with `customType` `todo/witness-fail` and an `exitCode`; a reader that knows only `todo/witness` never takes it for a pass.
-It must run that command alone (a plain run or a single pinned step; a failing batch cannot say which step failed), under the same clean-checkout rules, and end with a numeric non-zero exit: a `bash` result with `exit_code` above 0, or a monitor that finished with status `error` and an `exitCode` above 0. A run killed by a signal or a timeout has no exit code and records nothing.
+It must run that command alone (a plain run or a single pinned step; a failing batch cannot say which step failed), under the same clean-checkout rules, and end with a numeric non-zero exit: a `bash` result with `exit_code` above 0, or a monitor that finished with status `error` and an `exitCode` above 0. A run killed by a signal or a timeout has no exit code and supplies no witness.
 Its checkout may hold any commit of the bound repository, such as a detached worktree at the red-test commit; `heads` then names each open binding whose `new` command it ran, with the checkout's sha. Whether that commit counts is judged at completion (see [Task check](#task-check)).
-A failing run of any other command records nothing.
-A run on a dirty checkout, one whose checkout changed or whose `HEAD` moved while it ran, and two monitors told apart by nothing are not recorded; a `bash` result (or the `MonitorCreate` result, where the reason is known at the start) gets a `Todo witness:` line saying why. A git read that gives no answer is said the same way, once per session.
+A failing run of any other command supplies no witness.
+A run on a dirty checkout, one whose checkout changed or whose `HEAD` moved while it ran, and two monitors told apart by nothing are not witnessed; a `bash` result (or the `MonitorCreate` result, where the reason is known at the start) gets a `Todo witness:` line saying why. A git read that gives no answer is said the same way, once per session.
 A clean detached worktree with the same shared git directory and the bound head qualifies. Check out that head in a separate call, so the ledger can read the target checkout before the check starts.
 If a parsed run uses an anchor's command word but its steps or arguments do not match, the result explains why and suggests running setup separately.
 For unsupported shell syntax, the ledger gives a hint once per anchor part per session when it recognizes that part at the start of a command segment.
 A quoted search such as `grep -n "npm test" README.md` does not count as an attempted check. Neither hint records a witness or reads git.
-A command outside the supported forms (below), a command over 8192 characters, a run in a checkout of no bound branch, and every call of a session with no open bound todo record nothing; a session with no open bound todo reads no git.
+A command outside the supported forms (below), a command over 8192 characters, a run in a checkout of no bound branch, and every call of a session with no open bound todo supply no witness; a session with no open bound todo reads no git.
 
 #### Which run forms count
 

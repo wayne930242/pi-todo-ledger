@@ -28,15 +28,24 @@ import { unwrapHeavy } from "./sb-wrapper.ts";
 import { openParentTask } from "./parent-link.ts";
 import { writeRollup } from "./rollup.ts";
 import { type BoundBranch, boundBranchOf } from "./head-evidence.ts";
-import { type CheckRun, inspectCheckRun, matchSteps, MAX_WITNESSED_COMMAND, mentionedParts, parseRun, WITNESS_ENTRY_TYPE, WITNESS_FAIL_ENTRY_TYPE, type Witness, type WitnessHead } from "./witness.ts";
+import {
+	ATTEMPT_ENTRY_TYPE, type AttemptRef, type CheckRun, inspectCheckRun, matchSteps, MAX_WITNESSED_COMMAND, mentionedParts, parseRun,
+	positiveExit, type Unwitnessed, verificationAttemptsOn, WITNESS_ENTRY_TYPE, WITNESS_FAIL_ENTRY_TYPE, type Witness, type WitnessHead,
+} from "./witness.ts";
 
 const record = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
 
-/** A run that may be witnessed, as read before it started. */
-interface Capture {
-	session: string;
-	toolCallId: string;
+/** Only a full match against a declared check is an attempt. A diagnostic hint alone is not. */
+interface Attempt extends AttemptRef {
 	command: string;
+	checkout: Capture | Note | undefined;
+	/** The monitor input object, which sb's guard may rewrite in place after the ledger read it. */
+	monitor?: { command?: unknown };
+	monitorId?: string;
+}
+
+/** Checkout facts for a run that may be witnessed, as read before it started. */
+interface Capture {
 	/** The checkout the command runs in. */
 	dir: string;
 	/** Its HEAD before the run. */
@@ -48,12 +57,6 @@ interface Capture {
 	 * records on them, to show the command red on a commit before the fix.
 	 */
 	reds: BoundBranch[];
-	/** Set for a `MonitorCreate` call: its run is judged when the monitor finishes. */
-	monitor?: true;
-	/** The call's input object, which sb's guard may rewrite in place after the ledger read it: what the monitor really runs. */
-	input?: { command?: unknown };
-	/** The pi-loop-monitor monitor that runs it, once `monitor:started` named it. */
-	monitorId?: string;
 }
 
 const MONITOR_TOOL = "MonitorCreate";
@@ -140,11 +143,8 @@ async function commonDirOrNone(repo: string): Promise<string | undefined> {
 	}
 }
 
-/**
- * Reads, before a run of `command` in session `session` with cwd `cwd`, whether it may be witnessed: a `Capture`, a reason it may not
- * (`{ note }`, said on the run's result), or `undefined` when the run concerns no bound branch.
- */
-async function capture(session: string, cwd: string, toolCallId: string, command: string): Promise<Capture | Note | undefined> {
+/** Decide what the call runs separately from whether its checkout can prove anything. */
+async function declared(session: string, cwd: string, toolCallId: string, command: string): Promise<Attempt | Note | undefined> {
 	if (command.length > MAX_WITNESSED_COMMAND) return undefined;
 	const anchors = openAnchors(session);
 	if (!anchors.length) return undefined;
@@ -155,7 +155,10 @@ async function capture(session: string, cwd: string, toolCallId: string, command
 	}
 	const bindings = openBindings(anchors, run);
 	if (!Array.isArray(bindings)) return bindings;
-	const fresh = freshBindings(anchors, run);
+	return { session, toolCallId, command, checkout: await capture(cwd, run, bindings, freshBindings(anchors, run)) };
+}
+
+async function capture(cwd: string, run: CheckRun, bindings: BoundBranch[], fresh: BoundBranch[]): Promise<Capture | Note | undefined> {
 	const dir = run.cd === undefined ? cwd : resolve(cwd, run.cd.replace(/^~(?=$|\/)/, homedir()));
 	try {
 		const here = await headAt(dir);
@@ -173,7 +176,7 @@ async function capture(session: string, cwd: string, toolCallId: string, command
 		const reds = sameRepo.filter((b): b is BoundBranch => !!b);
 		if (!mine.length && !reds.length) return undefined;
 		if (!(await cleanAt(dir))) return { note: `not witnessed: ${dir} has uncommitted changes or untracked files, so the run does not test ${here.head}` };
-		return { session, toolCallId, command, dir, head: here.head, bindings: mine, reds };
+		return { dir, head: here.head, bindings: mine, reds };
 	} catch (error) {
 		if (!(error instanceof GitReadError)) throw error;
 		return { note: `not witnessed: ${error.message}`, once: true };
@@ -215,22 +218,42 @@ async function confirmRed(run: Capture): Promise<WitnessHead[] | Note> {
 	}
 }
 
-export function registerWitnessRecorder(pi: ExtensionAPI) {
-	/** Runs read before they started, by session and tool call id; a call that never ends is dropped at the end of the turn. */
-	const pending = new Map<string, Map<string, Capture | Note>>();
+const identity = ({ session, toolCallId, monitorId }: Attempt) => ({
+	v: 1 as const, session, toolCallId, ...(monitorId === undefined ? {} : { monitorId }), at: new Date().toISOString(),
+});
 
-	/** Record `run` on `heads`: a pass as `todo/witness`, a failure (its exit code) as `todo/witness-fail`. */
-	const witness = (run: Capture, heads: WitnessHead[], exitCode = 0) => {
-		if (!heads.length) return;
-		const entry: Witness = {
-			v: 1, session: run.session, toolCallId: run.toolCallId, ...(run.monitorId === undefined ? {} : { monitorId: run.monitorId }),
-			command: run.command, at: new Date().toISOString(), checkout: run.dir, heads, ...(exitCode ? { exitCode } : {}),
-		};
-		pi.appendEntry(exitCode ? WITNESS_FAIL_ENTRY_TYPE : WITNESS_ENTRY_TYPE, entry);
-		// A child's rollup follows its witnessed runs too.
-		return writeRollup(run.session);
+export function registerWitnessRecorder(pi: ExtensionAPI) {
+	const pending = new Map<string, Map<string, Attempt | Note>>();
+	// Seed lazily from the session branch, then reserve each declared call once, including while its git reads settle.
+	const seenCalls = new Map<string, Set<string>>();
+	const unproved = (run: Attempt, result: Unwitnessed) => {
+		pi.appendEntry(ATTEMPT_ENTRY_TYPE, { ...identity(run), tool: run.monitor ? MONITOR_TOOL : "bash", ...result });
 	};
-	const exitOf = (code: unknown) => (typeof code === "number" && Number.isSafeInteger(code) && code > 0 ? code : undefined);
+
+	/** Each terminal call writes exactly one fact. Only the existing witness types can ever count as proof. */
+	const finish = async (run: Attempt, status: unknown, code: unknown): Promise<Note | undefined> => {
+		const { checkout } = run;
+		const passed = status === "completed" && code === 0;
+		const failed = status === "error" && positiveExit(code);
+		let why = checkout && "note" in checkout ? checkout : undefined;
+		if (checkout && !("note" in checkout) && (passed || failed)) {
+			const heads = await (failed ? confirmRed(checkout) : confirm(checkout));
+			if (listGeneration(run.session) === undefined || !seenCalls.get(run.session)?.has(run.toolCallId)) return;
+			if (!Array.isArray(heads)) why = heads;
+			else if (heads.length) {
+				const entry: Witness = {
+					...identity(run), command: run.command, checkout: checkout.dir, heads, ...(failed ? { exitCode: code } : {}),
+				};
+				pi.appendEntry(failed ? WITNESS_FAIL_ENTRY_TYPE : WITNESS_ENTRY_TYPE, entry);
+				await writeRollup(run.session);
+				return;
+			}
+		}
+		if (failed) unproved(run, { outcome: "failed", exitCode: code });
+		else if (passed) unproved(run, { outcome: "unverified" });
+		else unproved(run, { outcome: status === "stopped" || status === "cancelled" ? "cancelled" : "unknown" });
+		return why;
+	};
 
 	/** One-time diagnostics already delivered, by session. */
 	const said = new Map<string, Set<string>>();
@@ -249,8 +272,8 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 		return note(event, why.note);
 	};
 
-	/** Monitors this session started on a candidate run, by monitor id, until they finish. */
-	const monitors = new Map<string, Capture>();
+	/** A finished id keeps no command, but a replayed start must not take a later call of the same command. */
+	const monitors = new Map<string, Attempt | null>();
 
 	pi.on("tool_call", async (event, ctx) => {
 		if ((event.toolName !== "bash" && event.toolName !== MONITOR_TOOL) || typeof event.input.command !== "string") return;
@@ -260,25 +283,36 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 		// A command in sb's wrapper form was written so by hand, or wrapped before this handler ran: nothing tells the two apart.
 		const read = unwrapHeavy(event.input.command) !== event.input.command
 			? openAnchors(session).length ? { note: WRAPPED_NOTE } : undefined
-			: await capture(session, cwd, event.toolCallId, event.input.command);
-		if (!read) return;
-		if (event.toolName === MONITOR_TOOL && !("note" in read)) {
-			read.monitor = true;
-			read.input = event.input;
+			: await declared(session, cwd, event.toolCallId, event.input.command);
+		if (!read || !session || !event.toolCallId) return;
+		const calls = pending.get(session) ?? new Map<string, Attempt | Note>();
+		if (calls.has(event.toolCallId)) return;
+		if (!("note" in read)) {
+			const seen = seenCalls.get(session) ?? new Set(verificationAttemptsOn(ctx).map((r) => r.toolCallId));
+			if (seen.has(event.toolCallId)) return;
+			seen.add(event.toolCallId);
+			seenCalls.set(session, seen);
+			if (event.toolName === MONITOR_TOOL) read.monitor = event.input;
 		}
-		const calls = pending.get(session) ?? new Map<string, Capture | Note>();
 		calls.set(event.toolCallId, read);
 		pending.set(session, calls);
 	});
-	pi.on("agent_end", (_event, ctx) => {
-		pending.delete(sid(ctx));
-	});
+	const interrupted = (session: string) => {
+		const calls = pending.get(session);
+		pending.delete(session);
+		for (const run of calls?.values() ?? []) if (!("note" in run)) unproved(run, { outcome: "unknown" });
+	};
+	pi.on("agent_end", (_event, ctx) => interrupted(sid(ctx)));
 	pi.on("session_shutdown", (_event, ctx) => {
 		try {
 			const session = sid(ctx);
-			pending.delete(session);
+			seenCalls.delete(session);
 			said.delete(session);
-			for (const [id, run] of monitors) if (run.session === session) monitors.delete(id);
+			interrupted(session);
+			for (const [id, run] of monitors) if (run?.session === session) {
+				monitors.set(id, null);
+				unproved(run, { outcome: "unknown" });
+			}
 		} catch { /* a stale context: its session is gone with it */ }
 	});
 
@@ -287,9 +321,10 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 	// The event names the command the monitor runs: the one the agent wrote, or sb's wrapper of it, written into that call's input.
 	pi.events.on("monitor:started", (raw) => {
 		if (!record(raw) || typeof raw.monitorId !== "string" || typeof raw.command !== "string") return;
+		if (!raw.monitorId || monitors.has(raw.monitorId)) return;
 		const ran = raw.command;
-		const owns = (read: Capture) => ran === read.command || (ran === read.input?.command && unwrapHeavy(ran) === read.command);
-		const candidates: Array<{ calls: Map<string, Capture | Note>; toolCallId: string; read: Capture }> = [];
+		const owns = (read: Attempt) => ran === read.command || (ran === read.monitor?.command && unwrapHeavy(ran) === read.command);
+		const candidates: Array<{ calls: Map<string, Attempt | Note>; toolCallId: string; read: Attempt }> = [];
 		for (const calls of pending.values()) {
 			for (const [toolCallId, read] of calls) {
 				if (!("note" in read) && read.monitor && owns(read)) candidates.push({ calls, toolCallId, read });
@@ -297,36 +332,29 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 		}
 		// The event names no call: with two calls pending on the same command, either could own the monitor, so neither is witnessed.
 		if (candidates.length > 1) {
+			monitors.set(raw.monitorId, null);
 			const why: Note = { note: `not witnessed: two MonitorCreate calls ran the same command at once (${ran}), so the ledger cannot tell their monitors apart`, once: true };
-			for (const { calls, toolCallId } of candidates) calls.set(toolCallId, why);
+			for (const { calls, toolCallId, read } of candidates) {
+				calls.set(toolCallId, why);
+				unproved(read, { outcome: "unknown" });
+			}
 			return;
 		}
 		const [only] = candidates;
 		if (!only) return;
 		only.read.monitorId = raw.monitorId;
 		monitors.set(raw.monitorId, only.read);
-		only.calls.delete(only.toolCallId);
+		const { checkout } = only.read;
+		if (checkout && "note" in checkout) only.calls.set(only.toolCallId, checkout);
+		else only.calls.delete(only.toolCallId);
 	});
 	pi.events.on("monitor:finished", async (raw) => {
 		if (!record(raw) || typeof raw.monitorId !== "string") return;
 		const run = monitors.get(raw.monitorId);
-		monitors.delete(raw.monitorId);
 		if (!run) return;
-		const failed = raw.status === "error" ? exitOf(raw.exitCode) : undefined;
-		if (failed) {
-			const heads = await confirmRed(run);
-			if (!Array.isArray(heads) || listGeneration(run.session) === undefined) return;
-			try {
-				await witness(run, heads, failed);
-			} catch { /* a stale extension context: the session was replaced */ }
-			return;
-		}
-		if (raw.status !== "completed" || raw.exitCode !== 0) return;
-		const heads = await confirm(run);
-		// A session shut down meanwhile has no list to record on.
-		if (!Array.isArray(heads) || listGeneration(run.session) === undefined) return;
+		monitors.set(raw.monitorId, null);
 		try {
-			await witness(run, heads);
+			await finish(run, raw.status, raw.exitCode);
 		} catch { /* a stale extension context: the session was replaced */ }
 	});
 
@@ -335,33 +363,15 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 		const session = sid(ctx);
 		const calls = pending.get(session);
 		const read = calls?.get(event.toolCallId);
+		if (!read || (!("note" in read) && !!read.monitor !== (event.toolName === MONITOR_TOOL))) return;
 		calls?.delete(event.toolCallId);
 		if (!calls?.size) pending.delete(session);
-		if (event.toolName === MONITOR_TOOL) {
-			// A monitor is judged when it finishes; its start only reports why it cannot be witnessed.
-			return read && "note" in read ? say(session, event, read) : undefined;
-		}
-		if (!read) return;
+		if ("note" in read) return event.isError ? undefined : say(session, event, read);
+		// A started monitor has already left `pending`. No matching start means no attributable result.
+		const status = read.monitor ? undefined : event.isError === true ? "error" : event.isError === false ? "completed" : undefined;
 		const out = event.structuredContent;
-		const failed = event.isError && record(out) ? exitOf(out.exit_code) : undefined;
-		if (failed) {
-			// A failing run counts only as the red run of a `new` command, run alone.
-			if ("note" in read || !read.reds.length) return;
-			const red = await confirmRed(read);
-			if (Array.isArray(red)) {
-				await witness(read, red, failed);
-				return;
-			}
-			return say(session, event, red);
-		}
-		if (event.isError) return;
-		if (record(out) && out.exit_code !== undefined && out.exit_code !== 0) return;
-		const result = "note" in read ? read : await confirm(read);
-		if (Array.isArray(result)) {
-			await witness(read as Capture, result);
-			return;
-		}
-		return say(session, event, result);
+		const why = await finish(read, status, record(out) ? out.exit_code : undefined);
+		return why ? say(session, event, why) : undefined;
 	});
 }
 
