@@ -242,10 +242,15 @@ that it was a no-op instead of a fresh `Updated #N`.
 | `id required for update` / `get` / `delete` | `id` omitted. |
 | `#N not found` | No task with that id. |
 | `update requires at least one mutable field: subject, description, activeForm, status, owner, metadata, points, anchor, check, verdict, graph, evidence, waitsOn, until, before, addBlockedBy, or removeBlockedBy` | `update` with only an `id`. |
+| `before requires create or update` | Another action supplied `before`. |
+| `set before once at the top level for the whole batch` | An item in `tasks[]` supplied `before`. |
+| `before must be a positive local task ID` | The target id must be a positive safe integer. |
 | `before: #N not found` / `is completed` / `is deleted` / `was already moved` | The target must identify an existing open task on this branch. |
+| `#N was already moved` | The source of an `update` is a move tombstone. |
 | `before: ambiguous task ID #N` | Two records share an id. |
 | `before: cannot place #N before itself` / `before: #N must remain open` | The source and target must be distinct open tasks. |
-| `before: cannot precede a prerequisite (blockedBy: #3 → #2 → #1)` | The proposed dependency chain leads from the source to the target. |
+| `before: cannot precede a prerequisite (blockedBy: #3 → #2 → #1)` | The proposed dependency chain leads from the source to the target. For more than eight ids, the message shows four at each end and the number omitted. |
+| `session branch changed while placement was queued` / `session branch changed during placement; retry on the intended branch` | The branch changed before the placement could commit. Check the list on the intended branch before retrying. |
 | `points must be a number from 0 to 10` | `points` out of range; prefixed `tasks[N]: ` for a batch item. |
 | `anchor must be a non-empty string` | Blank `anchor`. |
 | `graph must be single-loop, fan-out/fan-in, or orchestrator-worker` | Any other `graph`, or `null` on create; on update the message adds ` (null clears)`; prefixed `tasks[N]: ` for a batch item. |

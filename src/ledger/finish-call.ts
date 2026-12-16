@@ -109,9 +109,9 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 		}
 		if (action === "clear") replaceState(sessionId, result.state);
 		else commitState(sessionId, result.state);
-		// The event carries the phase of each task the call touched, judged on the runs its completion was judged on.
 		const touched = changedTasks(result.op, input, result.state, before).map((c) => c.task);
-		await emitChanged(pi, sessionId, result.state, touched, { ...(runs ? { runs } : {}), ...(fails ? { fails } : {}) });
+		const judged = result.op.kind === "update" && runs && fails ? { id: result.op.id, runs, fails } : undefined;
+		await emitChanged(pi, sessionId, result.state, touched, judged);
 		// The nested ledger: a todo that closed takes its children's rollups with it; a child's own rollup follows its list.
 		dropRollups(sessionId, before, result.state);
 		await writeRollup(sessionId);

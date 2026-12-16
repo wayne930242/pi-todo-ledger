@@ -47,7 +47,8 @@ function fileOf(tasks: Task[]): MoveFile {
 		moveId,
 		from,
 		to,
-		tasks: tasks.map(({ moved, ...t }) => ({ ...t, status: moved!.status })),
+		// Older receivers copy unknown fields. Keep positions on the tombstones, never on the wire, even on retry.
+		tasks: tasks.map(({ moved, order: _sourceOrder, ...t }) => ({ ...t, status: moved!.status })),
 	});
 }
 

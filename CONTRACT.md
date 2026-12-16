@@ -250,7 +250,9 @@ In the destination, call `todo({action: "import", path: movePath, append: true})
 The JSON file (`$defs/moveFile`) contains `{kind: "todo/move-v1", moveId, from, to, tasks}`; it is not a `todo/v1` snapshot.
 As with a snapshot import, import only a file supplied by a trusted source: the target checks the destination id, task shapes, ids, uids and dependency graph, not the sender's identity.
 The batch appends in source id order starting at the target's `nextId`; `blockedBy` uses the new local ids and `origin` records the old session and id.
-The source keeps `order` in its tombstones and move file, but the destination drops it so the batch follows the destination's existing tasks.
+The source keeps `order` in its tombstones but omits it from the move file, including on retry.
+That way even a receiver that copies unknown fields appends the batch after its existing tasks.
+The destination also ignores `order` in incoming move files.
 A snapshot copy into an empty list keeps `order`.
 A uid already present anywhere in the destination refuses the entire batch.
 If the session switches branches while a transfer is waiting, retry on the intended branch; a proposal for the previous branch cannot commit to the new one.
@@ -422,8 +424,11 @@ Otherwise, compute the display order before filtering by status or cutting the l
 Its value names another open task by local id, and the source must remain open after the edit.
 For a batch, one top-level `before` places all the new tasks in input order.
 The ledger checks the proposed dependencies and refuses to place a task before its own open prerequisite, naming the chain.
-It removes the sources from the saved sequence and inserts them immediately before the target, assigning integer positions to the open tasks in one guarded change.
+It removes the sources from the saved sequence and inserts them immediately before the target in one guarded change.
+The first placement assigns integer positions to the open tasks.
+Later placements reuse gaps between positions, adjusting neighboring rows when needed.
 Namespace validators see every task whose position changes, and a successful change emits one event.
+For each task in `phases`, a child's runs count only for the task that child was launched on.
 An update that leaves the saved sequence and all other fields unchanged reaches the guards as a no-op and writes nothing.
 
 For example, if #1 needs #4, the display can already show #4 just before #1.
