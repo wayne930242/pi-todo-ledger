@@ -115,7 +115,8 @@ export function receiveMove(before: TaskState, self: string, value: unknown): Ap
 	if (!Number.isSafeInteger(nextId) || before.nextId < 1 || before.tasks.some((t) => t.id >= before.nextId))
 		throw new Error("invalid target nextId");
 	const uids = new Set(before.tasks.map((t) => t.uid));
-	const added = batch.map((t) => {
+	// Positions belong to the source list. Append unranked tasks in the transfer's source-ID order.
+	const added = batch.map(({ order: _sourceOrder, ...t }) => {
 		if (t.uid && uids.has(t.uid)) throw new Error(`task uid ${t.uid} already exists in target`);
 		return {
 			...t,

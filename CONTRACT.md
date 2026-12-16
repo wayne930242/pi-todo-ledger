@@ -17,6 +17,7 @@ The schema's `$defs/task` is the exact definition.
 | Property | Type | Meaning |
 | --- | --- | --- |
 | `id` | integer ≥ 1 | Unique within one list, that is one branch of one session. Ids are not stable identities: `clear` restarts them at 1, and two branches of a session (after `/tree`) can give the same id to different tasks. |
+| `order` | finite number, optional | [Saved position](#open-task-order) on this branch. The position can change without changing the task's id or uid. |
 | `uid` | string, optional | A random `t_` plus ten lowercase base32 characters. Create assigns it once; update, replay, and import retain it. Older tasks keep no uid. |
 | `origin` | object, optional | On import from a known session, `{ session }` identifies the session that wrote the imported snapshot. A move records `{ session, id }`, the immediate source and its local id. |
 | `moved` | object, optional | Source tombstone: `{ moveId, from, to, at, status }`; `at` is UTC and the inner `status` is the status to restore at the destination. The task's wire status is `deleted`. |
@@ -249,6 +250,8 @@ In the destination, call `todo({action: "import", path: movePath, append: true})
 The JSON file (`$defs/moveFile`) contains `{kind: "todo/move-v1", moveId, from, to, tasks}`; it is not a `todo/v1` snapshot.
 As with a snapshot import, import only a file supplied by a trusted source: the target checks the destination id, task shapes, ids, uids and dependency graph, not the sender's identity.
 The batch appends in source id order starting at the target's `nextId`; `blockedBy` uses the new local ids and `origin` records the old session and id.
+The source keeps `order` in its tombstones and move file, but the destination drops it so the batch follows the destination's existing tasks.
+A snapshot copy into an empty list keeps `order`.
 A uid already present anywhere in the destination refuses the entire batch.
 If the session switches branches while a transfer is waiting, retry on the intended branch; a proposal for the previous branch cannot commit to the new one.
 The first import writes the UUID to the snapshot's optional `receivedMoves` array in the same commit as the tasks, then emits `todo:changed`.
@@ -403,6 +406,29 @@ The ledger's own launch hook puts the same verdict on the launch's result: after
 Each `todo:changed` payload and each snapshot reconstructed from the journal holds the session's whole list at that point.
 A consumer replaces its copy of that session's list with it every time.
 It never merges tasks by `sessionId` and `id`: after `clear` or a branch switch, the same id names a different task, and a merge would keep tasks that no longer exist or attach old fields to new tasks.
+
+### Open task order
+
+Snapshots, delta replacements, guard inputs and `todo:changed` keep tasks in id order.
+Readers that ignore `order` can still replay the same records.
+If no open task has an `order`, each view keeps its previous layout.
+Otherwise, compute the display order before filtering by status or cutting the list to fit:
+
+1. Sort open tasks (`pending` and `in_progress`, including waits) by ascending `order`, breaking ties by id. Tasks without `order` follow in id order, including appends from older writers.
+2. Visit tasks in that saved order. Before showing a task, visit its open `blockedBy` prerequisites in the same saved order, recursively. Visit each id once, skipping any edge back to a task already reached.
+3. Keep the resulting order within each group a view shows. A current-work summary can show active tasks first. Placement changes neither eligibility nor scheduling.
+
+`todo` accepts `before` on `create` and `update` only.
+Its value names another open task by local id, and the source must remain open after the edit.
+For a batch, one top-level `before` places all the new tasks in input order.
+The ledger checks the proposed dependencies and refuses to place a task before its own open prerequisite, naming the chain.
+It removes the sources from the saved sequence and inserts them immediately before the target, assigning integer positions to the open tasks in one guarded change.
+Namespace validators see every task whose position changes, and a successful change emits one event.
+An update that leaves the saved sequence and all other fields unchanged reaches the guards as a no-op and writes nothing.
+
+For example, if #1 needs #4, the display can already show #4 just before #1.
+An explicit `before: 1` on #4 still changes the saved order if the tasks were not adjacent there.
+Removing the dependency then leaves #4 before #1.
 
 ## Nested ledger
 

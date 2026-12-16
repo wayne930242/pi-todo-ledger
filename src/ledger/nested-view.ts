@@ -10,6 +10,7 @@ import { resolve } from "node:path";
 import type { TaskState } from "../state/state.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { Task } from "../tool/types.ts";
+import { listView } from "../view/plan.ts";
 import { checkFacts } from "./check-status.ts";
 import { renderCheckBlock } from "./check-view.ts";
 import { history } from "./herdr-runs.ts";
@@ -120,7 +121,7 @@ export async function childrenView(task: Task): Promise<string | undefined> {
 			lines.push(`${head}: ${clean(ledger)}`);
 			continue;
 		}
-		const tasks = (ledger.snapshot?.tasks ?? []).filter((t) => t.status !== "deleted");
+		const { shown: tasks } = listView((ledger.snapshot?.tasks ?? []).filter(t => t.status !== "deleted"));
 		const done = tasks.filter((t) => t.status === "completed").length;
 		lines.push(`${head}: ${tasks.length ? `${done}/${tasks.length} todos done` : "no todos (it works the item itself)"}`);
 		for (const t of tasks) {

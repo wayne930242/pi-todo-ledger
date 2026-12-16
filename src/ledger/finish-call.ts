@@ -64,7 +64,7 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 			op: action === "import" ? "create" as const : action as GuardOp,
 			params: input, before: before.tasks, after: result.state.tasks, sessionId, cwd,
 		};
-		const branchRefusal = () => refuse(action, input, before, "session branch changed during transfer; retry on the intended branch");
+		const branchRefusal = () => refuse(action, input, before, `session branch changed during ${input.before === undefined ? "transfer" : "placement"}; retry on the intended branch`);
 		if (onOriginalBranch && !onOriginalBranch()) return branchRefusal();
 		if (!changesState(result.op)) {
 			// A valid no-op update reaches guards, but writes no entry and emits no event.
@@ -72,6 +72,7 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 				const refusal = await guards.check({ ...guardChange, noop: true });
 				if (refusal) return refuse(action, input, before, refusal);
 				if (signal?.aborted) return refuse(action, input, before, ABORTED);
+				if (onOriginalBranch && !onOriginalBranch()) return branchRefusal();
 			}
 			if (result.op.kind === "received") journal?.confirmRecorded(result.op.moveId, "target");
 			// A no-op update can produce a new but equal reducer object. Keep the original with its ledger provenance.

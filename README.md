@@ -15,7 +15,8 @@ On top of them it publishes a bookkeeping contract, [CONTRACT.md](CONTRACT.md):
 - **Change guards.** An extension that must approve whole calls (including creates without metadata, batches, deletes, and `clear`) registers an async guard with `todo:guard`; the tool awaits it before committing.
 - **Stable identity.** Each new task gets a `uid` that survives replay and import. Imported tasks also name their source session when the snapshot records it.
 - **Bookkeeping fields.** Tasks gain `points` (effort, 0 to 10), `anchor` (the check that shows the task is done), and `evidence` (an append-only list of check runs, each `{ command, sha?, ref?, result, at }`).
-- **Work graph.** A task can name the graph of the plan it belongs to: `single-loop`, `fan-out/fan-in`, or `orchestrator-worker`. `list` groups open tasks by it.
+- **Work graph.** A task can name the graph of the plan it belongs to: `single-loop`, `fan-out/fan-in`, or `orchestrator-worker`.
+- **Task order.** Use [`before`](#place-an-open-task) to insert or reposition work without renumbering tasks.
 
 ## Replaces rpiv-todo
 
@@ -107,6 +108,21 @@ To bind a todo by hand, set `metadata.boundBranch` to `{ "repo": "<path in the r
 Todos without a binding complete as before.
 `list` and `get` show a bound todo's branch as `unpushed`, `pushed`, `merged into <base>` or `deleted`, read when you ask and cached for a minute. For a completed todo whose branch merged, `get` adds the lines that clean it up (`git -C '<repo>' worktree remove '<worktree>'`, `git -C '<repo>' branch -d '<ref>'`, never a force form); pi-straw-boss's wrap reads them through the [`todo:branches`](CONTRACT.md#branch-state-and-cleanup) event.
 
+### Place an open task
+
+Suppose #1, #2 and #3 are independent pending tasks.
+The first call puts #3 ahead of #1, and the second inserts a new task in the gap:
+
+```ts
+todo({ action: "update", id: 3, before: 1 })                    // #3, #1, #2
+todo({ action: "create", subject: "Review patch", before: 1 })  // #3, #4, #1, #2
+```
+
+For a batch, put `before` beside `tasks`, once for the whole batch.
+The [saved order](CONTRACT.md#open-task-order) belongs to this branch.
+Open prerequisites still appear ahead of their dependents, and each returns to its saved place when the dependency goes away.
+A placement leaves running jobs and waits alone.
+
 ### Nested ledger
 
 A subagent launched on a todo keeps its own list, linked to that todo, so neither side copies the other's work (see [Nested ledger](CONTRACT.md#nested-ledger)).
@@ -137,7 +153,8 @@ A wait with only `until` ends when that time passes; a `waitsOn` wait lasts unti
 `graph` names the work graph of the plan a task belongs to, one of `single-loop`, `fan-out/fan-in`, and `orchestrator-worker`; any other value is refused.
 One session often runs several plans, so each task carries its own.
 An update replaces it and `graph: null` clears it.
-When an open task names a graph, `list` shows open tasks under one `<graph>:` header per graph, then `no graph:`, then `closed:`.
+By default, when an open task names a graph, `list` groups tasks under one `<graph>:` header per graph, then `no graph:`, then `closed:`.
+With a saved order, `list` repeats the header whenever the sequence returns to a graph.
 A `metadata.graph` holding one of the three names, as earlier sessions wrote it, is read as `graph` when the list is restored or imported.
 
 ```text

@@ -136,6 +136,7 @@ export function renderTodoCall(
 	} else if (args.action === "list" && args.status) {
 		text += ` ${theme.fg("muted", formatStatusLabel(args.status))}`;
 	}
+	if (typeof args.before === "number") text += theme.fg("muted", ` before #${args.before}`);
 	return new Text(text, 0, 0);
 }
 

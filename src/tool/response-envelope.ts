@@ -2,6 +2,7 @@ import type { TaskState } from "../state/state.ts";
 import type { Op } from "../state/state-reducer.ts";
 import { deriveBlocks } from "../state/task-graph.ts";
 import { isOpen, resultSuffix } from "../view/task-labels.ts";
+import { listView } from "../view/plan.ts";
 import { spendLine } from "../ledger/spend.ts";
 import { sanitizeTerminalText } from "./sanitize.ts";
 import { displayDetails } from "./display-details.ts";
@@ -26,9 +27,21 @@ type RollupLine = (t: Task) => string | undefined;
  * `<graph>:` headers in first-seen order, then `no graph:`, then `closed:` for
  * the rest; otherwise one line per task in id order.
  */
-function formatList(view: readonly Task[], rollup?: RollupLine): string {
+function formatList(view: readonly Task[], positioned: boolean, rollup?: RollupLine): string {
 	const formatListLine = (t: Task) => formatOne(t, rollup);
 	if (!view.some((t) => isOpen(t) && t.graph)) return view.map(formatListLine).join("\n");
+	if (positioned) {
+		// Repeat a heading when the sequence returns to a graph rather than moving its rows together.
+		const lines: string[] = [];
+		let previous: string | undefined;
+		for (const task of view) {
+			const section = isOpen(task) ? task.graph ?? "no graph" : "closed";
+			if (section !== previous) lines.push(`${section}:`);
+			lines.push(formatListLine(task));
+			previous = section;
+		}
+		return lines.join("\n");
+	}
 	const groups = new Map<string, Task[]>();
 	const closed: Task[] = [];
 	for (const t of view) {
@@ -116,10 +129,8 @@ export function formatContent(op: Op, state: TaskState, rollup?: RollupLine): st
 		case "clear":
 			return `Cleared ${op.count} tasks`;
 		case "list": {
-			let view = state.tasks;
-			if (!op.includeDeleted) view = view.filter((t) => t.status !== "deleted" || t.moved);
-			if (op.statusFilter) view = view.filter((t) => t.status === op.statusFilter);
-			return view.length === 0 ? "No tasks" : formatList(view, rollup);
+			const { shown, positioned } = listView(state.tasks, op.statusFilter, op.includeDeleted);
+			return shown.length === 0 ? "No tasks" : formatList(shown, positioned, rollup);
 		}
 		case "get":
 			return formatGetLines(op.task, state);

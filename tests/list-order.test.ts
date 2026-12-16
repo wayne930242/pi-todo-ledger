@@ -25,6 +25,7 @@ const checkpoint = (tasks: Task[]) => ({ type: "custom", customType: "todo/v1", 
 async function ok(h: Harness, params: Record<string, unknown>) {
 	const r = await h.call(params);
 	assert.ok(!r.isError, text(r));
+	assert.doesNotMatch(text(r), /^Error:/);
 	return r;
 }
 async function list(h: Harness, status?: string) {
@@ -57,6 +58,8 @@ test("before is one guarded edit: update, single create and batch create; storag
 	assert.deepEqual(await list(h), [3, 1, 2]);
 	assert.deepEqual(seen[0].before, original.tasks);
 	assert.deepEqual(seen[0].after, last(h).tasks);
+	const reranked = last(h).tasks.filter(t => t.order !== undefined);
+	assert.deepEqual(Object.keys(changed(h).at(-1)!.phases!).sort(), reranked.map(t => t.uid!).sort());
 	assert.deepEqual(last(h).tasks.map(({ order, ...t }) => t), original.tasks);
 	assert.equal(last(h).nextId, 4);
 	await ok(h, { action: "create", subject: "new", before: 1 });
@@ -113,7 +116,7 @@ test("refuse invalid local placements, simultaneous closure and a proposed trans
 	await ok(h, { action: "update", id: 2, addBlockedBy: [1] });
 	await ok(h, { action: "update", id: 4, status: "completed" });
 	await ok(h, { action: "delete", id: 5 });
-	for (const before of [0, -1, 1.2, 4, 5, 6, "1", null]) await refused(h, { action: "create", subject: "invalid", before }, /before/i);
+	for (const before of [0, -1, 1.2, 4, 5, 6, 99, "1", null]) await refused(h, { action: "create", subject: "invalid", before }, /before/i);
 	for (const p of [place(3, 3), place(4, 1), place(5, 1), { ...place(3, 1), status: "completed" },
 		{ ...place(3, 1), status: "deleted" }, { action: "delete", id: 1, before: 2 },
 		{ action: "create", tasks: [{ subject: "invalid", before: 1 }] }]) await refused(h, p, /before/i);
@@ -139,6 +142,8 @@ test("check, namespace, guard, abort and append refusals keep the previous live 
 	await refused(h, { ...place(2, 1), check: { commands: ["npm run check"] } }, /locked/);
 	h.emit("todo:namespace", { v: 1, ns: "team", validate: () => "frozen" });
 	await refused(h, place(2, 1), /frozen/);
+	// The batch changes an existing task's rank, so its namespace can refuse the entire create too.
+	await refused(h, { ...batch(2), before: 1 }, /frozen/);
 	h.emit("todo:namespace", { v: 1, ns: "team", validate: () => undefined });
 	const controller = new AbortController();
 	h.emit("todo:guard", { v: 1, id: "owner", check: (c: TodoChangeV1) => {
@@ -159,6 +164,8 @@ test("a running child's owner, launch, waits, check and evidence survive; moving
 	await ok(h, batch(2));
 	await ok(h, { action: "update", id: 2, status: "in_progress", waitsOn: "CI", points: 7,
 		check: { verdicts: [{ kind: "review", text: "approved" }] }, evidence: [{ command: "build", result: "pass" }] });
+	await ok(h, { action: "update", id: 2, metadata: { boundBranch: { repo: process.cwd(), ref: "feat/todo-order" } } });
+	await refused(h, { ...place(2, 1), metadata: { boundBranch: null } }, /binding|boundBranch/);
 	const item = "aabbccdd#2", sessionFile = join(temp(ctx), "worker.jsonl");
 	const event = { toolName: "subagent", toolCallId: "worker", input: { item } };
 	const details = { status: "started", id: "run-2", name: "worker", item, sessionFile };
@@ -253,11 +260,14 @@ test("replay checkpoints, deltas, an old append, compaction, reload and divergen
 	await ok(h, batch(8));
 	await ok(h, place(3, 1));
 	const fork = manager.getLeafId()!;
+	assert.equal(replayLedger(manager.getBranch())!.depth, 0);
 	const checkpointOrder = [3, 1, 2, 4, 5, 6, 7, 8];
 	await ok(h, place(8, 7));
 	const head = replayLedger(manager.getBranch())!;
 	assert.ok(head.depth > 0);
 	assert.deepEqual(ids(head.snapshot.tasks), [1, 2, 3, 4, 5, 6, 7, 8]);
+	const ignoringOrder = JSON.parse(JSON.stringify(manager.getBranch(), (key, value) => key === "order" ? undefined : value));
+	assert.deepEqual(replayLedger(ignoringOrder)!.snapshot.tasks, head.snapshot.tasks.map(({ order, ...t }) => t));
 	const left = manager.appendCustomEntry("todo/delta-v1", { v: 1, sessionId: h.sessionId, base: head.id, nextId: 10, changes: [task(9)] });
 	await h.fire("session_compact");
 	const leftOrder = [3, 1, 2, 4, 5, 6, 8, 7, 9];

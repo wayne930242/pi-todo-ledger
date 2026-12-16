@@ -19,22 +19,24 @@ export function detectCycle(taskList: readonly Task[], taskId: number, newBlocke
 		}
 	}
 
+	// An edit can add a dependency and change placement in the same call, even on a long imported chain.
 	const visiting = new Set<number>();
 	const visited = new Set<number>();
-	const hasCycleFrom = (node: number): boolean => {
-		if (visiting.has(node)) return true;
-		if (visited.has(node)) return false;
-		visiting.add(node);
-		for (const nb of edges.get(node) ?? []) {
-			if (hasCycleFrom(nb)) return true;
+	for (const root of edges.keys()) {
+		if (visited.has(root)) continue;
+		const stack = [{ id: root, exit: false }];
+		while (stack.length) {
+			const { id, exit } = stack.pop()!;
+			if (exit) {
+				visiting.delete(id);
+				visited.add(id);
+			} else if (!visited.has(id)) {
+				if (visiting.has(id)) return true;
+				visiting.add(id);
+				stack.push({ id, exit: true });
+				for (const dep of edges.get(id) ?? []) stack.push({ id: dep, exit: false });
+			}
 		}
-		visiting.delete(node);
-		visited.add(node);
-		return false;
-	};
-
-	for (const node of edges.keys()) {
-		if (hasCycleFrom(node)) return true;
 	}
 	return false;
 }

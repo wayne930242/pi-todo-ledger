@@ -13,6 +13,7 @@ import {
 } from "../tool/types.ts";
 import { applyCheck, checkInputError, checkOf, recordVerdict, renderAnchor, verdictInputError } from "../ledger/check.ts";
 import { isTransitionValid } from "./invariants.ts";
+import { placeBefore } from "./list-order.ts";
 import type { TaskState } from "./state.ts";
 import { detectCycle } from "./task-graph.ts";
 import { validateWaitFields, withoutWait, withWaitFields } from "./wait-mark.ts";
@@ -287,6 +288,24 @@ export function applyTaskMutation(
 	params: TaskMutationParams,
 	now: string = new Date().toISOString(),
 ): ApplyResult {
+	const proposed = reduceTask(state, action, params, now);
+	if (params.before === undefined || proposed.op.kind === "error") return proposed;
+	const { op } = proposed;
+	if (op.kind !== "create" && op.kind !== "update") return errorResult(state, "before requires create or update");
+	// Validate against the resulting status and dependencies, but never commit an intermediate edit.
+	const after = op.kind === "update" && !op.changed ? state : proposed.state;
+	const tasks = placeBefore(after.tasks, op.kind === "create" ? op.taskIds : [op.id], params.before);
+	if (typeof tasks === "string") return errorResult(state, tasks);
+	if (tasks === after.tasks) return { state: after, op };
+	return { state: { ...after, tasks }, op: op.kind === "update" ? { ...op, changed: true } : op };
+}
+
+function reduceTask(
+	state: TaskState,
+	action: Exclude<TaskAction, "import" | "move">,
+	params: TaskMutationParams,
+	now: string,
+): ApplyResult {
 	switch (action) {
 		case "create": {
 			const batch = params.tasks;
@@ -358,6 +377,7 @@ export function applyTaskMutation(
 			if (current.moved) return errorResult(state, `#${current.id} was already moved`);
 
 			const hasMutation =
+				params.before !== undefined ||
 				params.subject !== undefined ||
 				params.description !== undefined ||
 				params.activeForm !== undefined ||
@@ -377,7 +397,7 @@ export function applyTaskMutation(
 			if (!hasMutation)
 				return errorResult(
 					state,
-					"update requires at least one mutable field: subject, description, activeForm, status, owner, metadata, points, anchor, check, verdict, graph, evidence, waitsOn, until, addBlockedBy, or removeBlockedBy",
+					"update requires at least one mutable field: subject, description, activeForm, status, owner, metadata, points, anchor, check, verdict, graph, evidence, waitsOn, until, before, addBlockedBy, or removeBlockedBy",
 				);
 			const ledgerError = validateLedgerFields(params, now, true);
 			if (ledgerError) return errorResult(state, ledgerError);
