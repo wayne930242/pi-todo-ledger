@@ -44,6 +44,7 @@ function repo(t: TestContext) {
 }
 
 type Report = {
+	rendered?: string;
 	phase: string;
 	bound: boolean;
 	head?: string;
@@ -271,9 +272,59 @@ test("a child's witnessed run of the parent's check makes the parent completable
 	}
 	r.commit("work");
 	await bash(child, "npm test");
+	const fresh = (await ask(h, [item], { fresh: true, renderCwd: r.wt }))[item];
+	assert.match(fresh.rendered ?? "", /npm test  \[green on head\]/);
 	const report = await agrees(h);
 	assert.equal(report.completable, true);
 	assert.equal(report.phase, "shown");
+});
+
+test("only a fresh query in the matching clean checkout gets the current instruction block", async (t) => {
+	const r = repo(t);
+	const { h, item } = await launched(r, { check: { commands: ["npm test", "npm run check"], new: [0] } });
+	r.commit("test");
+	await bash(h, `cd ${r.wt} && npm test`, 1);
+	const head = r.commit("fix");
+	await bash(h, `cd ${r.wt} && npm test`);
+	const query = async (renderCwd: unknown, fresh = true) => (await ask(h, [item], { fresh, renderCwd }))[item];
+	const current = await query(r.wt);
+	assert.equal(current.head, head);
+	assert.match(current.rendered ?? "", /npm test  \[new: red seen; green on head\]\n +npm run check\n/);
+	assert.ok(text(await h.call({ action: "get", id: 1 })).includes(current.rendered!));
+	assert.deepEqual(current.missing.commands, ["npm run check"]);
+	assert.equal((await query(r.wt, false)).rendered, undefined);
+	for (const cwd of [undefined, null, {}, "wt", r.main, r.dir, `${r.wt}\0x`, join(r.wt, "gone")]) {
+		const result = await query(cwd);
+		assert.equal(result.rendered, undefined);
+		assert.equal(result.phase, current.phase);
+	}
+	const dirt = join(r.wt, "untracked");
+	writeFileSync(dirt, "x");
+	assert.equal((await query(r.wt)).rendered, undefined);
+	rmSync(dirt);
+	git(r.wt, "checkout", "-q", "-b", "sibling");
+	assert.equal((await query(r.wt)).rendered, undefined, "same sha, wrong branch");
+	git(r.wt, "checkout", "-q", "feat/x");
+	r.commit("another change");
+	const moved = await query(r.wt);
+	assert.ok(moved.rendered);
+	assert.doesNotMatch(moved.rendered, /green on head/);
+	await bash(h, `cd ${r.wt} && npm test && npm run check`);
+	assert.match((await query(r.wt)).rendered ?? "", /shown/);
+	assert.equal((await agrees(h)).completable, true);
+	assert.equal((await query(r.wt)).rendered, undefined, "closed");
+});
+
+test("a runner, verdict-only or unbound task never has dispatch instructions from phase", async (t) => {
+	const r = repo(t);
+	for (const check of [RUNNER, { verdicts: [{ kind: "other", text: "ready" }] }]) {
+		const { h, item } = await launched(r, { check });
+		assert.equal((await ask(h, [item], { fresh: true, renderCwd: r.wt }))[item].rendered, undefined);
+	}
+	const h = load();
+	await h.fire("session_start", {});
+	await h.call({ action: "create", subject: "Own work", check: { commands: ["npm test"] } });
+	assert.equal((await ask(h, [uidOf(h)], { fresh: true, renderCwd: r.wt }))[uidOf(h)].rendered, undefined);
 });
 
 test("malformed requests and other versions get no out; a set out is left alone; unknown uids are omitted", async () => {
