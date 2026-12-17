@@ -12,6 +12,7 @@ import type { GuardRegistry } from "./guards.ts";
 import { type BindingWriter, type CompletionGaps, headEvidenceRefusal } from "./head-evidence.ts";
 import { reviewCheckSet } from "./check-set.ts";
 import type { Witness } from "./witness.ts";
+import type { ImpactFact } from "./impact.ts";
 import { changedTasks, type NamespaceRegistry } from "./namespaces.ts";
 import { dropRollups, writeRollup } from "./rollup.ts";
 
@@ -40,7 +41,7 @@ export interface LedgerVerdict {
  */
 export async function ledgerVerdict(
 	namespaces: NamespaceRegistry, sessionId: string, cwd: string, input: TaskMutationParams, before: TaskState, result: ApplyResult,
-	writer: BindingWriter = "tool", runs?: () => readonly Witness[], fails?: () => readonly Witness[],
+	writer: BindingWriter = "tool", runs?: () => readonly Witness[], fails?: () => readonly Witness[], impacts?: () => readonly ImpactFact[],
 ): Promise<LedgerVerdict> {
 	let witnessNote: string | undefined;
 	let gaps: CompletionGaps | undefined;
@@ -49,13 +50,13 @@ export async function ledgerVerdict(
 	const refusal =
 		namespaces.check(changedTasks(result.op, input, result.state, before)) ??
 		set.refusal ??
-		(await headEvidenceRefusal(result.op, before, result.state, input, writer, runs, (note) => { witnessNote = note; }, fails, sessionId, (g) => { gaps = g; }));
+		(await headEvidenceRefusal(result.op, before, result.state, input, writer, runs, (note) => { witnessNote = note; }, fails, sessionId, (g) => { gaps = g; }, impacts));
 	return { ...(refusal ? { refusal, ...(gaps ? { gaps } : {}) } : {}), notes: [...set.notes, ...(witnessNote ? [witnessNote] : [])] };
 }
 
 /** Shared commit boundary for tool calls and acknowledged Herdr launches. Caller holds the session lock. */
 export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, guards: GuardRegistry) {
-	return async (ctx: ExtensionContext, action: TaskAction, input: TaskMutationParams, before: TaskState, result: ApplyResult, signal?: AbortSignal, onOriginalBranch?: () => boolean, journal?: TransferJournal, writer: BindingWriter = "tool", runs?: () => readonly Witness[], fails?: () => readonly Witness[]) => {
+	return async (ctx: ExtensionContext, action: TaskAction, input: TaskMutationParams, before: TaskState, result: ApplyResult, signal?: AbortSignal, onOriginalBranch?: () => boolean, journal?: TransferJournal, writer: BindingWriter = "tool", runs?: () => readonly Witness[], fails?: () => readonly Witness[], impacts?: () => readonly ImpactFact[]) => {
 		const { sessionManager, cwd } = ctx;
 		const sessionId = sessionManager.getSessionId();
 		const blocked = blockedWrite(sessionId);
@@ -79,7 +80,7 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 			return buildToolResult(action, input, result.state, result.op);
 		}
 		const preparedLeaf = sessionManager.getLeafId?.();
-		const verdict = await ledgerVerdict(namespaces, sessionId, cwd, input, before, result, writer, runs, fails);
+		const verdict = await ledgerVerdict(namespaces, sessionId, cwd, input, before, result, writer, runs, fails, impacts);
 		const refusal = verdict.refusal ?? (await guards.check(guardChange));
 		if (refusal) return refuse(action, input, before, refusal);
 		if (signal?.aborted) return refuse(action, input, before, ABORTED);
@@ -110,7 +111,7 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 		else commitState(sessionId, result.state);
 		// The event carries the phase of each task the call touched, judged on the runs its completion was judged on.
 		const touched = changedTasks(result.op, input, result.state, before).map((c) => c.task);
-		await emitChanged(pi, sessionId, result.state, touched, { ...(runs ? { runs } : {}), ...(fails ? { fails } : {}) });
+		await emitChanged(pi, sessionId, result.state, touched, { ...(runs ? { runs } : {}), ...(fails ? { fails } : {}), ...(impacts ? { impacts } : {}) });
 		// The nested ledger: a todo that closed takes its children's rollups with it; a child's own rollup follows its list.
 		dropRollups(sessionId, before, result.state);
 		await writeRollup(sessionId);

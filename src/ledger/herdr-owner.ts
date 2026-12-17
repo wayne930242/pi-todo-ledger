@@ -13,6 +13,7 @@ import { launchVerdict } from "./check-launch.ts";
 import { recordLaunch } from "./launch-record.ts";
 import { legacyCheck } from "./check.ts";
 import { checkFacts } from "./check-status.ts";
+import { impactsOn } from "./impact.ts";
 import { renderCheckBlock } from "./check-view.ts";
 
 import { bindRun, history, runOfPath } from "./herdr-runs.ts";
@@ -125,7 +126,7 @@ export function registerHerdrOwner(pi: ExtensionAPI, finish: FinishCall) {
 				const result = await finish(ctx, "update", params, before, applyTaskMutation(before, "update", params), undefined, undefined, undefined, "launch");
 				if (result.details.error) return warn(notice ? `${notice}; ${result.details.error}` : result.details.error);
 				// The child's session file, as this hook saw the launch acknowledge it: the only files whose witnessed runs count for the todo.
-				recordLaunch(pi, session, task.uid, d.id as string, nonblank(path) ? path : undefined);
+				recordLaunch(pi, session, task.uid, d.id as string, nonblank(path) ? path : undefined, rebind ? boundBranch : undefined);
 				// Say now, while the todo can still gain a command, how a bound todo without one completes: a prose anchor reads as a
 				// verdict-only check (Boss decision 3), legal on a bound todo; with no check at all it completes only while its branch gains no commits.
 				const after = getState(session).tasks.find((t) => t.id === task.id);
@@ -146,7 +147,7 @@ export function registerHerdrOwner(pi: ExtensionAPI, finish: FinishCall) {
 						checked.push(...verdict.refusals.map((refusal) => `Todo check: ${refusal}`));
 						checked.push(`Todo check: set the command the repository runs on #${after.id}; while it is locked, with check.reanchor: { why }, before its first witnessed run.`);
 					} else if (verdict.phase !== "none") {
-						const facts = await checkFacts(after, witnessesOn(ctx), failuresOn(ctx));
+						const facts = await checkFacts(after, witnessesOn(ctx), failuresOn(ctx), impactsOn(ctx), true);
 						const block = facts && renderCheckBlock(after, facts, at);
 						if (block) checked.push(block);
 					}

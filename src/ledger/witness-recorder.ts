@@ -25,6 +25,9 @@ import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import { cleanAt, commitOf, commonDirOf, GitReadError, headAt, pathIdentity, statusAt } from "./git-branch.ts";
 import { ATTEMPT_EVENT, type AttemptEvent } from "./contract.ts";
 import { launchedFiles } from "./launch-record.ts";
+import { type Certificate, IMPACT, IMPACT_STOP, impactRequest, impactsOn, type LedgerContext, partKey } from "./impact.ts";
+import { certify } from "./impact-capture.ts";
+import { plainHistory } from "./impact-git.ts";
 import { commandsOf, requirementOf } from "./check.ts";
 import { unwrapHeavy } from "./sb-wrapper.ts";
 import { openParentTask } from "./parent-link.ts";
@@ -43,6 +46,8 @@ interface Attempt extends AttemptRef {
 	checkout: Capture | Note | undefined;
 	matches: OpenAnchor[];
 	core: string;
+	impact?: Certificate;
+	invalidates: string[];
 	/** The monitor input object, which sb's guard may rewrite in place after the ledger read it. */
 	monitor?: { command?: unknown };
 	monitorId?: string;
@@ -150,7 +155,7 @@ async function commonDirOrNone(repo: string): Promise<string | undefined> {
 }
 
 /** Decide what the call runs separately from whether its checkout can prove anything. */
-async function declared(session: string, cwd: string, toolCallId: string, command: string): Promise<Attempt | Note | undefined> {
+async function declared(ctx: LedgerContext, session: string, cwd: string, toolCallId: string, command: string): Promise<Attempt | Note | undefined> {
 	if (command.length > MAX_WITNESSED_COMMAND) return undefined;
 	const anchors = openAnchors(session);
 	if (!anchors.length) return undefined;
@@ -159,11 +164,33 @@ async function declared(session: string, cwd: string, toolCallId: string, comman
 		const mentions = mentionedParts(command, anchors.flatMap(({ parts }) => parts));
 		return mentions.length ? { mentions, note: `not witnessed: ${run.why}.` } : undefined;
 	}
+	const request = impactRequest(run);
+	const core = run.steps.map(s => s.core).join(" && ");
+	if (request) {
+		const reject = (why: string) => ({ note: `not witnessed: impact proof refused: ${why}` });
+		const targets = anchors.filter(a => a.binding.start && request.parts.every(p => a.parts.includes(p)));
+		if (!targets.length) return reject("list exact parts of a launch-bound check");
+		if (/[\r\n<]/.test(command) || (run.cd && !/^(?:\/|~\/|\.\.?\/)[\w./+@-]*$/.test(run.cd))) return reject("unsupported analyzer invocation");
+		const checkout = await capture(cwd, run, targets.map(t => t.binding), []);
+		if (!checkout || "note" in checkout) return checkout ?? reject("not on the bound head");
+		const matched = targets.filter(t => checkout.bindings.includes(t.binding));
+		const impact = await certify(ctx, request, matched, checkout.dir, checkout.head);
+		if (typeof impact === "string") return reject(impact);
+		checkout.bindings = [matched.find(t => t.uid === impact.item)!.binding];
+		return { session, toolCallId, command, checkout, core, matches: [], impact, invalidates: impact.parts.map(partKey) };
+	}
 	const bindings = openBindings(anchors, run);
 	if (!Array.isArray(bindings)) return bindings;
 	const checkout = await capture(cwd, run, bindings, freshBindings(anchors, run));
-	const matches = anchors.filter(({ parts }) => "hits" in matchSteps(run, parts));
-	return { session, toolCallId, command, checkout, matches, core: run.steps.map(s => s.core).join(" && ") };
+	const matches: OpenAnchor[] = [];
+	const keys = new Set<string>();
+	for (const anchor of anchors) {
+		const match = matchSteps(run, anchor.parts);
+		if (!("hits" in match)) continue;
+		matches.push(anchor);
+		for (const i of match.hits) keys.add(partKey(anchor.parts[i]));
+	}
+	return { session, toolCallId, command, checkout, matches, core, invalidates: [...keys] };
 }
 
 async function capture(cwd: string, run: CheckRun, bindings: BoundBranch[], fresh: BoundBranch[]): Promise<Capture | Note | undefined> {
@@ -235,7 +262,7 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 	// Seed lazily from the session branch, then reserve each declared call once, including while its git reads settle.
 	const seenCalls = new Map<string, Set<string>>();
 	const unproved = (run: Attempt, result: Unwitnessed) => {
-		pi.appendEntry(ATTEMPT_ENTRY_TYPE, { ...identity(run), tool: run.monitor ? MONITOR_TOOL : "bash", ...result });
+		pi.appendEntry(run.impact ? IMPACT_STOP : ATTEMPT_ENTRY_TYPE, { ...identity(run), tool: run.monitor ? MONITOR_TOOL : "bash", ...result, invalidates: run.invalidates });
 	};
 
 	/** Each terminal call writes exactly one fact. Only the existing witness types can ever count as proof. */
@@ -248,11 +275,13 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 			const heads = await (failed ? confirmRed(checkout) : confirm(checkout));
 			if (listGeneration(run.session) === undefined || !seenCalls.get(run.session)?.has(run.toolCallId)) return;
 			if (!Array.isArray(heads)) why = heads;
+			else if (heads.length && run.impact && !await plainHistory(checkout.dir, checkout.head).catch(() => false)) why = { note: "not witnessed: analyzer history changed" };
 			else if (heads.length) {
 				const entry: Witness = {
 					...identity(run), command: run.command, checkout: checkout.dir, heads, ...(failed ? { exitCode: code } : {}),
 				};
-				pi.appendEntry(failed ? WITNESS_FAIL_ENTRY_TYPE : WITNESS_ENTRY_TYPE, entry);
+				if (run.impact) pi.appendEntry(IMPACT, { ...entry, ...run.impact });
+				else pi.appendEntry(failed ? WITNESS_FAIL_ENTRY_TYPE : WITNESS_ENTRY_TYPE, entry);
 				await writeRollup(run.session);
 				return;
 			}
@@ -291,12 +320,12 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 		// A command in sb's wrapper form was written so by hand, or wrapped before this handler ran: nothing tells the two apart.
 		const read = unwrapHeavy(event.input.command) !== event.input.command
 			? openAnchors(session).length ? { note: WRAPPED_NOTE } : undefined
-			: await declared(session, cwd, event.toolCallId, event.input.command);
+			: await declared(ctx, session, cwd, event.toolCallId, event.input.command);
 		if (!read || !session || !event.toolCallId) return;
 		const calls = pending.get(session) ?? new Map<string, Attempt | Note>();
 		if (calls.has(event.toolCallId)) return;
 		if (!("note" in read)) {
-			const seen = seenCalls.get(session) ?? new Set(verificationAttemptsOn(ctx).map((r) => r.toolCallId));
+			const seen = seenCalls.get(session) ?? new Set([...verificationAttemptsOn(ctx), ...impactsOn(ctx)].map((r) => r.toolCallId));
 			if (seen.has(event.toolCallId)) return;
 			seen.add(event.toolCallId);
 			seenCalls.set(session, seen);
@@ -399,7 +428,8 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 		if (!calls?.size) pending.delete(session);
 		if ("note" in read) return event.isError ? undefined : say(session, event, read);
 		// A started monitor has already left `pending`. No matching start means no attributable result.
-		const status = read.monitor ? undefined : event.isError === true ? "error" : event.isError === false ? "completed" : undefined;
+		const rewritten = read.impact && (typeof event.input?.command !== "string" || unwrapHeavy(event.input.command) !== read.command);
+		const status = read.monitor || rewritten ? undefined : event.isError === true ? "error" : event.isError === false ? "completed" : undefined;
 		const out = event.structuredContent;
 		const why = await finish(read, status, record(out) ? out.exit_code : undefined);
 		return why ? say(session, event, why) : undefined;

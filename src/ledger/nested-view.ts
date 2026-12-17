@@ -13,6 +13,7 @@ import type { Task } from "../tool/types.ts";
 import { checkFacts } from "./check-status.ts";
 import { renderCheckBlock } from "./check-view.ts";
 import { history } from "./herdr-runs.ts";
+import { type ImpactFact, impactsOn } from "./impact.ts";
 import { launchedFiles } from "./launch-record.ts";
 import { linkNote, parentTask } from "./parent-link.ts";
 import { readSessionLedger } from "./session-tail.ts";
@@ -28,7 +29,7 @@ export const SUBDIVIDE =
  * The read-only header of a child's `list` and `get`: the parent item's subject, status and check instructions, with its phase as this
  * session's witnessed runs (`runs`, `fails`) stand; and a note on the launch variables, if any. `undefined` for a list with no parent.
  */
-export async function parentHeader(session: string, state: TaskState, cwd: string, runs: readonly Witness[], fails: readonly Witness[]): Promise<string | undefined> {
+export async function parentHeader(session: string, state: TaskState, cwd: string, runs: readonly Witness[], fails: readonly Witness[], impacts: readonly ImpactFact[] = []): Promise<string | undefined> {
 	const note = linkNote(session);
 	const link = state.parent;
 	const lines: string[] = [];
@@ -39,7 +40,7 @@ export async function parentHeader(session: string, state: TaskState, cwd: strin
 			const { task } = found;
 			const uid = typeof task.uid === "string" ? ` ${clean(task.uid)}` : "";
 			lines.push(`Parent item #${task.id}${uid} [${task.status}] ${clean(task.subject)} (read-only, from ${clean(link.session)})`, `  ${SUBDIVIDE}`);
-			const facts = await checkFacts(task, runs, fails);
+			const facts = await checkFacts(task, runs, fails, impacts, true);
 			const block = facts && renderCheckBlock(task, facts, cwd);
 			// The child cannot record the parent's verdicts: its launcher does.
 			if (block) lines.push(...block.split("\n").filter((line) => !line.startsWith("  record:")).map((line) => `  ${line}`));
@@ -80,17 +81,19 @@ function linksTo(link: { session: string; item: string } | undefined, task: Task
  * launch hook recorded for the todo (`files`, launch-record.ts) are read, never paths in `metadata.herdr`, which any `todo` call may
  * rewrite; and only a file whose list links to this todo in `launcher`'s session counts.
  */
-export function childProof(task: Task | undefined, files: readonly string[], launcher: Launcher): { runs: Witness[]; fails: Witness[] } {
+export function childProof(task: Task | undefined, files: readonly string[], launcher: Launcher) {
 	const runs: Witness[] = [];
 	const fails: Witness[] = [];
-	if (!task) return { runs, fails };
+	const impacts: ImpactFact[] = [];
+	if (!task) return { runs, fails, impacts };
 	for (const file of files) {
 		const ledger = readSessionLedger(file);
 		if (typeof ledger === "string" || !linksTo(ledger.snapshot?.parent, task, launcher)) continue;
 		runs.push(...ledger.runs);
 		fails.push(...ledger.fails);
+		impacts.push(...ledger.impacts);
 	}
-	return { runs, fails };
+	return { runs, fails, impacts };
 }
 
 /** A session as the completion gate reads it: its branch, and its session file, which a child's link names. */
@@ -100,10 +103,13 @@ export type ProofSession = { sessionManager: { getSessionId(): string; getBranch
  * The runs a completion of `task` in `ctx`'s session is judged on, read lazily: the session's own witnessed runs, and those of the
  * children the launch hook recorded for it (Boss decision 7).
  */
-export function completionProof(ctx: ProofSession, task: Task | undefined): { runs: () => Witness[]; fails: () => Witness[] } {
+export function completionProof(ctx: ProofSession, task: Task | undefined) {
 	let kids: ReturnType<typeof childProof> | undefined;
 	const ofKids = () => (kids ??= childProof(task, launchedFiles(ctx, task?.uid), { file: ctx.sessionManager.getSessionFile?.(), session: ctx.sessionManager.getSessionId() }));
-	return { runs: () => [...witnessesOn(ctx), ...ofKids().runs], fails: () => [...failuresOn(ctx), ...ofKids().fails] };
+	return {
+		runs: () => [...witnessesOn(ctx), ...ofKids().runs], fails: () => [...failuresOn(ctx), ...ofKids().fails],
+		impacts: () => [...impactsOn(ctx), ...ofKids().impacts],
+	};
 }
 
 const MAX_RUNS = 8;
@@ -124,7 +130,7 @@ export async function childrenView(task: Task): Promise<string | undefined> {
 		const done = tasks.filter((t) => t.status === "completed").length;
 		lines.push(`${head}: ${tasks.length ? `${done}/${tasks.length} todos done` : "no todos (it works the item itself)"}`);
 		for (const t of tasks) {
-			const facts = await checkFacts(t, ledger.runs, ledger.fails);
+			const facts = await checkFacts(t, ledger.runs, ledger.fails, ledger.impacts);
 			lines.push(`  #${t.id} [${t.status}] ${clean(t.subject)}${facts ? ` (check ${facts.phase})` : ""}`);
 		}
 		const ran = [...ledger.runs.map((run) => ({ run, red: false })), ...ledger.fails.map((run) => ({ run, red: true }))]

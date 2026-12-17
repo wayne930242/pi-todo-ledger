@@ -11,6 +11,8 @@ import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { Task, TaskMutationParams, VerdictRecord } from "../tool/types.ts";
 import { commandsOf, type Requirement, requirementOf, runnerOutcome, verdictsPassed } from "./check.ts";
 import { redsSeen, runnerShows } from "./check-status.ts";
+import type { ImpactFact } from "./impact.ts";
+import { carried, reason as reuseReason, type Reused } from "./reuse.ts";
 import { declaresVoid, voidConflict } from "./void-completion.ts";
 import type { NamespaceValidator } from "./contract.ts";
 import { baseOf, commitOf, contains, GitReadError, unreadableRepo } from "./git-branch.ts";
@@ -139,6 +141,7 @@ export interface CompletionGaps {
 interface Proof {
 	runs: readonly Witness[];
 	fails: readonly Witness[];
+	impacts: readonly ImpactFact[];
 	records: readonly VerdictRecord[] | undefined;
 	/** The completing session: a run another session witnessed is a child's, launched on the todo (Boss decision 7). */
 	self?: string;
@@ -253,17 +256,23 @@ async function judgeRead(task: Task, req: Requirement, unrecorded: Requirement["
 	const head = await commitOf(binding.repo, `refs/heads/${binding.ref}`);
 	const cov = coverage(task.evidence ?? [], req.commands, runs, (h) => h.sha === head && h.ref === binding.ref && h.repo === binding.repo);
 	const shas = cov.tested;
-	const accept = (sha: string) => {
+	const accept = (sha: string, reused: Array<Reused | undefined> = []) => {
 		const used = cov.used(sha);
 		const child = (session: string) => proof.self !== undefined && session !== proof.self;
 		const checks = used.map((r) => `"${r.command}" on ${sha.slice(0, 12)}${r.checkout ? ` in ${r.checkout}` : ""}${child(r.session) ? ` by child session ${r.session.slice(0, 8)}` : ""}`);
 		const who = used.some((r) => child(r.session)) ? "witnessed runs of this session and the children it launched on it" : "runs this session witnessed";
-		report(sanitizeTerminalText(`#${task.id} completed on ${who}: ${checks.slice(0, MAX_LISTED).join("; ")}${checks.length > MAX_LISTED ? ` and ${checks.length - MAX_LISTED} more` : ""}.`));
+		const kept = reused.flatMap((r, i) => r ? [`"${req.commands[i]}" from ${r.from.slice(0, 12)} (run ${r.source.toolCallId} in ${child(r.source.session) ? "child " : ""}session ${r.source.session.slice(0, 8)}; ${reuseReason(r)})`] : []);
+		const direct = checks.length ? `${who}: ${checks.slice(0, MAX_LISTED).join("; ")}${checks.length > MAX_LISTED ? ` and ${checks.length - MAX_LISTED} more` : ""}` : sha.slice(0, 12);
+		report(sanitizeTerminalText(`#${task.id} completed on ${direct}${kept.length ? `; reused: ${kept.join("; ")}` : ""}.`));
 		return undefined;
 	};
 	const missingBase = `the repository has no base ${base.name} to show it merged`;
 	if (head) {
-		if (shas.includes(head)) {
+		// A carry only closes a gap on this head. Never add it to cov.tested, which also serves both merge rules.
+		const reuse = carried(task.uid, binding, head, req.commands, runs, proof.fails, proof.impacts);
+		const kept = req.commands.map((_, i) => cov.source(head, i) ? undefined : reuse[i]);
+		const left = req.commands.filter((_, i) => !cov.source(head, i) && !kept[i]);
+		if (!left.length) {
 			// Green on the head shows the check once each new command was seen failing first and every verdict is recorded.
 			const gaps: string[] = [];
 			const red = req.fresh.length ? await redsSeen(req, binding, head, proof.fails) : [];
@@ -275,7 +284,7 @@ async function judgeRead(task: Task, req: Requirement, unrecorded: Requirement["
 				gap({ red: lacking });
 				return `${who} is bound to ${branch}, whose head ${head} was witnessed green, but ${but}${but.endsWith(".") ? "" : "."}`;
 			}
-			return accept(head);
+			return accept(head, kept);
 		}
 		// Merged: the base holds the head and a tested commit of the branch's own work. A hand-made binding has no start.
 		const baseSha = base.sha;
@@ -283,7 +292,6 @@ async function judgeRead(task: Task, req: Requirement, unrecorded: Requirement["
 		const mergedWork = inBase && await ownWorkInBase(binding, shas, baseSha, head);
 		if (mergedWork) return accept(mergedWork);
 		const onHead = cov.misses.find((m) => head.startsWith(m.sha));
-		const left = cov.missing(head);
 		const seen = cov.parts && left.length < cov.parts.length
 			? `Its witnessed runs on that commit still lack the anchor's command ${left.map((p) => `"${p}"`).join(" and ")}; each command of the anchor must pass.`
 			: onHead
@@ -294,7 +302,7 @@ async function judgeRead(task: Task, req: Requirement, unrecorded: Requirement["
 		if (proof.gaps) {
 			// Each of these blocks too once the head is green; a red read that gives no answer leaves every `new` command lacking.
 			const red = req.fresh.length ? await redsSeen(req, binding, head, proof.fails).catch(() => req.commands.map(() => false)) : [];
-			gap({ commands: cov.missing(head), red: req.fresh.filter((i) => !red[i]).map((i) => req.commands[i]) });
+			gap({ commands: left, red: req.fresh.filter((i) => !red[i]).map((i) => req.commands[i]) });
 		}
 		return `${who} is bound to ${branch}, whose head is ${head}. ${seen}${merged} Run ${anchor} yourself in this session on the head ${head}; relayed results do not count. Run it on a clean checkout of the head; no matching hand-written evidence is needed. A failed or piped check does not count; a check longer than a bash call may take goes under MonitorCreate in this session, whose exit-0 finish counts the same.`;
 	}
@@ -381,6 +389,7 @@ export async function headEvidenceRefusal(
 	fails: () => readonly Witness[] = () => [],
 	self?: string,
 	gaps?: (gaps: CompletionGaps) => void,
+	impacts: () => readonly ImpactFact[] = () => [],
 ): Promise<string | undefined> {
 	if (op.kind === "create" && writer === "tool") {
 		for (const id of op.taskIds) {
@@ -420,7 +429,7 @@ export async function headEvidenceRefusal(
 	// may record a verdict.
 	const judged: Task = { ...next, anchor: prev.anchor, ...(prev.check ? { check: prev.check } : {}) };
 	if (!prev.check) delete judged.check;
-	const reason = binding ? await judge(judged, binding, { runs: runs(), fails: fails(), records: next.check?.recorded, ...(self === undefined ? {} : { self }), ...(gaps ? { gaps } : {}) }, report) : undefined;
+	const reason = binding ? await judge(judged, binding, { runs: runs(), fails: fails(), impacts: impacts(), records: next.check?.recorded, ...(self === undefined ? {} : { self }), ...(gaps ? { gaps } : {}) }, report) : undefined;
 	return reason && sanitizeTerminalText(reason);
 }
 

@@ -7,9 +7,11 @@
 
 import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import type { TodoSnapshotV1 } from "./contract.ts";
+import { bindingReceipts, LAUNCH_ENTRY_TYPE } from "./launch-record.ts";
+import { IMPACT, IMPACT_STOP, impactFacts, type ImpactFact } from "./impact.ts";
 import { DELTA_ENTRY_TYPE, SNAPSHOT_ENTRY_TYPE } from "./contract.ts";
 import { MAX_CHAIN_BYTES, replayChain, replayLedger } from "./delta.ts";
-import { isWitness, WITNESS_ENTRY_TYPE, WITNESS_FAIL_ENTRY_TYPE, type Witness } from "./witness.ts";
+import { ATTEMPT_ENTRY_TYPE, isWitness, WITNESS_ENTRY_TYPE, WITNESS_FAIL_ENTRY_TYPE, type Witness } from "./witness.ts";
 
 /** How far back to look for the tip. Only a delta in this window can extend the read by one bounded chain. */
 export const TAIL_LIMIT = 16 * 1024 * 1024;
@@ -93,6 +95,8 @@ export interface SessionLedger {
 	runs: Witness[];
 	/** Its own witnessed failing runs of `new` commands, oldest first. */
 	fails: Witness[];
+	impacts: ImpactFact[];
+	bindings: ReturnType<typeof bindingReceipts>;
 }
 
 /** What the incremental reads have cost so far: bytes read from journals, and lines parsed as JSON. */
@@ -116,7 +120,7 @@ interface Tail {
 
 const GUARD_BYTES = 64;
 const LEDGER_LINE = /"customType"\s*:\s*"todo\//;
-const LEDGER_TYPES = new Set<string>([SNAPSHOT_ENTRY_TYPE, DELTA_ENTRY_TYPE, WITNESS_ENTRY_TYPE, WITNESS_FAIL_ENTRY_TYPE]);
+const LEDGER_TYPES = new Set<string>([SNAPSHOT_ENTRY_TYPE, DELTA_ENTRY_TYPE, WITNESS_ENTRY_TYPE, WITNESS_FAIL_ENTRY_TYPE, LAUNCH_ENTRY_TYPE, ATTEMPT_ENTRY_TYPE, IMPACT, IMPACT_STOP]);
 /** pi writes an entry's `id` next to its `parentId`; a custom entry writes them after its data, others first. */
 const PAIR = /"id":"((?:[^"\\]|\\.)*)","parentId":(?:null|"((?:[^"\\]|\\.)*)")/g;
 const TYPE = /^\{"type":"([^"]+)"/;
@@ -208,7 +212,8 @@ function ledgerOf(file: string, tail: Tail): SessionLedger | string {
 	const header = tail.header;
 	const own = (type: string) => branch.flatMap((e) => (e.customType === type && isWitness(e.data) && e.data.session === header ? [e.data] : []));
 	const snapshot = replayLedger(branch)?.snapshot;
-	return { id: header, ...(snapshot ? { snapshot } : {}), runs: own(WITNESS_ENTRY_TYPE), fails: own(WITNESS_FAIL_ENTRY_TYPE) };
+	return { id: header, ...(snapshot ? { snapshot } : {}), runs: own(WITNESS_ENTRY_TYPE), fails: own(WITNESS_FAIL_ENTRY_TYPE),
+		impacts: impactFacts(header, branch), bindings: bindingReceipts(header, branch) };
 }
 
 /**

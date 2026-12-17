@@ -19,6 +19,7 @@ import { cachedGitReads, cleanAt, commitOf, commonDirOf, headAt, mapLimited, pat
 import { boundBranchOf, type CompletionGaps } from "./head-evidence.ts";
 import type { NamespaceRegistry } from "./namespaces.ts";
 import { completionProof } from "./nested-view.ts";
+import type { ImpactFact } from "./impact.ts";
 import { phaseSession } from "./phase-event.ts";
 import { normalize, type Witness } from "./witness.ts";
 
@@ -61,7 +62,7 @@ function sessionOf(session: string) {
  * Why `update { status: "completed" }` of `task` would be refused now, with what the refusing rule found lacking; `{}` when it would be
  * accepted. The same steps as the tool's commit boundary, up to the change guards.
  */
-async function completionRefusal(namespaces: NamespaceRegistry, session: string, before: TaskState, task: Task, runs: readonly Witness[], fails: readonly Witness[]): Promise<{ reason?: string; gaps?: CompletionGaps }> {
+async function completionRefusal(namespaces: NamespaceRegistry, session: string, before: TaskState, task: Task, runs: readonly Witness[], fails: readonly Witness[], impacts: readonly ImpactFact[]): Promise<{ reason?: string; gaps?: CompletionGaps }> {
 	const blocked = blockedWrite(session);
 	if (blocked) return { reason: blocked };
 	const input = { action: "update", id: task.id, status: "completed" } as TaskMutationParams;
@@ -69,7 +70,7 @@ async function completionRefusal(namespaces: NamespaceRegistry, session: string,
 	if (result.op.kind === "error") return { reason: result.op.message };
 	if (!changesState(result.op)) return {};
 	// A status-only update sets no check, so the directory the check-set rule reads is never used.
-	const verdict = await ledgerVerdict(namespaces, session, process.cwd(), input, before, result, "tool", () => runs, () => fails);
+	const verdict = await ledgerVerdict(namespaces, session, process.cwd(), input, before, result, "tool", () => runs, () => fails, () => impacts);
 	return verdict.refusal ? { reason: verdict.refusal, ...(verdict.gaps ? { gaps: verdict.gaps } : {}) } : {};
 }
 
@@ -118,11 +119,11 @@ async function reportOf(namespaces: NamespaceRegistry, session: string, before: 
 	const binding = boundBranchOf(task);
 	try {
 		const proof = completionProof(sessionOf(session), task);
-		const runs = proof.runs(), fails = proof.fails();
-		const facts = await checkFacts(task, runs, fails);
+		const runs = proof.runs(), fails = proof.fails(), impacts = proof.impacts();
+		const facts = await checkFacts(task, runs, fails, impacts, !!renderCwd);
 		let head = facts?.head;
 		if (binding && !facts) head = await commitOf(binding.repo, `refs/heads/${binding.ref}`).catch(() => undefined);
-		const { reason, gaps } = await completionRefusal(namespaces, session, before, task, runs, fails);
+		const { reason, gaps } = await completionRefusal(namespaces, session, before, task, runs, fails, impacts);
 		// A non-check refusal has no gaps; a merge exemption may complete without a green head. Neither is dispatch proof.
 		const rendered = renderCwd && facts && (reason === undefined ? facts.phase === "shown" : gaps)
 			? await dispatchBlock(task, facts, renderCwd) : undefined;

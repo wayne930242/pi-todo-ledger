@@ -10,6 +10,7 @@ import type { Task } from "../tool/types.ts";
 import { checkFacts, type Phase } from "./check-status.ts";
 import { CHANGED_EVENT, toChangedEvent } from "./contract.ts";
 import { mapLimited } from "./git-branch.ts";
+import { type ImpactFact, impactsOn } from "./impact.ts";
 import { failuresOn, type Witness, witnessesOn } from "./witness.ts";
 
 type Manager = { getSessionId(): string; getBranch(): Iterable<unknown>; getSessionFile?(): string | undefined };
@@ -36,12 +37,13 @@ export function forgetPhaseSession(session: string): void {
 export interface PhaseRuns {
 	runs?: () => readonly Witness[];
 	fails?: () => readonly Witness[];
+	impacts?: () => readonly ImpactFact[];
 }
 
 /** The phase of each task of `tasks` that has a uid, in list order. A git read that gives no answer leaves the phase it can show. */
-export async function phasesOf(tasks: readonly Task[], runs: readonly Witness[], fails: readonly Witness[]): Promise<Record<string, Phase>> {
+export async function phasesOf(tasks: readonly Task[], runs: readonly Witness[], fails: readonly Witness[], impacts: readonly ImpactFact[] = []): Promise<Record<string, Phase>> {
 	const keyed = tasks.filter((t): t is Task & { uid: string } => typeof t.uid === "string");
-	const phases = await mapLimited(keyed, async (t) => (await checkFacts(t, runs, fails))?.phase ?? "none");
+	const phases = await mapLimited(keyed, async (t) => (await checkFacts(t, runs, fails, impacts))?.phase ?? "none");
 	return Object.fromEntries(keyed.map((t, i) => [t.uid, phases[i]]));
 }
 
@@ -59,7 +61,8 @@ export function emitChanged(pi: ExtensionAPI, sessionId: string, state: TaskStat
 		try {
 			const runs = given.runs?.() ?? (ctx ? witnessesOn(ctx) : []);
 			const fails = given.fails?.() ?? (ctx ? failuresOn(ctx) : []);
-			event.phases = await phasesOf(picked, runs, fails);
+			const impacts = given.impacts?.() ?? (ctx ? impactsOn(ctx) : []);
+			event.phases = await phasesOf(picked, runs, fails, impacts);
 		} catch (error) {
 			console.warn(`[pi-todo-ledger] todo:changed without phases: ${error instanceof Error ? error.message : String(error)}`);
 		}

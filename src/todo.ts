@@ -20,6 +20,7 @@ import { readImport } from "./ledger/import-snapshot.ts";
 import type { TransferWriters } from "./ledger/transfer-writers.ts";
 import { transfer } from "./ledger/transfer.ts";
 import { failuresOn, witnessesOn } from "./ledger/witness.ts";
+import { impactsOn } from "./ledger/impact.ts";
 import { anchorChangeNote } from "./ledger/head-evidence.ts";
 import { checkChangeNotes, checksSet } from "./ledger/check-set.ts";
 import { checkFacts } from "./ledger/check-status.ts";
@@ -121,7 +122,7 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 				// children launched on it, read from their session files (Boss decision 7).
 				const target = action === "update" ? before.tasks.find((t) => t.id === input.id) : undefined;
 				const proof = completionProof(ctx, target);
-				const done = await finish(ctx, action, input, before, result, signal, undefined, undefined, "tool", proof.runs, proof.fails);
+				const done = await finish(ctx, action, input, before, result, signal, undefined, undefined, "tool", proof.runs, proof.fails, proof.impacts);
 				if (("isError" in done && done.isError) || done.details.error) return done;
 				const after = getState(sessionId);
 				const notes: string[] = [];
@@ -139,7 +140,7 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 				for (const id of shown) {
 					const task = after.tasks.find((t) => t.id === id);
 					const proof = completionProof(ctx, task);
-					const facts = task && (await checkFacts(task, proof.runs(), proof.fails()));
+					const facts = task && (await checkFacts(task, proof.runs(), proof.fails(), proof.impacts(), true));
 					const block = task && facts && renderCheckBlock(task, facts, ctx.cwd);
 					if (block) notes.push(block);
 				}
@@ -159,7 +160,7 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 					if (after.tasks.some((t) => label(t))) content = [{ type: "text" as const, text: formatContent(result.op, after, label) }, ...content.slice(1)];
 				}
 				// A child's list and get open with its parent item, read-only.
-				const header = result.op.kind === "list" || result.op.kind === "get" ? await parentHeader(sessionId, after, ctx.cwd, witnessesOn(ctx), failuresOn(ctx)) : undefined;
+				const header = result.op.kind === "list" || result.op.kind === "get" ? await parentHeader(sessionId, after, ctx.cwd, witnessesOn(ctx), failuresOn(ctx), impactsOn(ctx)) : undefined;
 				if (header) content = [{ type: "text" as const, text: header }, ...content];
 				return notes.length || content !== done.content ? { ...done, content: [...content, ...notes.map((text) => ({ type: "text" as const, text }))] } : done;
 			});

@@ -744,7 +744,7 @@ interface PhaseReport {
 
 - `session` is a session id of this process, and `items` the uids of its todos to report. A uid the list does not hold is left out of `items`; a session the process does not hold gives `{ items: {} }`. Deleted todos are reported, not completable.
 - `completable` is the answer of the function that judges a real completion: the reducer's transition rules, the namespace validators and the head-evidence rule, on the runs a completion counts (this session's witnessed runs and those of the children launched on the todo). It covers verdicts, `new` commands, runner outcomes, the merged-branch rules, the void rule, and a session whose writes are blocked after a failed journal recovery. A todo without a check is reported with `phase: "none"` and completable as that rule says. Change guards (`todo:guard`) are not asked, so a guard may ask from inside its own check; the ledger takes no session lock for the query.
-- `missing` comes from the same judgement: what the rule that refused the completion found lacking, and nothing when the todo is completable. A refused bound check lists its commands not witnessed green on the head, its `new` commands not seen failing, and its verdicts not recorded as passing; a runner check lists `runner` while its runner's passed outcome on the head is missing, and its unrecorded verdicts. A refusal for any other reason (no check on a branch with commits of its own, a repository that cannot be read, the void rule, a blocked session) leaves `missing` empty and says why in `reason`. `phase` is the check's phase, as `get` shows it. `missing.commands` and `missing.red` are byte for byte the stored entries of `check.commands` (for a legacy anchor, its code spans as written), without normalizing, rendering or a `cd` prefix, so a caller can quote them.
+- `missing` comes from the same judgement: what the rule that refused the completion found lacking, and nothing when the todo is completable. A refused bound check lists its commands without a pass or valid reuse on the head, its `new` commands not seen failing, and its verdicts not recorded as passing; a runner check lists `runner` while its runner's passed outcome on the head is missing, and its unrecorded verdicts. A refusal for any other reason (no check on a branch with commits of its own, a repository that cannot be read, the void rule, a blocked session) leaves `missing` empty and says why in `reason`. `phase` is the check's phase, as `get` shows it. `missing.commands` and `missing.red` are byte for byte the stored entries of `check.commands` (for a legacy anchor, its code spans as written), without normalizing, rendering or a `cd` prefix, so a caller can quote them.
 - Git reads are cached for 60 seconds, as the branch state `list` and `get` show; `fresh: true` reads git again and refreshes the cache. A cached answer may lag a commit made within that minute, so a caller about to close or complete a todo on the answer passes `fresh: true`. A git read that fails, or any other error while judging a todo, gives `completable: false` with `reason`; the promise never rejects.
 - `out` left `undefined` means no ledger answered (none loaded, `v` is another version), or the request was malformed: no `session` string, or `items` not an array of strings. A handler leaves an `out` already set alone.
 
@@ -781,7 +781,7 @@ None of these entries can satisfy a check, show a red run, change spend or lock 
 
 `verificationAttemptsOn(ctx)` in `src/ledger/witness.ts` reads the session's current branch, counting each call once across the three entry types.
 It reports `proof: "green"` for a passing witness and `proof: "red"` for a failing witness, without copying commands or output.
-To see which attempts a task uses, pass its `completionProof` runs and failures to `checkFacts`.
+To see which attempts a task uses, pass its `completionProof` runs, failures and impact facts to `checkFacts`.
 Each `green` or `red` slot is `false` or a reference `{ session, toolCallId }` to the witness that covers that command.
 Two commands, two tasks or a parent and child can refer to the same attempt without adding an execution.
 Older journals supply only the facts they recorded.
@@ -798,12 +798,18 @@ The project declares its analyzer in `.pi/ledger-impact.json` at the common ance
 { "v": 1, "command": "node tools/impact.mjs", "self": ["tools/", "package.json", "package-lock.json"] }
 ```
 
+Use a literal `./script`, an interpreter (`node`, `bun`, `python`, `python3`, `bash` or `sh`) and one script path, or a package script (`npm`, `pnpm` or `bun` followed by `run` and the script name).
 `self` must cover all code and configuration that determines the answer, including manifests, lockfiles and transitive dependencies.
+The ledger checks that the script file or root package manifest is among these tracked inputs and rejects symlinks.
+The project must account for any other inputs the analyzer loads.
 Use repository-relative paths, with a trailing slash for a directory.
 The declaration itself always counts.
 Neither the feature branch nor task metadata can nominate a new analyzer.
 The ledger checks the declaration and its dependencies against both S and T, using Git objects without grafts or replacements.
-It requires a launch binding, a clean checkout at the repository root, a full source commit on the branch and a linear path from S to H with no merge.
+It requires a `todo/launch` receipt with the original `binding` (the launch hook adds this field when it binds a branch), not just a snapshot with a `start`.
+A launch that predates these receipts still supports direct checks but cannot authorize reuse.
+The proof runs at the root of that clean worktree with no hidden index changes or history overlays.
+T must be at or before the launch, S at or after it, and H a strict descendant of S with no merge in between.
 
 After reviewing the project command, run it explicitly with `bash` or `MonitorCreate`:
 
@@ -812,15 +818,20 @@ node tools/impact.mjs --base 0123456789abcdef0123456789abcdef01234567 --part 'no
 ```
 
 Use one single-quoted `--part` per exact command of the same open check.
-Run a command containing a single quote again instead.
+Only literal command words qualify for reuse: letters, digits, `_`, `.`, `/`, `@`, `:`, `+`, `-` and, in arguments, `=`.
+Run quoted commands and direct `git`, `cd` or `sb` commands again instead.
 The project's analyzer must return zero only for commands it positively identifies as reusable and proves unaffected over the entire range.
 It must reject unknown inputs, commit-sensitive checks, independent checks and mandatory final gates, including on identical trees.
 A nonzero exit clears none of the listed commands: ask again for a smaller set or run the checks.
 A missing declaration, a changed dependency, an uncertain Git read or a checkout that changes during analysis supplies no proof.
 
 On success the ledger writes a custom `todo/impact` entry with the run's `v`, `session`, `toolCallId`, optional `monitorId`, `at`, `command`, `checkout`, `heads`, source `base`, `parts` and `declared: { at, command }` (T and the analyzer).
+`item` and `start` tie the entry to the task and the launch that established its binding.
 Only this session and [children launched on this item](#nested-ledger) can supply the two runs.
 The original check must match exactly, not just by prefix, and a later failed or uncertain check prevents reuse.
+A `todo/attempt` without a witness now includes `invalidates`, the SHA-256 digests of the matched command parts, not the command or its output.
+An older unscoped attempt rules out every earlier source.
+An unsuccessful analysis writes `todo/impact-stop` with the same digests for the requested parts: this invalidates earlier analyses, not the original runs, so the caller can ask again for a smaller set.
 The ledger keeps the original execution reference in `green` and identifies the source commit and analyzer run separately in `reused`.
 The check display and completion name the source and reason.
 There is no second hop: neither a proof for a different head nor a carried pass can prove the next head.

@@ -10,6 +10,8 @@ import type { RunnerOutcome, Task, VerdictRecord } from "../tool/types.ts";
 import { checkOf, isLocked, type Requirement, requirementOf, runnerOutcome, verdictsPassed } from "./check.ts";
 import { commitOf, contains, GitReadError } from "./git-branch.ts";
 import { type BoundBranch, boundBranchOf } from "./head-evidence.ts";
+import type { ImpactFact } from "./impact.ts";
+import { carried, carryHint, type Reused } from "./reuse.ts";
 import { attemptRef, type AttemptRef, checkRun, coverage, matchedParts, type Witness } from "./witness.ts";
 
 export type Phase = "none" | "draft" | "locked" | "armed" | "shown";
@@ -23,6 +25,9 @@ export interface CheckFacts {
 	readError?: string;
 	/** Per command: the witness adopted on this head, or false. The same call may serve several commands or tasks. */
 	green: Array<AttemptRef | false>;
+	/** The original execution stays in green. This is the separate reason it counts here. */
+	reused?: Array<Reused | undefined>;
+	carry?: string;
 	/** Per `new` command: the failing witness on the branch's own work, or false. */
 	red: Array<AttemptRef | false>;
 	/** Per verdict of the check: its latest record. */
@@ -72,7 +77,7 @@ export async function redsSeen(req: Requirement, binding: BoundBranch, head: str
 }
 
 /** The phase and its facts for `task`, or `undefined` when it has no check. */
-export async function checkFacts(task: Task, runs: readonly Witness[], fails: readonly Witness[]): Promise<CheckFacts | undefined> {
+export async function checkFacts(task: Task, runs: readonly Witness[], fails: readonly Witness[], impacts: readonly ImpactFact[] = [], suggest = false): Promise<CheckFacts | undefined> {
 	const read = checkOf(task);
 	const req = requirementOf(task);
 	if (!read || !req) return undefined;
@@ -92,8 +97,11 @@ export async function checkFacts(task: Task, runs: readonly Witness[], fails: re
 			else if (head) {
 				facts.head = head;
 				const cov = coverage([], req.commands, runs, (h) => h.sha === head && h.ref === binding.ref && h.repo === binding.repo);
-				facts.green = req.commands.map((_, i) => cov.source(head, i) ?? false);
+				const reused = carried(task.uid, binding, head, req.commands, runs, fails, impacts);
+				if (reused.some(Boolean)) facts.reused = req.commands.map((_, i) => cov.source(head, i) ? undefined : reused[i]);
+				facts.green = req.commands.map((_, i) => cov.source(head, i) ?? reused[i]?.source ?? false);
 				facts.red = await redsSeen(req, binding, head, fails);
+				if (suggest) facts.carry = await carryHint(binding, head, req.commands, req.commands.filter((_, i) => !facts.green[i]), runs, fails, impacts);
 			}
 		} catch (error) {
 			if (!(error instanceof GitReadError)) throw error;

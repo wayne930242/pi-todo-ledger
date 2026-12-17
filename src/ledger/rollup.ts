@@ -11,6 +11,7 @@ import { join, resolve } from "node:path";
 import type { TaskState } from "../state/state.ts";
 import { getState } from "../state/store.ts";
 import { checkFacts } from "./check-status.ts";
+import { impactsOn } from "./impact.ts";
 import { parentTask, parentUid } from "./parent-link.ts";
 import { isRollup, type Rollup, rollupRoot, sessionFileOf } from "./rollup-read.ts";
 import { failuresOn, witnessesOn } from "./witness.ts";
@@ -43,7 +44,7 @@ async function rollupOf(session: string): Promise<{ uid: string; rollup: Rollup 
 	// again, nor while the parent's list cannot be read.
 	if (!("task" in found) || found.task.status === "completed" || found.task.status === "deleted") return undefined;
 	const ctx = { sessionManager: known.manager };
-	const facts = await checkFacts(found.task, witnessesOn(ctx), failuresOn(ctx));
+	const facts = await checkFacts(found.task, witnessesOn(ctx), failuresOn(ctx), impactsOn(ctx));
 	const tasks = state.tasks.filter((t) => t.status !== "deleted");
 	return {
 		uid,

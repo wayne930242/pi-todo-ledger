@@ -6,6 +6,7 @@ import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { Task } from "../tool/types.ts";
 import { checkOf, requirementOf } from "./check.ts";
 import type { CheckFacts } from "./check-status.ts";
+import { reason } from "./reuse.ts";
 
 const PAD = "          ";
 
@@ -39,10 +40,13 @@ export function renderCheckBlock(task: Task, facts: CheckFacts, cwd: string, lau
 		list("run:", req.commands.map((command, i) => {
 			const marks: string[] = [];
 			if (req.fresh.includes(i)) marks.push(facts.red[i] ? "new: red seen" : "new: run it failing first");
-			if (facts.green[i]) marks.push("green on head");
+			const kept = facts.reused?.[i];
+			if (kept) marks.push(`reused from ${kept.from.slice(0, 12)} (${clean(reason(kept))})`);
+			else if (facts.green[i]) marks.push("green on head");
 			return `${clean(command)}${marks.length ? `  [${marks.join("; ")}]` : ""}`;
 		}));
 		const dir = facts.binding?.worktree ?? (facts.binding ? `a checkout of ${facts.binding.ref}` : binds ? launch : cwd);
+		if (facts.carry) lines.push(`  carry:  ${clean(facts.carry)}`, `${PAD}Review the project analyzer before running it. Exit 0 carries these checks; otherwise list fewer parts or run them.`);
 		const reuse = facts.green.some(Boolean);
 		if (reuse) lines.push("  reuse:  do not repeat green runs while this head stays clean and unchanged.");
 		lines.push(
