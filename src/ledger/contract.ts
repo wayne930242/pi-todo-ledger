@@ -63,6 +63,21 @@ export interface TodoChangedEventV1 {
 	phases?: Record<string, Phase>;
 }
 
+/** Preflight notification only. A listener cannot turn this into a witness. */
+export const ATTEMPT_EVENT = "todo:attempt";
+export interface AttemptEvent {
+	v: 1;
+	session: string;
+	sessionFile?: string;
+	toolCallId: string;
+	tool: "bash" | "MonitorCreate";
+	command: string;
+	core: string;
+	checkout: string;
+	head: string;
+	serves: Array<{ uid: string; own: true; children: string[] } | { uid: string; own: false; parentFile: string }>;
+}
+
 /** Payload of `todo:ready`. */
 export interface TodoReadyEventV1 {
 	v: 1;

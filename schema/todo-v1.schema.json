@@ -240,6 +240,32 @@
         }
       }
     },
+    "attemptEvent": {
+      "title": "todo:attempt preflight notification",
+      "type": "object",
+      "required": ["v", "session", "toolCallId", "tool", "command", "core", "checkout", "head", "serves"],
+      "properties": {
+        "v": { "const": 1 },
+        "session": { "type": "string", "minLength": 1 },
+        "sessionFile": { "type": "string", "minLength": 1 },
+        "toolCallId": { "type": "string", "minLength": 1 },
+        "tool": { "enum": ["bash", "MonitorCreate"] },
+        "command": { "type": "string", "minLength": 1 },
+        "core": { "type": "string", "minLength": 1 },
+        "checkout": { "type": "string", "minLength": 1 },
+        "head": { "type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$" },
+        "serves": {
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object", "required": ["uid", "own"],
+            "properties": { "uid": { "$ref": "#/$defs/task/properties/uid" }, "own": { "type": "boolean" } },
+            "if": { "properties": { "own": { "const": true } } },
+            "then": { "required": ["children"], "properties": { "children": { "type": "array", "items": { "type": "string", "minLength": 1 } } } },
+            "else": { "required": ["parentFile"], "properties": { "parentFile": { "type": "string", "minLength": 1 } } }
+          }
+        }
+      }
+    },
     "readyEvent": {
       "title": "todo:ready payload",
       "description": "Emitted on pi.events when the todo extension loads; namespace owners register again on it.",

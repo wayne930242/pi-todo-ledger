@@ -22,7 +22,9 @@ import { resolve } from "node:path";
 import type { ExtensionAPI, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { getState, listGeneration, sid } from "../state/store.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
-import { cleanAt, commitOf, commonDirOf, GitReadError, headAt, statusAt } from "./git-branch.ts";
+import { cleanAt, commitOf, commonDirOf, GitReadError, headAt, pathIdentity, statusAt } from "./git-branch.ts";
+import { ATTEMPT_EVENT, type AttemptEvent } from "./contract.ts";
+import { launchedFiles } from "./launch-record.ts";
 import { commandsOf, requirementOf } from "./check.ts";
 import { unwrapHeavy } from "./sb-wrapper.ts";
 import { openParentTask } from "./parent-link.ts";
@@ -39,6 +41,8 @@ const record = (x: unknown): x is Record<string, unknown> => typeof x === "objec
 interface Attempt extends AttemptRef {
 	command: string;
 	checkout: Capture | Note | undefined;
+	matches: OpenAnchor[];
+	core: string;
 	/** The monitor input object, which sb's guard may rewrite in place after the ledger read it. */
 	monitor?: { command?: unknown };
 	monitorId?: string;
@@ -72,6 +76,8 @@ interface Note {
 }
 
 interface OpenAnchor {
+	uid?: string;
+	parentFile?: string;
 	binding: BoundBranch;
 	parts: string[];
 	/** The parts written for this todo (`check.new`), which a failing run may show red. */
@@ -90,7 +96,7 @@ function openAnchors(session: string): OpenAnchor[] {
 		const parts = binding && commandsOf(task);
 		if (!binding || !parts) return [];
 		const req = requirementOf(task);
-		return [{ binding, parts, fresh: req ? req.fresh.map((i) => req.commands[i]) : [] }];
+		return [{ uid: task.uid, parentFile: task === parent ? state.parent?.session : undefined, binding, parts, fresh: req ? req.fresh.map((i) => req.commands[i]) : [] }];
 	});
 }
 
@@ -155,7 +161,9 @@ async function declared(session: string, cwd: string, toolCallId: string, comman
 	}
 	const bindings = openBindings(anchors, run);
 	if (!Array.isArray(bindings)) return bindings;
-	return { session, toolCallId, command, checkout: await capture(cwd, run, bindings, freshBindings(anchors, run)) };
+	const checkout = await capture(cwd, run, bindings, freshBindings(anchors, run));
+	const matches = anchors.filter(({ parts }) => "hits" in matchSteps(run, parts));
+	return { session, toolCallId, command, checkout, matches, core: run.steps.map(s => s.core).join(" && ") };
 }
 
 async function capture(cwd: string, run: CheckRun, bindings: BoundBranch[], fresh: BoundBranch[]): Promise<Capture | Note | undefined> {
@@ -296,6 +304,29 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 		}
 		calls.set(event.toolCallId, read);
 		pending.set(session, calls);
+		if ("note" in read || !read.checkout || "note" in read.checkout) return;
+		const { bindings, dir, head } = read.checkout;
+		const serves: AttemptEvent["serves"] = [];
+		for (const { uid, binding, parentFile } of read.matches) {
+			if (!uid || !bindings.some(b => b.ref === binding.ref && b.repo === binding.repo)) continue;
+			serves.push(parentFile ? { uid, own: false, parentFile } : { uid, own: true, children: launchedFiles(ctx, uid) });
+		}
+		if (!serves.length) return;
+		const sessionFile = ctx.sessionManager.getSessionFile?.();
+		pi.events.emit(ATTEMPT_EVENT, {
+			v: 1, session, ...(sessionFile ? { sessionFile } : {}), toolCallId: read.toolCallId, tool: read.monitor ? MONITOR_TOOL : "bash",
+			command: read.command, core: read.core, checkout: pathIdentity(dir), head, serves,
+		} satisfies AttemptEvent);
+	});
+	// Blocked preflights have no tool_result. Retire them before a sibling emits monitor:started.
+	pi.on("tool_execution_end", (event, ctx) => {
+		if (event.toolName !== "bash" && event.toolName !== MONITOR_TOOL) return;
+		const session = sid(ctx), calls = pending.get(session);
+		const read = calls?.get(event.toolCallId);
+		if (!read || !calls) return;
+		calls.delete(event.toolCallId);
+		if (!calls.size) pending.delete(session);
+		if (!("note" in read)) unproved(read, { outcome: "unknown" });
 	});
 	const interrupted = (session: string) => {
 		const calls = pending.get(session);

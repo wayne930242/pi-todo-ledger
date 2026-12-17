@@ -113,7 +113,7 @@ A verdict passes when its latest record, matched by `kind` and `text`, says `pas
 | `draft` | A check that is not locked. |
 | `locked` | Locked, and a `new` command still lacks its failing run. |
 | `armed` | Locked, and every `new` command was seen failing (or there is none). |
-| `shown` | Armed, every command witnessed green on the bound head, and every verdict recorded as passing. |
+| `shown` | Armed, every command green on the bound head or covered by [project impact proof](#project-impact-proof-todoimpact), and every verdict recorded as passing. |
 
 A failing run of a `new` command counts on a commit that descends from the binding's `start` without being it and is an ancestor of the bound head (or is the head), so a red-test commit before the fix commit shows it. A binding made by hand has no `start`: there any ancestor of the head counts.
 Only a task bound to a branch can show its commands; an unbound task's phase stops at `armed` while it has commands.
@@ -301,6 +301,36 @@ const { phases } = data as { phases?: Record<string, "none" | "draft" | "locked"
 
 The payload is open for extension: later releases add keys beside `v`, `sessionId`, `tasks` and `phases` (pi-straw-boss will add a structured `waits`), and readers ignore the keys they do not know. `v` is its only version field. The ledger itself listens to no `todo:changed`.
 The payload matches `$defs/changedEvent` in the schema.
+
+### Event `todo:attempt`
+
+The ledger emits this notification on `pi.events` once per reserved call during `tool_call`, before a later handler may wrap or block it.
+It describes a declared check on a clean bound head, not a result or a grant of authority.
+A diagnostic, a wrapper the ledger saw first, a red-only capture or a task without a uid cannot supply a match.
+
+```ts
+interface AttemptEvent {
+  v: 1;
+  session: string;
+  sessionFile?: string;
+  toolCallId: string;
+  tool: "bash" | "MonitorCreate";
+  command: string;
+  core: string;
+  checkout: string;
+  head: string;
+  serves: Array<
+    | { uid: string; own: true; children: string[] }
+    | { uid: string; own: false; parentFile: string }
+  >;
+}
+```
+
+`command` is the original input, `core` the steps' words joined with ` && ` after setting aside the leading directory change, head pin and redirections.
+`checkout` is the resolved directory and `head` the full commit id.
+`serves` names only matching tasks, with child session files from `todo/launch` or the parent file from the child's link.
+The event contains no output and requires no listener.
+If a guard blocks a call, `tool_execution_end` retires it as `unknown` unless its result or monitor start already took it out of the pending calls.
 
 ### Events `todo:move-capable` and `todo:move` (reply slots)
 
@@ -620,7 +650,7 @@ An `update` that moves a bound todo to `completed` reads the branch, after the n
 - A todo with no check (and no anchor) completes only while its branch has no commits of its own since the binding's `start`: its head is the start or an ancestor of it. The result says it completed without a check. A binding made by hand has no `start`, so its todo needs a check.
 - A todo whose check has commands commits only if one of these holds:
 
-1. The branch exists and the session, or a child launched on the todo ([Nested ledger](#nested-ledger)), witnessed every command of the check on its current head, each `new` command was seen failing first (see [Task check](#task-check)), and every verdict is recorded as passing. A witness for this binding (`repo`, `ref`, full head sha) needs no hand-written evidence. An explicit passing entry can also identify a witnessed run on the same commit, as below.
+1. The branch exists and the session, or a child launched on the todo ([Nested ledger](#nested-ledger)), witnessed every command of the check on its current head or supplied [project impact proof](#project-impact-proof-todoimpact) for an earlier pass, each `new` command was seen failing first (see [Task check](#task-check)), and every verdict is recorded as passing. A witness for this binding (`repo`, `ref`, full head sha) needs no hand-written evidence. An explicit passing entry can also identify a witnessed run on the same commit, as below.
 2. The branch exists, the base holds its head (`git merge-base --is-ancestor`), and the base holds a tested commit of the branch's own work, defined below.
 3. The branch no longer exists (deleted after a merge), and the base holds a tested commit of the branch's own work.
 
@@ -721,7 +751,7 @@ interface PhaseReport {
 **Dispatch.** A launcher can ask for the current instructions by passing `fresh: true` and `renderCwd`, the absolute path of the child's checkout.
 The ledger returns `rendered` only for an open, bound command check when it can confirm the checkout, repository, named branch, head and clean working tree.
 It uses the same check facts as `get`, including the [direct children's witnesses](#nested-ledger).
-Skip commands marked `green on head` only while that checkout stays clean and on that commit.
+Skip commands marked `green on head` or `reused from` only while that checkout stays clean and on that commit.
 A missing red run or verdict still needs attention.
 
 The extra fields are optional in v1.
@@ -755,6 +785,47 @@ To see which attempts a task uses, pass its `completionProof` runs and failures 
 Each `green` or `red` slot is `false` or a reference `{ session, toolCallId }` to the witness that covers that command.
 Two commands, two tasks or a parent and child can refer to the same attempt without adding an execution.
 Older journals supply only the facts they recorded.
+
+### Project impact proof (`todo/impact`)
+
+A direct passing run on S can cover one command on H under completion rule 1 only when the project proves that this command is eligible and none of its inputs changed.
+Equal trees alone do not show this: `git log -1` reads the commit itself.
+The ledger never invokes the analyzer or infers independence from file names.
+
+The project declares its analyzer in `.pi/ledger-impact.json` at the common ancestor T of H and the project's base branch (at most 16 KiB):
+
+```json
+{ "v": 1, "command": "node tools/impact.mjs", "self": ["tools/", "package.json", "package-lock.json"] }
+```
+
+`self` must cover all code and configuration that determines the answer, including manifests, lockfiles and transitive dependencies.
+Use repository-relative paths, with a trailing slash for a directory.
+The declaration itself always counts.
+Neither the feature branch nor task metadata can nominate a new analyzer.
+The ledger checks the declaration and its dependencies against both S and T, using Git objects without grafts or replacements.
+It requires a launch binding, a clean checkout at the repository root, a full source commit on the branch and a linear path from S to H with no merge.
+
+After reviewing the project command, run it explicitly with `bash` or `MonitorCreate`:
+
+```sh
+node tools/impact.mjs --base 0123456789abcdef0123456789abcdef01234567 --part 'node --test tests/a.test.js' --part 'node --test tests/b.test.js'
+```
+
+Use one single-quoted `--part` per exact command of the same open check.
+Run a command containing a single quote again instead.
+The project's analyzer must return zero only for commands it positively identifies as reusable and proves unaffected over the entire range.
+It must reject unknown inputs, commit-sensitive checks, independent checks and mandatory final gates, including on identical trees.
+A nonzero exit clears none of the listed commands: ask again for a smaller set or run the checks.
+A missing declaration, a changed dependency, an uncertain Git read or a checkout that changes during analysis supplies no proof.
+
+On success the ledger writes a custom `todo/impact` entry with the run's `v`, `session`, `toolCallId`, optional `monitorId`, `at`, `command`, `checkout`, `heads`, source `base`, `parts` and `declared: { at, command }` (T and the analyzer).
+Only this session and [children launched on this item](#nested-ledger) can supply the two runs.
+The original check must match exactly, not just by prefix, and a later failed or uncertain check prevents reuse.
+The ledger keeps the original execution reference in `green` and identifies the source commit and analyzer run separately in `reused`.
+The check display and completion name the source and reason.
+There is no second hop: neither a proof for a different head nor a carried pass can prove the next head.
+No task field, `evidence` entry or notification supplies this proof.
+The analyzer never supplies a failing run, a verdict, a runner outcome or a tested commit for the merge rules.
 
 ### Witnessed runs (`todo/witness`)
 
