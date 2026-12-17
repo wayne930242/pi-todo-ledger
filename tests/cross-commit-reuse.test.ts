@@ -99,7 +99,7 @@ test("F003: npm hint forwards every argument and only forwarded proofs survive j
 	commit();
 	const proof = carry(start, A, B).replace(ANALYZER, `${npmAnalyzer} --`);
 	const rendered = (await phase()).rendered;
-	assert.ok(rendered?.includes(proof), rendered);
+	assert.ok(rendered?.includes(proof), rendered ?? "missing npm hint");
 	await run(proof);
 	assert.deepEqual(JSON.parse(readFileSync(join(wt, "../argv.json"), "utf8")), ["--base", start, "--part", A, "--part", B]);
 	assert.deepEqual((await phase()).missing.commands, []);
@@ -120,6 +120,9 @@ test("F003: npm exit zero without forwarding flags cannot carry checks", async t
 
 test("F003: only npm consumes a forwarding separator", () => {
 	const base = "a".repeat(40);
+	for (const prefix of [npmAnalyzer, `${npmAnalyzer} -- --`, "npm run --silent --"]) {
+		assert.equal(impactRequest(checkRun(carry(base, A).replace(ANALYZER, prefix))!), undefined, prefix);
+	}
 	for (const analyzer of [ANALYZER, "pnpm run impact", "bun run impact", npmAnalyzer]) {
 		const prefix = analyzer === npmAnalyzer ? `${analyzer} --` : analyzer;
 		const run = checkRun(carry(base, A, B).replace(ANALYZER, prefix))!;

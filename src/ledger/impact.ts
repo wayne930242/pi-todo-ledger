@@ -1,7 +1,7 @@
 /** Impact analysis is not a check run. Keep its identity separate at both journal boundaries. */
 import { createHash } from "node:crypto";
-import { commitId, type Declaration } from "./impact-git.ts";
-import { ATTEMPT_ENTRY_TYPE, type AttemptRef, type CheckRun, isWitness, normalize, type Witness } from "./witness.ts";
+import { commitId, type Declaration, npmScript } from "./impact-git.ts";
+import { ATTEMPT_ENTRY_TYPE, type AttemptRef, checkRun, type CheckRun, isWitness, normalize, type Witness } from "./witness.ts";
 
 export const IMPACT = "todo/impact";
 export const IMPACT_STOP = "todo/impact-stop";
@@ -12,19 +12,25 @@ export interface ImpactRequest {
 	analyzer: string;
 }
 
+/** npm consumes the separator; it belongs to the invocation, not the trusted declaration. */
+export const impactPrefix = (analyzer: string) => npmScript(analyzer) ? `${analyzer} --` : analyzer;
+
 /** No prefix matches, expansions, alternates, duplicate flags or concatenated quotes in the protocol. */
 export function impactRequest(run: CheckRun): ImpactRequest | undefined {
 	if (run.steps.length !== 1 || run.pin) return;
 	const { words } = run.steps[0];
 	const at = words.indexOf("--base");
 	if (at < 1 || !words[at + 1] || !commitId(words[at + 1])) return;
+	const prefix = words.slice(0, at).join(" ");
+	const analyzer = words[0] === "npm" ? words.slice(0, at - 1).join(" ") : prefix;
+	if (prefix !== impactPrefix(analyzer)) return;
 	const parts: string[] = [];
 	for (let i = at + 2; i < words.length; i += 2) {
 		const part = /^'([^'\r\n]+)'$/.exec(words[i + 1] ?? "")?.[1];
 		if (words[i] !== "--part" || !part || normalize(part) !== part || parts.includes(part)) return;
 		parts.push(part);
 	}
-	return parts.length ? { analyzer: words.slice(0, at).join(" "), base: words[at + 1], parts } : undefined;
+	return parts.length ? { analyzer, base: words[at + 1], parts } : undefined;
 }
 
 export interface Certificate {
@@ -60,6 +66,12 @@ export function impactFacts(session: string, entries: Iterable<unknown>): Impact
 			typeof d.item === "string" && typeof d.start === "string" && typeof d.base === "string" && commitId(d.base) &&
 			Array.isArray(d.parts) && d.parts.every(p => typeof p === "string") && record(d.declared) &&
 			typeof d.declared.at === "string" && commitId(d.declared.at) && typeof d.declared.command === "string") {
+			// Older journals could certify npm calls whose flags never reached the script.
+			const run = checkRun(d.command);
+			const request = run && impactRequest(run);
+			const parts = d.parts;
+			if (!request || request.analyzer !== d.declared.command || request.base !== d.base ||
+				request.parts.length !== parts.length || request.parts.some((p, i) => p !== parts[i])) continue;
 			facts.push({ ...d, item: d.item, start: d.start, base: d.base, parts: d.parts, declared: { at: d.declared.at, command: d.declared.command } });
 		}
 	}

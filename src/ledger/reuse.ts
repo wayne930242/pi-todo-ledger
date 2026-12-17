@@ -1,6 +1,6 @@
 /** A carry is a join of two real calls. It never becomes a witness that can feed another carry. */
 import type { BoundBranch } from "./head-evidence.ts";
-import { type Impact, type ImpactFact, partKey } from "./impact.ts";
+import { type Impact, type ImpactFact, impactPrefix, partKey } from "./impact.ts";
 import { pathIdentity } from "./git-branch.ts";
 import { policyFor } from "./impact-git.ts";
 import { attemptRef, type AttemptRef, checkRun, matchedParts, MAX_WITNESSED_COMMAND, type Witness } from "./witness.ts";
@@ -63,7 +63,7 @@ export async function carryHint(binding: BoundBranch, head: string, parts: strin
 	const declaration = await policyFor(binding, head, sha);
 	if (typeof declaration === "string") return;
 	const args = candidates.filter(c => c.sha === sha).map(c => `--part '${c.part}'`).join(" ");
-	const command = `${declaration.command} --base ${sha} ${args}`;
+	const command = `${impactPrefix(declaration.command)} --base ${sha} ${args}`;
 	if (command.length <= MAX_WITNESSED_COMMAND) return sha === head ? `after a fix commit: ${command}` : command;
 }
 

@@ -22,10 +22,11 @@ async function git(dir: string, ...args: string[]): Promise<string> {
 }
 
 export interface Declaration { at: string; command: string }
+export const npmScript = (command: string) => /^npm run [\w:@+][\w:@+-]*$/.test(command);
 
 /** The entry point cannot be left out of self. Package scripts take their definition from the root manifest. */
 function entryPoint(command: string): string | undefined {
-	if (/^(?:npm|pnpm|bun) run [\w:@+-]+$/.test(command)) return "package.json";
+	if (npmScript(command) || /^(?:pnpm|bun) run [\w:@+-]+$/.test(command)) return "package.json";
 	const script = /^(?:(?:node|bun|python3?|bash|sh) (?:\.\/)?|\.\/)([\w./@+-]+)$/.exec(command)?.[1];
 	return script && !script.startsWith("-") && allowedPath(script) ? script : undefined;
 }
