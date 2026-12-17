@@ -4,7 +4,8 @@ import { readFileSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { getState } from "../src/state/store.ts";
-import { witnessesOn } from "../src/ledger/witness.ts";
+import { impactFacts, impactRequest } from "../src/ledger/impact.ts";
+import { checkRun, witnessesOn } from "../src/ledger/witness.ts";
 import type { PhaseReport } from "../src/ledger/phase-query.ts";
 import { load, text, type Harness, type ToolResult } from "./harness.ts";
 import { project } from "./impact-worktree.ts";
@@ -80,6 +81,50 @@ test("actual dependency analysis across authorized journals: run A B C, fix C, p
 	const done = await complete(parent);
 	assert.ok(!done.isError, text(done));
 	for (const fact of [A, B, C, base.slice(0, 12), "unaffected", ANALYZER, start.slice(0, 12), "call-4", child.sessionId.slice(0, 8)]) assert.ok(text(done).includes(fact), text(done));
+});
+
+const npmAnalyzer = "npm run impact:check";
+const npmFiles = {
+	...files,
+	[DECL]: JSON.stringify({ v: 1, command: npmAnalyzer, self: ["tools/", "package.json"] }),
+	"package.json": JSON.stringify({ type: "module", scripts: { "impact:check": ANALYZER } }),
+	[SCRIPT]: `import { writeFileSync } from "node:fs";
+		writeFileSync("../argv.json", JSON.stringify(process.argv.slice(2)));`,
+};
+
+test("F003: npm hint forwards every argument and only forwarded proofs survive journal replay", async t => {
+	const { child, wt, run, start, commit, phase } = await setup(t, [A, B], {}, npmFiles);
+	await run(A);
+	await run(B);
+	commit();
+	const proof = carry(start, A, B).replace(ANALYZER, `${npmAnalyzer} --`);
+	const rendered = (await phase()).rendered;
+	assert.ok(rendered?.includes(proof), rendered);
+	await run(proof);
+	assert.deepEqual(JSON.parse(readFileSync(join(wt, "../argv.json"), "utf8")), ["--base", start, "--part", A, "--part", B]);
+	assert.deepEqual((await phase()).missing.commands, []);
+	const [entry] = impacts(child) as { data: { command: string } }[];
+	const legacy = { ...entry, data: { ...entry.data, command: proof.replace(" -- --base", " --base") } };
+	assert.deepEqual(impactFacts(child.sessionId, [legacy]), []);
+});
+
+test("F003: npm exit zero without forwarding flags cannot carry checks", async t => {
+	const { child, run, start, commit, phase } = await setup(t, [A, B], {}, npmFiles);
+	await run(A);
+	await run(B);
+	commit();
+	await run(carry(start, A, B).replace(ANALYZER, npmAnalyzer));
+	assert.equal(impacts(child).length, 0);
+	assert.deepEqual((await phase()).missing.commands, [A, B]);
+});
+
+test("F003: only npm consumes a forwarding separator", () => {
+	const base = "a".repeat(40);
+	for (const analyzer of [ANALYZER, "pnpm run impact", "bun run impact", npmAnalyzer]) {
+		const prefix = analyzer === npmAnalyzer ? `${analyzer} --` : analyzer;
+		const run = checkRun(carry(base, A, B).replace(ANALYZER, prefix))!;
+		assert.deepEqual(impactRequest(run), { analyzer, base, parts: [A, B] });
+	}
 });
 
 test("shared import and literal data reads, no partial success, no chain", async t => {
