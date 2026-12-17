@@ -10,7 +10,7 @@ import type { RunnerOutcome, Task, VerdictRecord } from "../tool/types.ts";
 import { checkOf, isLocked, type Requirement, requirementOf, runnerOutcome, verdictsPassed } from "./check.ts";
 import { commitOf, contains, GitReadError } from "./git-branch.ts";
 import { type BoundBranch, boundBranchOf } from "./head-evidence.ts";
-import { checkRun, coverage, matchedParts, type Witness } from "./witness.ts";
+import { checkRun, coverage, matchedParts, ROTATED, type Witness } from "./witness.ts";
 
 export type Phase = "none" | "draft" | "locked" | "armed" | "shown";
 
@@ -91,10 +91,12 @@ export async function checkFacts(task: Task, runs: readonly Witness[], fails: re
 			if (head && req.runner) facts.head = head;
 			else if (head) {
 				facts.head = head;
-				const cov = coverage([], req.commands, runs, (h) => h.sha === head && h.ref === binding.ref && h.repo === binding.repo);
+				// A change event may carry the runs the pre-update task was judged on.
+				const eligible = (run: Witness) => run[ROTATED]?.matches(task) ?? true;
+				const cov = coverage([], req.commands, runs.filter(eligible), (h) => h.sha === head && h.ref === binding.ref && h.repo === binding.repo);
 				const left = cov.missing(head);
 				facts.green = req.commands.map((c) => !left.includes(c));
-				facts.red = await redsSeen(req, binding, head, fails);
+				facts.red = await redsSeen(req, binding, head, fails.filter(eligible));
 			}
 		} catch (error) {
 			if (!(error instanceof GitReadError)) throw error;

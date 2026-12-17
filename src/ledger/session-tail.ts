@@ -7,7 +7,7 @@
 
 import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import type { TodoSnapshotV1 } from "./contract.ts";
-import { DELTA_ENTRY_TYPE, SNAPSHOT_ENTRY_TYPE } from "./contract.ts";
+import { DELTA_ENTRY_TYPE } from "./contract.ts";
 import { MAX_CHAIN_BYTES, replayChain, replayLedger } from "./delta.ts";
 import { isWitness, WITNESS_ENTRY_TYPE, WITNESS_FAIL_ENTRY_TYPE, type Witness } from "./witness.ts";
 
@@ -116,7 +116,6 @@ interface Tail {
 
 const GUARD_BYTES = 64;
 const LEDGER_LINE = /"customType"\s*:\s*"todo\//;
-const LEDGER_TYPES = new Set<string>([SNAPSHOT_ENTRY_TYPE, DELTA_ENTRY_TYPE, WITNESS_ENTRY_TYPE, WITNESS_FAIL_ENTRY_TYPE]);
 /** pi writes an entry's `id` next to its `parentId`; a custom entry writes them after its data, others first. */
 const PAIR = /"id":"((?:[^"\\]|\\.)*)","parentId":(?:null|"((?:[^"\\]|\\.)*)")/g;
 const TYPE = /^\{"type":"([^"]+)"/;
@@ -139,7 +138,7 @@ function parseLine(line: string): Slim | undefined {
 		tailStats.parsed++;
 		const entry = JSON.parse(line) as Slim;
 		if (typeof entry?.id !== "string" || !entry.id) return undefined;
-		const kept = entry.type === "custom" && entry.customType && LEDGER_TYPES.has(entry.customType);
+		const kept = entry.type === "custom" && typeof entry.customType === "string" && entry.customType.startsWith("todo/");
 		return { type: entry.type, id: entry.id, parentId: entry.parentId ?? null, ...(kept ? { customType: entry.customType, data: entry.data } : {}) };
 	} catch {
 		return undefined; // Pi skips a malformed line too.
@@ -226,7 +225,7 @@ export function readSessionLedger(file: string): SessionLedger | string {
 	try {
 		fd = openSync(file, "r");
 		const { ino } = fstatSync(fd);
-		const tail: Tail = known && appended(known, fd, ino, stamp.size) ? known : { ino, offset: 0, guard: Buffer.alloc(0), entries: new Map(), stamp, ledger: "" };
+		const tail: Tail = known && stamp.size > known.offset && appended(known, fd, ino, stamp.size) ? known : { ino, offset: 0, guard: Buffer.alloc(0), entries: new Map(), stamp, ledger: "" };
 		readOn(tail, fd, stamp.size);
 		tail.stamp = stamp;
 		tail.ledger = ledgerOf(file, tail);
@@ -237,5 +236,39 @@ export function readSessionLedger(file: string): SessionLedger | string {
 		return `${file} cannot be read: ${error instanceof Error ? error.message : String(error)}`;
 	} finally {
 		if (fd !== undefined) closeSync(fd);
+	}
+}
+
+// A retired source is immutable. A rewrite anywhere, not just near EOF, invalidates the cached branch.
+const retired = new Map<string, { stamp: string; branch: Slim[]; session: string }>();
+
+/** Rebuild just the ledger records on the physical journal's active branch, failing on a gap or partial final append. */
+export function journalBranch(file: string, session: string): readonly Slim[] {
+	const fd = openSync(file, "r");
+	try {
+		const stat = fstatSync(fd, { bigint: true });
+		if (!stat.isFile() || stat.nlink !== 1n) throw new Error("not a unique journal");
+		const stamp = `${stat.dev}:${stat.ino}:${stat.ctimeNs}:${stat.size}`;
+		const prior = retired.get(file);
+		if (prior?.stamp === stamp && prior.session === session) return prior.branch;
+		const size = Number(stat.size);
+		const tail: Tail = { ino: Number(stat.ino), offset: 0, guard: Buffer.alloc(0), entries: new Map(), stamp: { size, mtimeMs: Number(stat.mtimeMs) }, ledger: "" };
+		readOn(tail, fd, size);
+		if (tail.offset !== size || tail.header !== session || fstatSync(fd, { bigint: true }).ctimeNs !== stat.ctimeNs) throw new Error("session journal incomplete or changed");
+		const branch: Slim[] = [];
+		let cursor = tail.last;
+		while (cursor) {
+			const entry = tail.entries.get(cursor);
+			if (!entry) throw new Error("session branch incomplete");
+			tail.entries.delete(cursor);
+			if (entry.customType) branch.push(entry);
+			cursor = entry.parentId ?? undefined;
+		}
+		branch.reverse();
+		if (retired.size >= 16) retired.delete(retired.keys().next().value!);
+		retired.set(file, { stamp, session, branch });
+		return branch;
+	} finally {
+		closeSync(fd);
 	}
 }

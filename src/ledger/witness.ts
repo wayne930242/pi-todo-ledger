@@ -22,6 +22,9 @@ export interface WitnessHead {
 	sha: string;
 }
 
+/** In-memory proof scope only. Neither imported metadata nor a serialized witness can set this key. */
+export const ROTATED = Symbol("verified rotation");
+
 /** A bash call or MonitorCreate monitor this session ran to exit 0 on a clean bound head. One run may cover several checks. */
 export interface Witness {
 	v: 1;
@@ -36,6 +39,7 @@ export interface Witness {
 	checkout?: string;
 	/** The head the checkout had before and after the run, once per open bound todo's branch whose head it was. */
 	heads: WitnessHead[];
+	[ROTATED]?: { source: boolean; matches: (task: import("../tool/types.ts").Task) => boolean };
 }
 
 /** Commands longer than this are not recorded: a check run is never one, and each record stays small. */
@@ -341,7 +345,7 @@ const names = (command: string, run: Witness) => normalize(run.command) === comm
  */
 export function coverage(evidence: readonly Evidence[], parts: readonly string[] | undefined, runs: readonly Witness[], direct?: (head: WitnessHead) => boolean) {
 	const covered = new Map<string, Set<number>>();
-	const used = new Map<string, Array<{ command: string; checkout?: string; session: string }>>();
+	const used = new Map<string, Array<{ command: string; checkout?: string; session: string; source?: boolean }>>();
 	const misses: Array<{ sha: string; why: string }> = [];
 	const add = (run: Witness, head: WitnessHead): boolean => {
 		const plan = checkRun(run.command);
@@ -351,7 +355,7 @@ export function coverage(evidence: readonly Evidence[], parts: readonly string[]
 		for (const k of found) set.add(k);
 		covered.set(head.sha, set);
 		const checks = used.get(head.sha) ?? [];
-		if (!checks.some((r) => r.command === run.command && r.checkout === run.checkout && r.session === run.session)) checks.push({ command: run.command, checkout: run.checkout, session: run.session });
+		if (!checks.some((r) => r.command === run.command && r.checkout === run.checkout && r.session === run.session)) checks.push({ command: run.command, checkout: run.checkout, session: run.session, ...(run[ROTATED]?.source && { source: true }) });
 		used.set(head.sha, checks);
 		return true;
 	};

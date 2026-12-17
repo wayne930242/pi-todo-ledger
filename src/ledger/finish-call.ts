@@ -17,7 +17,13 @@ import { dropRollups, writeRollup } from "./rollup.ts";
 
 // If even the physical snapshot cannot be read back, no writer using this process's live slot may replace it.
 const fenced = new Set<string>();
-export const blockedWrite = (sid: string) => fenced.has(sid) ? "ledger writes blocked; restart pi with the recovered session journal" : undefined;
+const rotating = new Set<string>();
+export function holdForRotation(session: string, hold: boolean) {
+	if (hold) rotating.add(session);
+	else rotating.delete(session);
+}
+export const blockedWrite = (sid: string) => fenced.has(sid) ? "ledger writes blocked; restart pi with the recovered session journal"
+	: rotating.has(sid) ? "ledger transfer pending; verify this rotation before writing" : undefined;
 
 export const ABORTED = "call aborted; nothing changed";
 

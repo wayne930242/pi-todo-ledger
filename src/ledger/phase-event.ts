@@ -10,6 +10,8 @@ import type { Task } from "../tool/types.ts";
 import { checkFacts, type Phase } from "./check-status.ts";
 import { CHANGED_EVENT, toChangedEvent } from "./contract.ts";
 import { mapLimited } from "./git-branch.ts";
+import { childProof } from "./nested-view.ts";
+import { inheritedProof } from "./rotation-proof.ts";
 import { failuresOn, type Witness, witnessesOn } from "./witness.ts";
 
 type Manager = { getSessionId(): string; getBranch(): Iterable<unknown>; getSessionFile?(): string | undefined };
@@ -39,9 +41,12 @@ export interface PhaseRuns {
 }
 
 /** The phase of each task of `tasks` that has a uid, in list order. A git read that gives no answer leaves the phase it can show. */
-export async function phasesOf(tasks: readonly Task[], runs: readonly Witness[], fails: readonly Witness[]): Promise<Record<string, Phase>> {
+export async function phasesOf(tasks: readonly Task[], runs: readonly Witness[], fails: readonly Witness[], manager?: Manager): Promise<Record<string, Phase>> {
 	const keyed = tasks.filter((t): t is Task & { uid: string } => typeof t.uid === "string");
-	const phases = await mapLimited(keyed, async (t) => (await checkFacts(t, runs, fails))?.phase ?? "none");
+	const phases = await mapLimited(keyed, async (t) => {
+		const prior = manager && inheritedProof(manager, t, (files, launcher) => childProof(t, files, launcher));
+		return (await checkFacts(t, prior ? [...prior.runs, ...runs] : runs, prior ? [...prior.fails, ...fails] : fails))?.phase ?? "none";
+	});
 	return Object.fromEntries(keyed.map((t, i) => [t.uid, phases[i]]));
 }
 
@@ -59,7 +64,7 @@ export function emitChanged(pi: ExtensionAPI, sessionId: string, state: TaskStat
 		try {
 			const runs = given.runs?.() ?? (ctx ? witnessesOn(ctx) : []);
 			const fails = given.fails?.() ?? (ctx ? failuresOn(ctx) : []);
-			event.phases = await phasesOf(picked, runs, fails);
+			event.phases = await phasesOf(picked, runs, fails, given.runs ? undefined : manager);
 		} catch (error) {
 			console.warn(`[pi-todo-ledger] todo:changed without phases: ${error instanceof Error ? error.message : String(error)}`);
 		}

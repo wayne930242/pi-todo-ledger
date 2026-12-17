@@ -14,7 +14,7 @@ import { redsSeen, runnerShows } from "./check-status.ts";
 import { declaresVoid, voidConflict } from "./void-completion.ts";
 import type { NamespaceValidator } from "./contract.ts";
 import { baseOf, commitOf, contains, GitReadError, unreadableRepo } from "./git-branch.ts";
-import { anchorParts, checkRun, coverage, matchedParts, type Witness } from "./witness.ts";
+import { anchorParts, checkRun, coverage, matchedParts, ROTATED, type Witness } from "./witness.ts";
 
 export const BOUND_BRANCH = "boundBranch";
 
@@ -256,8 +256,8 @@ async function judgeRead(task: Task, req: Requirement, unrecorded: Requirement["
 	const accept = (sha: string) => {
 		const used = cov.used(sha);
 		const child = (session: string) => proof.self !== undefined && session !== proof.self;
-		const checks = used.map((r) => `"${r.command}" on ${sha.slice(0, 12)}${r.checkout ? ` in ${r.checkout}` : ""}${child(r.session) ? ` by child session ${r.session.slice(0, 8)}` : ""}`);
-		const who = used.some((r) => child(r.session)) ? "witnessed runs of this session and the children it launched on it" : "runs this session witnessed";
+		const checks = used.map((r) => `"${r.command}" on ${sha.slice(0, 12)}${r.checkout ? ` in ${r.checkout}` : ""}${child(r.session) ? ` by ${r.source ? "source" : "child"} session ${r.session.slice(0, 8)}` : ""}`);
+		const who = used.some(r => r.source) ? "witnessed runs verified through rotation" : used.some((r) => child(r.session)) ? "witnessed runs of this session and the children it launched on it" : "runs this session witnessed";
 		report(sanitizeTerminalText(`#${task.id} completed on ${who}: ${checks.slice(0, MAX_LISTED).join("; ")}${checks.length > MAX_LISTED ? ` and ${checks.length - MAX_LISTED} more` : ""}.`));
 		return undefined;
 	};
@@ -420,7 +420,9 @@ export async function headEvidenceRefusal(
 	// may record a verdict.
 	const judged: Task = { ...next, anchor: prev.anchor, ...(prev.check ? { check: prev.check } : {}) };
 	if (!prev.check) delete judged.check;
-	const reason = binding ? await judge(judged, binding, { runs: runs(), fails: fails(), records: next.check?.recorded, ...(self === undefined ? {} : { self }), ...(gaps ? { gaps } : {}) }, report) : undefined;
+	// A completing call may also edit the binding or task. Never judge it with the previous version's inherited proof.
+	const eligible = (run: Witness) => run[ROTATED]?.matches(next) ?? true;
+	const reason = binding ? await judge(judged, binding, { runs: runs().filter(eligible), fails: fails().filter(eligible), records: next.check?.recorded, ...(self === undefined ? {} : { self }), ...(gaps ? { gaps } : {}) }, report) : undefined;
 	return reason && sanitizeTerminalText(reason);
 }
 

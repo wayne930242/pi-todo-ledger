@@ -32,6 +32,13 @@ export async function readImport(before: TaskState, cwd: string, source: ImportS
 			throw new Error("import file is not valid JSON");
 		}
 	}
+	validateSnapshot(snapshot);
+	const origin = snapshot.sessionId;
+	const tasks = snapshot.tasks.map(task => withLegacyGraph(origin ? { ...task, origin: { session: origin } } : task));
+	return { ...before, tasks, nextId: snapshot.nextId };
+}
+
+export function validateSnapshot(snapshot: unknown): asserts snapshot is import("./contract.ts").TodoSnapshotV1 {
 	if (!isSnapshotV1(snapshot)) throw new Error("import file does not match the todo/v1 snapshot schema");
 	const ids = new Set<number>();
 	const uids = new Set<string>();
@@ -51,9 +58,6 @@ export async function readImport(before: TaskState, cwd: string, source: ImportS
 			if (!ids.has(dep)) throw new Error(`#${task.id} blockedBy: #${dep} not found`);
 		}
 	}
-	const origin = snapshot.sessionId;
-	const tasks = snapshot.tasks.map(task => withLegacyGraph(origin ? { ...task, origin: { session: origin } } : task));
-	return { ...before, tasks, nextId: snapshot.nextId };
 }
 
 /** One task an append adds. `blockedBy` holds 1-based positions of earlier items in the same batch, not list ids, so a batch has no cycle. */

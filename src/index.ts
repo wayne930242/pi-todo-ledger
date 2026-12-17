@@ -41,6 +41,7 @@ import { launchLink, RUN_ENV, setLinkNote, takeLink } from "./ledger/parent-link
 import { forgetRollupSession, noteRollupSession, writeRollup } from "./ledger/rollup.ts";
 import { noteSessionFile } from "./ledger/rollup-read.ts";
 import { TransferWriters } from "./ledger/transfer-writers.ts";
+import { registerRotation } from "./ledger/rotation.ts";
 import { GuardRegistry } from "./ledger/guards.ts";
 import { BOUND_BRANCH, validateBoundBranch } from "./ledger/head-evidence.ts";
 import { registerHerdrOwner } from "./ledger/herdr-owner.ts";
@@ -229,6 +230,7 @@ export default function (
 
 	const finish = makeFinishCall(pi, namespaces, guards);
 	const transferWriters = new TransferWriters();
+	const rotation = registerRotation(pi, transferWriters);
 	registerTodoTool(pi, finish, transferWriters);
 	registerTransferEvents(pi, finish, transferWriters);
 	registerFlowTool(pi, finish);
@@ -247,6 +249,7 @@ export default function (
 		replaceState(id, replayFromBranch(ctx));
 		const manager = (ctx as { sessionManager?: Parameters<typeof notePhaseSession>[1] }).sessionManager;
 		if (manager) notePhaseSession(id, manager);
+		if (rotation.pending()) return Promise.resolve(); // announce the restored list only once its ledger claim succeeds
 		return emitChanged(pi, id, getState(id), getState(id).tasks);
 	};
 

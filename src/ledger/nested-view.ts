@@ -16,6 +16,7 @@ import { history } from "./herdr-runs.ts";
 import { launchedFiles } from "./launch-record.ts";
 import { linkNote, parentTask } from "./parent-link.ts";
 import { readSessionLedger } from "./session-tail.ts";
+import { inheritedProof } from "./rotation-proof.ts";
 import { failuresOn, type Witness, witnessesOn } from "./witness.ts";
 
 const clean = (text: string) => sanitizeTerminalText(text);
@@ -103,7 +104,9 @@ export type ProofSession = { sessionManager: { getSessionId(): string; getBranch
 export function completionProof(ctx: ProofSession, task: Task | undefined): { runs: () => Witness[]; fails: () => Witness[] } {
 	let kids: ReturnType<typeof childProof> | undefined;
 	const ofKids = () => (kids ??= childProof(task, launchedFiles(ctx, task?.uid), { file: ctx.sessionManager.getSessionFile?.(), session: ctx.sessionManager.getSessionId() }));
-	return { runs: () => [...witnessesOn(ctx), ...ofKids().runs], fails: () => [...failuresOn(ctx), ...ofKids().fails] };
+	let previous: ReturnType<typeof inheritedProof> | undefined;
+	const inherited = () => previous ??= inheritedProof(ctx.sessionManager, task, (files, launcher) => childProof(task, files, launcher));
+	return { runs: () => [...inherited().runs, ...witnessesOn(ctx), ...ofKids().runs], fails: () => [...inherited().fails, ...failuresOn(ctx), ...ofKids().fails] };
 }
 
 const MAX_RUNS = 8;
