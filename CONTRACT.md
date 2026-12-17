@@ -354,7 +354,7 @@ A missing reply or `ok: false` gives no permission to proceed.
 1. The source calls `probe` with `from` alone to check its live list against the active branch of its local journal.
 2. Freeze monitor delivery first, then call `prepare` with `from` and `transferId`.
    The ledger blocks changes, forks and tree navigation and returns `bind`.
-   If Pi cancels before replacement, call `abort` on the source with the same pair and confirm success before resuming work.
+   If Pi cancels before replacement, call `abort` on the source with the same pair. Wait for the ledger to confirm success before resuming monitor delivery or other work.
    An aborted id cannot be reused.
 3. Pass the source journal as `parentSession` and call `bind(sm)` first in `newSession`'s `setup`.
    At shutdown the ledger rechecks the source and records Pi's chosen target path.
@@ -362,8 +362,9 @@ A missing reply or `ok: false` gives no permission to proceed.
 4. After `session_start`, the successor calls `claim` with `from`, `to` and `transferId`, then `receipt` with the same fields.
    `resources_discover` is late enough, even before the first turn.
    The first successful claim releases the ledger's write hold and announces the restored list through `todo:changed`.
+   Confirm the ledger claim and receipt before claiming monitors. A monitor can deliver its only `monitor:finished` event during the claim, and a locked ledger cannot record it.
    The controller must still verify the other participants before directing work.
-   A repeated claim or receipt checks the same checkpoint without appending another list; a late monitor result may arrive between checks, but a list edit invalidates this receipt.
+   A repeated claim or receipt checks the same checkpoint without appending another list. A late monitor result may arrive between checks, but editing the list or starting a new monitor invalidates the receipt.
 
 Keep both journals in place and retain the private attempt record in `todo-ledger/rotations/` under the Pi agent directory.
 After Pi has attached the designated successor, reopen that exact file in the same pane to retry an interrupted claim or check a lost reply.
