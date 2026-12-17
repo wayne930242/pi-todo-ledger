@@ -9,7 +9,7 @@ import ledger from "../src/index.ts";
 import { replayLedger } from "../src/ledger/delta.ts";
 
 // Real SDK replacement and rebind, offline: no prompts, tools, external extensions or services.
-test("newSession binds the exact ledger before resources_discover, even before Pi's first flush", async t => {
+test("newSession persists the exact ledger and subsequent setup entries before resources_discover without a first message", async t => {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), "ledger-sdk-")));
 	const previous = process.env.PI_CODING_AGENT_DIR;
 	process.env.PI_CODING_AGENT_DIR = root;
@@ -55,15 +55,23 @@ test("newSession binds the exact ledger before resources_discover, even before P
 			assert.ok(offer?.ok && offer.bind, JSON.stringify(offer));
 			const bind = offer.bind;
 			const result = await runtime.newSession({ parentSession: runtime.session.sessionFile, setup: async sm => {
-				bind(sm);
 				assert.equal(existsSync(sm.getSessionFile()!), false);
+				bind(sm);
 				sm.appendCustomEntry("test/controller", { transferId });
 			} });
 			assert.equal(result.cancelled, false);
 			assert.deepEqual(replies.splice(0), Array(2).fill({ ok: true, count: 1, transferId }));
 			const sm = runtime.session.sessionManager;
 			assert.deepEqual(replayLedger(sm.getBranch())?.snapshot, { v: 1, tasks, sessionId: sm.getSessionId(), nextId: 12 });
-			sm.appendMessage({ role: "user", content: "fixture", timestamp: Date.now() });
+			const file = sm.getSessionFile()!;
+			assert.ok(existsSync(file), "a successful ledger receipt must survive process death before any turn");
+			assert.deepEqual(SessionManager.open(file).getBranch(), sm.getBranch());
+			assert.ok(sm.getBranch().some(e => e.type === "custom" && e.customType === "test/controller"));
+			assert.ok(!sm.getBranch().some(e => e.type === "message"));
+			if (i === 1) {
+				sm.appendMessage({ role: "user", content: "fixture", timestamp: Date.now() });
+				assert.deepEqual(SessionManager.open(file).getBranch(), sm.getBranch());
+			}
 		}
 	} finally { await runtime.dispose(); }
 });

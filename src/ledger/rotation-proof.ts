@@ -6,6 +6,7 @@ import { commandsOf } from "./check.ts";
 import { advanceLedger, isLedgerEntry, type LedgerHead } from "./delta.ts";
 import { boundBranchOf } from "./head-evidence.ts";
 import { LAUNCH_ENTRY_TYPE } from "./launch-record.ts";
+import { monitorHistory, monitorKey, START } from "./monitor-witness.ts";
 import { ancestry, IN, record, type Row, rows } from "./rotation-journal.ts";
 import { checkRun, isWitness, matchedParts, ROTATED, type Witness, WITNESS_ENTRY_TYPE, WITNESS_FAIL_ENTRY_TYPE } from "./witness.ts";
 
@@ -43,7 +44,10 @@ function trace(sm: Manager, task: Task, file: string, branch: Row[], readChild: 
 		const heads = run.heads.filter(h => h.repo === expected.binding?.repo && h.ref === expected.binding.ref);
 		if (heads.length) (fails ? proof.fails : proof.runs).push({ ...run, heads, [ROTATED]: { source, matches } });
 	};
-	for (const owner of [...ancestors.reverse(), { file, session, branch }]) {
+	const owners = [...ancestors.reverse(), { file, session, branch }];
+	const monitors = monitorHistory(owners).runs;
+	const eligible = new Set<string>();
+	for (const owner of owners) {
 		let head: LedgerHead | undefined, same = false;
 		for (const row of owner.branch) {
 			if (isLedgerEntry(row)) {
@@ -54,12 +58,23 @@ function trace(sm: Manager, task: Task, file: string, branch: Row[], readChild: 
 				same = !!candidate && candidate.status !== "deleted" && matches(candidate);
 				if (!same) {
 					bindings.clear();
+					eligible.clear();
 					proof.runs.length = proof.fails.length = 0;
 				}
 				continue;
 			}
-			if (!same || !record(row.data) || row.data.session !== owner.session) continue;
+			if (!same || !record(row.data)) continue;
 			const data = row.data;
+			if (monitorKey(data.waitId)) {
+				const monitor = monitors.get(data.waitId);
+				if (row.customType === START && monitor?.launch === row && task.uid && monitor.start.items.includes(task.uid)) eligible.add(data.waitId);
+				if (monitor?.result === row && monitor.start.session !== session && eligible.has(data.waitId) &&
+					(row.customType === WITNESS_ENTRY_TYPE || row.customType === WITNESS_FAIL_ENTRY_TYPE) && isWitness(data)) {
+					add(data, row.customType === WITNESS_FAIL_ENTRY_TYPE, true);
+				}
+				continue;
+			}
+			if (data.session !== owner.session) continue;
 			if (row.customType === LAUNCH_ENTRY_TYPE && data.v === 1 && data.item === task.uid && typeof data.run === "string" && data.run && typeof data.file === "string" && isAbsolute(data.file)) {
 				// Fallback files can arrive in a successor, but the run's original launcher and the child's parent link do not move.
 				const known = bindings.get(data.run);

@@ -31,6 +31,11 @@ export interface Witness {
 	/** The session that ran it; a copy of the entry in another session (a fork) does not count there. */
 	session: string;
 	toolCallId: string;
+	monitorId?: string;
+	/** Only a stable monitor can finish in a verified successor. Its launching session never changes. */
+	waitId?: string;
+	observer?: string;
+	exitCode?: number;
 	/** The command as the tool ran it. */
 	command: string;
 	/** ISO 8601 time the run was recorded. */

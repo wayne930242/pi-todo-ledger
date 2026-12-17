@@ -1,10 +1,11 @@
 /** Rotation uses Pi's own journals for the list, launches and witnesses. This private receipt only pins an attempt to its
  * two journals, including the interval in which Pi has allocated the destination name but has not flushed its first message. */
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import type { SessionManager } from "@earendil-works/pi-coding-agent";
 import { SNAPSHOT_ENTRY_TYPE, type TodoSnapshotV1 } from "./contract.ts";
 import { advanceLedger, isLedgerEntry, type LedgerHead } from "./delta.ts";
 import { journalBranch } from "./session-tail.ts";
@@ -27,7 +28,7 @@ export interface Receipt { marker: string; checkpoint: string }
 export type Attempt =
 	| { state: "prepared" | "aborted"; offer: Offer }
 	| { state: "bound" | "attached"; link: Link }
-	| { state: "claimed"; link: Link; receipt: Receipt };
+	| { state: "claimed"; link: Link; receipt: Receipt; seedDigest?: string };
 
 function pathFor(id: string) {
 	if (!attemptId(id)) throw new Error("invalid ledger attempt id");
@@ -38,6 +39,20 @@ function pathFor(id: string) {
 export function syncFile(path: string) {
 	const fd = openSync(path, "r");
 	try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+
+/** Pi's first conversation append uses wx. Publish the fresh setup once, then reopen it on the *same* manager so
+ * subsequent setup work and the first message append normally. Never write a synthetic message or replace an existing file. */
+export function publishSetup(sm: SessionManager, link: Link) {
+	const file = link.target, dir = dirname(file);
+	if (!sm.isPersisted() || sm.getSessionFile() !== file || sm.getHeader()?.id !== link.to) throw new Error("not a persistent rotation target");
+	const contents = () => [sm.getHeader(), ...sm.getEntries()].map(e => JSON.stringify(e) + "\n").join("");
+	const setup = contents(), tmp = join(dir, `.${randomUUID()}.tmp`);
+	writeFileSync(tmp, setup, { flag: "wx", mode: 0o600, flush: true });
+	try { linkSync(tmp, file); } finally { unlinkSync(tmp); }
+	syncFile(dir);
+	sm.setSessionFile(file);
+	if (sm.getSessionId() !== link.to || sm.getSessionFile() !== file || contents() !== setup) throw new Error("changed rotation target on reopen");
 }
 
 /** A UUID is never recycled. Mutation after reservation is by the single journal writer only, with no await. */
@@ -61,7 +76,8 @@ export function loadAttempt(id: string): Attempt {
 			typeof offer.file === "string" && isAbsolute(offer.file) && typeof offer.pane === "string" && typeof offer.digest === "string") {
 			if (!link && (raw.state === "prepared" || raw.state === "aborted")) return raw as unknown as Attempt;
 			if (link && typeof offer.to === "string" && offer.to && offer.to !== offer.from && typeof offer.target === "string" && isAbsolute(offer.target) && offer.target !== offer.file &&
-				(raw.state === "bound" || raw.state === "attached" || (raw.state === "claimed" && record(raw.receipt) && typeof raw.receipt.marker === "string" && typeof raw.receipt.checkpoint === "string"))) return raw as unknown as Attempt;
+				(raw.state === "bound" || raw.state === "attached" || (raw.state === "claimed" && record(raw.receipt) && typeof raw.receipt.marker === "string" && typeof raw.receipt.checkpoint === "string" &&
+					(raw.seedDigest === undefined || typeof raw.seedDigest === "string")))) return raw as unknown as Attempt;
 		}
 	}
 	throw new Error("invalid ledger transfer record");
@@ -110,6 +126,12 @@ export function checkpoint(branch: Row[], link: Link, snapshot: TodoSnapshotV1):
 	return { marker: marker.id, checkpoint: first.id };
 }
 
+/** New receipts pin the seed independently of older files, for a local restart when historical proof is lost. */
+export function verifySeed(branch: Row[], attempt: Extract<Attempt, { state: "claimed" }>) {
+	if (branch[0]?.id !== attempt.receipt.marker || branch[1]?.id !== attempt.receipt.checkpoint ||
+		(attempt.seedDigest !== undefined && digest(branch.slice(0, 2)) !== attempt.seedDigest)) throw new Error("stale ledger checkpoint");
+}
+
 /** Verify every edge before returning any ancestor. A gap, a fork, or an unclaimed copy confers no proof. */
 export function ancestry(session: string, file: string, branch: Row[]) {
 	const ancestors: { session: string; file: string; branch: Row[] }[] = [];
@@ -120,7 +142,8 @@ export function ancestry(session: string, file: string, branch: Row[]) {
 		const attempt = loadAttempt(marker.transferId);
 		if (attempt.state !== "claimed" || attempt.link.to !== session || attempt.link.target !== file || seen.has(attempt.link.file)) throw new Error("no matching ledger receipt");
 		const source = original(attempt.link);
-		if (!isDeepStrictEqual(checkpoint(branch, attempt.link, source.snapshot), attempt.receipt)) throw new Error("stale ledger checkpoint");
+		checkpoint(branch, attempt.link, source.snapshot);
+		verifySeed(branch, attempt);
 		session = attempt.link.from;
 		file = attempt.link.file;
 		branch = source.branch;

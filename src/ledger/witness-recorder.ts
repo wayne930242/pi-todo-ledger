@@ -19,11 +19,14 @@
 
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import type { ExtensionAPI, ToolResultEvent } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { getState, listGeneration, sid } from "../state/store.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import { cleanAt, commitOf, commonDirOf, GitReadError, headAt, statusAt } from "./git-branch.ts";
 import { commandsOf, requirementOf } from "./check.ts";
+import { blockedWrite } from "./finish-call.ts";
+import { FINISH, finishMonitor, monitorKey, type MonitorStart, settleMonitors, START } from "./monitor-witness.ts";
+import { IN } from "./rotation-journal.ts";
 import { unwrapHeavy } from "./sb-wrapper.ts";
 import { openParentTask } from "./parent-link.ts";
 import { writeRollup } from "./rollup.ts";
@@ -39,8 +42,10 @@ interface Capture {
 	command: string;
 	/** The checkout the command runs in. */
 	dir: string;
-	/** Its HEAD before the run. */
+	/** Its repository and HEAD before the run, and the tasks open when the check started. */
+	commonDir: string;
 	head: string;
+	items: string[];
 	/** The open bound todos' bindings whose branch head is that HEAD. */
 	bindings: BoundBranch[];
 	/**
@@ -54,6 +59,7 @@ interface Capture {
 	input?: { command?: unknown };
 	/** The pi-loop-monitor monitor that runs it, once `monitor:started` named it. */
 	monitorId?: string;
+	waitId?: string;
 }
 
 const MONITOR_TOOL = "MonitorCreate";
@@ -69,6 +75,7 @@ interface Note {
 }
 
 interface OpenAnchor {
+	item?: string;
 	binding: BoundBranch;
 	parts: string[];
 	/** The parts written for this todo (`check.new`), which a failing run may show red. */
@@ -87,7 +94,7 @@ function openAnchors(session: string): OpenAnchor[] {
 		const parts = binding && commandsOf(task);
 		if (!binding || !parts) return [];
 		const req = requirementOf(task);
-		return [{ binding, parts, fresh: req ? req.fresh.map((i) => req.commands[i]) : [] }];
+		return [{ item: task.uid, binding, parts, fresh: req ? req.fresh.map((i) => req.commands[i]) : [] }];
 	});
 }
 
@@ -173,7 +180,8 @@ async function capture(session: string, cwd: string, toolCallId: string, command
 		const reds = sameRepo.filter((b): b is BoundBranch => !!b);
 		if (!mine.length && !reds.length) return undefined;
 		if (!(await cleanAt(dir))) return { note: `not witnessed: ${dir} has uncommitted changes or untracked files, so the run does not test ${here.head}` };
-		return { session, toolCallId, command, dir, head: here.head, bindings: mine, reds };
+		const items = anchors.flatMap(({ item, parts }) => item && "hits" in matchSteps(run, parts) ? [item] : []);
+		return { session, toolCallId, command, dir, commonDir: here.commonDir, head: here.head, items, bindings: mine, reds };
 	} catch (error) {
 		if (!(error instanceof GitReadError)) throw error;
 		return { note: `not witnessed: ${error.message}`, once: true };
@@ -215,13 +223,25 @@ async function confirmRed(run: Capture): Promise<WitnessHead[] | Note> {
 	}
 }
 
+async function confirmMonitor(run: MonitorStart, red: boolean) {
+	try {
+		// A reused checkout path can point to a different clone at the same sha.
+		if (await commonDirOf(run.dir) !== run.commonDir) return [];
+		const heads = await (red ? confirmRed(run) : confirm(run));
+		return Array.isArray(heads) ? heads : [];
+	} catch (e) {
+		if (e instanceof GitReadError) return [];
+		throw e;
+	}
+}
+
 export function registerWitnessRecorder(pi: ExtensionAPI) {
 	/** Runs read before they started, by session and tool call id; a call that never ends is dropped at the end of the turn. */
 	const pending = new Map<string, Map<string, Capture | Note>>();
 
 	/** Record `run` on `heads`: a pass as `todo/witness`, a failure (its exit code) as `todo/witness-fail`. */
 	const witness = (run: Capture, heads: WitnessHead[], exitCode = 0) => {
-		if (!heads.length) return;
+		if (!heads.length || blockedWrite(run.session)) return;
 		const entry: Witness = {
 			v: 1, session: run.session, toolCallId: run.toolCallId, ...(run.monitorId === undefined ? {} : { monitorId: run.monitorId }),
 			command: run.command, at: new Date().toISOString(), checkout: run.dir, heads, ...(exitCode ? { exitCode } : {}),
@@ -249,8 +269,25 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 		return note(event, why.note);
 	};
 
-	/** Monitors this session started on a candidate run, by monitor id, until they finish. */
+	/** Display ids alone never leave this runtime. A stable run is recovered from its original journal instead. */
 	const monitors = new Map<string, Capture>();
+	let active: ExtensionContext["sessionManager"] | undefined;
+	const checking = new Set<string>();
+	const context = (sm: ExtensionContext["sessionManager"]) => ({
+		sm, pi, current: () => sm === active && !!listGeneration(sm.getSessionId()) && !blockedWrite(sm.getSessionId()),
+	});
+	const settle = async (sm: ExtensionContext["sessionManager"], only?: string) => {
+		const ctx = context(sm);
+		try {
+			await settleMonitors(ctx, checking, confirmMonitor, only);
+			if (only && ctx.current()) await writeRollup(sm.getSessionId());
+		} catch (e) { console.warn("[pi-todo-ledger] cannot verify monitor completion", e); }
+	};
+	const resume = () => {
+		if (active?.getSessionFile?.() && active.getBranch().some(e => e.type === "custom" && (e.customType === IN || e.customType === FINISH))) void settle(active);
+	};
+	pi.on("session_start", (_, ctx) => { active = ctx.sessionManager; });
+	pi.on("resources_discover", resume);
 
 	pi.on("tool_call", async (event, ctx) => {
 		if ((event.toolName !== "bash" && event.toolName !== MONITOR_TOOL) || typeof event.input.command !== "string") return;
@@ -274,6 +311,7 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 		pending.delete(sid(ctx));
 	});
 	pi.on("session_shutdown", (_event, ctx) => {
+		active = undefined;
 		try {
 			const session = sid(ctx);
 			pending.delete(session);
@@ -303,15 +341,34 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 		}
 		const [only] = candidates;
 		if (!only) return;
-		only.read.monitorId = raw.monitorId;
-		monitors.set(raw.monitorId, only.read);
 		only.calls.delete(only.toolCallId);
+		const run = only.read;
+		if (blockedWrite(run.session)) return;
+		run.monitorId = raw.monitorId;
+		const file = active?.getSessionFile?.();
+		if (monitorKey(raw.waitId) && file && active?.getSessionId() === run.session) {
+			const { session, toolCallId, command, dir, commonDir, head, bindings, reds, items } = run;
+			const start: MonitorStart = { v: 1, session, file, toolCallId, monitorId: raw.monitorId, waitId: raw.waitId,
+				command, dir, commonDir, head, bindings, reds, items };
+			pi.appendEntry(START, structuredClone(start));
+			return;
+		}
+		if (raw.waitId !== undefined && !monitorKey(raw.waitId)) return;
+		run.waitId = raw.waitId;
+		monitors.set(raw.monitorId, run);
 	});
 	pi.events.on("monitor:finished", async (raw) => {
 		if (!record(raw) || typeof raw.monitorId !== "string") return;
 		const run = monitors.get(raw.monitorId);
+		if (!run || run.waitId !== raw.waitId) {
+			if (!active || !monitorKey(raw.waitId)) return;
+			try {
+				const id = finishMonitor(context(active), raw);
+				if (id) await settle(active, id);
+			} catch (e) { console.warn("[pi-todo-ledger] cannot record monitor completion", e); }
+			return;
+		}
 		monitors.delete(raw.monitorId);
-		if (!run) return;
 		const failed = raw.status === "error" ? exitOf(raw.exitCode) : undefined;
 		if (failed) {
 			const heads = await confirmRed(run);
@@ -363,6 +420,7 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 		}
 		return say(session, event, result);
 	});
+	return resume;
 }
 
 /** `event`'s result with a line saying why its run is not witnessed. */

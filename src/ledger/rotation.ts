@@ -9,14 +9,15 @@ import { getState, listGeneration, replaceState } from "../state/store.ts";
 import { SNAPSHOT_ENTRY_TYPE, type TodoSnapshotV1 } from "./contract.ts";
 import { blockedWrite, holdForRotation } from "./finish-call.ts";
 import { validateSnapshot } from "./import-snapshot.ts";
+import { monitorHistory } from "./monitor-witness.ts";
 import { emitChanged } from "./phase-event.ts";
-import { ancestry, attemptId, checkpoint, digest, exactSnapshot, IN, type Link, loadAttempt, type Offer, original, OUT, pane, record, type Row, rows, saveAttempt, syncFile } from "./rotation-journal.ts";
+import { ancestry, attemptId, checkpoint, digest, exactSnapshot, IN, type Link, loadAttempt, type Offer, original, OUT, pane, publishSetup, record, type Row, rows, saveAttempt, syncFile, verifySeed } from "./rotation-journal.ts";
 import { journalBranch } from "./session-tail.ts";
 import { TransferJournal } from "./transfer-journal.ts";
 import type { TransferWriters } from "./transfer-writers.ts";
 
 type Manager = ExtensionContext["sessionManager"];
-interface Active { sm: Manager; event: SessionStartEvent; pending: boolean }
+interface Active { sm: Manager; event: SessionStartEvent; pending: boolean; notification?: Promise<void> }
 interface Reservation { offer: Offer; count: number; target?: string; cancelled?: boolean }
 
 function address(sm: Manager) {
@@ -25,17 +26,18 @@ function address(sm: Manager) {
 	return { id, file };
 }
 
-function consistent(sm: Manager, writers: TransferWriters, allowUnflushed = false) {
+// A /tree rewind cannot restore a retired controller, even on a branch without the outgoing entry.
+function retired(sm: Manager, file: string) {
+	return (sm.getEntries?.() ?? sm.getBranch()).some(e => e.type === "custom" && e.customType === OUT && record(e.data) && e.data.file === file && e.data.from === sm.getSessionId());
+}
+
+function consistent(sm: Manager, writers: TransferWriters) {
 	const { id, file } = address(sm);
 	if (!listGeneration(id) || sessionBusy(id)) throw new Error("ledger not ready or a write is pending");
-	// A /tree rewind cannot restore a retired controller, even if its old incoming checkpoint is still on that branch.
-	if (sm.getEntries().some(e => e.type === "custom" && e.customType === OUT && record(e.data) && e.data.file === file && e.data.from === id)) throw new Error("ledger already transferred");
+	if (retired(sm, file)) throw new Error("ledger already transferred");
 	const branch = rows(sm.getBranch());
-	if (allowUnflushed && !existsSync(file)) writers.claim(id, file);
-	else {
-		new TransferJournal(sm, writers).checkCurrent();
-		if (digest(branch) !== digest(rows(journalBranch(file, id)))) throw new Error("journal differs from the active ledger");
-	}
+	new TransferJournal(sm, writers).checkCurrent();
+	if (digest(branch) !== digest(rows(journalBranch(file, id)))) throw new Error("journal differs from the active ledger");
 	if (!isDeepStrictEqual(getState(id), replayFromBranch({ sessionManager: sm }))) throw new Error("live ledger differs from its branch");
 	return { id, file, branch };
 }
@@ -70,42 +72,56 @@ function binder(reservation: Reservation) {
 			if (rows(sm.getBranch()).length || existsSync(file)) throw new Error("rotation target is not fresh");
 			saveAttempt({ state: "bound", link });
 		} else if (attempt.state !== "bound" || !isDeepStrictEqual(attempt.link, link)) throw new Error("stale ledger binder");
-		seed(rows(sm.getBranch()), link, snapshot, (type, data) => sm.appendCustomEntry(type, data));
-		checkpoint(rows(sm.getBranch()), link, snapshot);
+		const existing = rows(sm.getBranch()), persisted = existsSync(file);
+		if (persisted && (!existing.length || digest(existing) !== digest(rows(journalBranch(file, to))))) throw new Error("rotation target changed during setup");
+		try {
+			seed(existing, link, snapshot, (type, data) => sm.appendCustomEntry(type, data));
+			checkpoint(rows(sm.getBranch()), link, snapshot);
+		} finally {
+			// Normally publish the whole seed at once. Even if the second append threw, preserve the marker for recovery.
+			const marker = rows(sm.getBranch())[0];
+			if (!persisted && marker?.customType === IN && isDeepStrictEqual(marker.data, link)) publishSetup(sm, link);
+		}
+		syncFile(file);
 	};
 }
 
-/** The successor alone may attest its live list. Pi does not flush a new manager until the first user/assistant message. */
-function receive(pi: ExtensionAPI, writers: TransferWriters, active: Active, op: "claim" | "receipt", from: string, to: unknown, transferId: string) {
+/** The successor alone may attest its live list, after checking both physical journals. */
+function receive(pi: ExtensionAPI, writers: TransferWriters, active: Active, op: "claim" | "receipt", from: string, to: unknown, transferId: string, resumeWitnesses: () => void) {
 	const { sm, event } = active;
 	const attempt = loadAttempt(transferId);
 	if (attempt.state !== "claimed" && ((attempt.state !== "bound" && attempt.state !== "attached") || op !== "claim")) throw new Error("no ledger receipt for this attempt");
 	const { link } = attempt;
-	const { id, file, branch } = consistent(sm, writers, true);
+	const { id, file, branch } = consistent(sm, writers);
 	if (link.from !== from || link.to !== id || to !== id || link.target !== file || pane() !== link.pane || sm.getHeader()?.parentSession !== link.file) throw new Error("wrong ledger rotation address");
 	if (event.reason === "new" ? event.previousSessionFile !== link.file : attempt.state === "bound" || !["startup", "reload", "resume"].includes(event.reason)) throw new Error("not the expected new session");
 	const { snapshot, branch: before } = original(link);
-	ancestry(from, link.file, before);
+	const prior = ancestry(from, link.file, before);
 	if (attempt.state !== "claimed" && branch.length < 2) {
 		seed(branch, link, snapshot, (type, data) => pi.appendEntry(type, data));
 		replaceState(id, replayFromBranch({ sessionManager: sm }));
 	}
-	const current = consistent(sm, writers, true).branch;
+	const current = consistent(sm, writers).branch;
 	const receipt = checkpoint(current, link, snapshot);
-	if (current.length !== 2) throw new Error("destination ledger changed since setup");
-	if (existsSync(file)) syncFile(file);
+	if (current.length !== 2) {
+		// Monitor adoption can synchronously deliver a terminal between the controller's two receipt checks.
+		const history = monitorHistory([...prior.reverse(), { session: from, file: link.file, branch: before }, { session: id, file, branch: current }]);
+		if (attempt.state !== "claimed" || current.slice(2).some(row => !history.accepted.has(row))) throw new Error("destination ledger changed since setup");
+	}
+	syncFile(file);
 	if (attempt.state === "claimed") {
-		if (!isDeepStrictEqual(receipt, attempt.receipt)) throw new Error("stale ledger receipt");
-	} else saveAttempt({ state: "claimed", link, receipt });
+		verifySeed(current, attempt);
+	} else saveAttempt({ state: "claimed", link, receipt, seedDigest: digest(current) });
 	if (active.pending || attempt.state !== "claimed") {
 		active.pending = false;
 		holdForRotation(id, false);
-		void emitChanged(pi, id, getState(id), getState(id).tasks).catch(error => console.warn("[pi-todo-ledger] rotation notification failed", error));
+		resumeWitnesses();
+		active.notification = emitChanged(pi, id, getState(id), getState(id).tasks).catch(error => console.warn("[pi-todo-ledger] rotation notification failed", error));
 	}
 	return { ok: true, transferId, count: snapshot.tasks.length };
 }
 
-export function registerRotation(pi: ExtensionAPI, writers: TransferWriters) {
+export function registerRotation(pi: ExtensionAPI, writers: TransferWriters, resumeWitnesses: () => void) {
 	let active: Active | undefined, reserved: Reservation | undefined;
 	pi.on("session_start", (event, ctx) => {
 		const sm = ctx.sessionManager;
@@ -113,23 +129,40 @@ export function registerRotation(pi: ExtensionAPI, writers: TransferWriters) {
 		reserved = undefined;
 		const file = sm.getSessionFile?.();
 		if (!file) return;
+		if (retired(sm, file)) {
+			active.pending = true;
+			holdForRotation(sm.getSessionId(), true);
+			return;
+		}
 		const marker = sm.getBranch().find(e => e.type === "custom" && e.customType === IN);
 		if (marker?.type !== "custom" || !record(marker.data) || marker.data.target !== file || !attemptId(marker.data.transferId)) return;
+		active.pending = true;
+		holdForRotation(sm.getSessionId(), true);
 		try {
 			const attempt = loadAttempt(marker.data.transferId);
-			if ((attempt.state === "bound" || attempt.state === "attached") && isDeepStrictEqual(attempt.link, marker.data)) {
-				active.pending = true;
-				holdForRotation(sm.getSessionId(), true);
+			if (!("link" in attempt) || !isDeepStrictEqual(attempt.link, marker.data) || attempt.link.to !== sm.getSessionId() ||
+				sm.getHeader()?.parentSession !== attempt.link.file || pane() !== attempt.link.pane) return;
+			writers.claim(attempt.link.to, file);
+			if (attempt.state === "claimed") {
+				// The local claim and its exact checkpoint establish who owns this ledger. Historical proof is
+				// checked separately: losing a source journal requires new runs, not a different owner.
+				const branch = rows(sm.getBranch());
+				if (attempt.seedDigest === undefined) ancestry(attempt.link.to, file, branch);
+				else verifySeed(branch, attempt);
+				new TransferJournal(sm, writers).checkCurrent();
+				if (digest(branch) !== digest(rows(journalBranch(file, attempt.link.to)))) return;
+				active.pending = false;
+				holdForRotation(attempt.link.to, false);
+			} else {
 				// Remember the newSession event independently of the first claim: a partial recovery may itself reload.
 				const { link } = attempt;
-				if (attempt.state === "bound" && event.reason === "new" && event.previousSessionFile === link.file &&
-					sm.getHeader()?.parentSession === link.file && sm.getSessionId() === link.to && pane() === link.pane) {
-					writers.claim(link.to, file);
-					saveAttempt({ state: "attached", link });
-				}
+				if (attempt.state === "bound" && event.reason === "new" && event.previousSessionFile === link.file) saveAttempt({ state: "attached", link });
 			}
-		} catch { /* A missing proof record cannot grant authority or change ordinary replay. */ }
+		} catch { /* Uncertain ownership stays read-only. */ }
 	});
+	const veto = () => active && (active.pending || (reserved && !reserved.cancelled)) ? { cancel: true } : undefined;
+	pi.on("session_before_fork", veto);
+	pi.on("session_before_tree", veto);
 	pi.on("session_before_switch", (event) => {
 		if (!active || !reserved || reserved.cancelled) return;
 		try {
@@ -137,15 +170,31 @@ export function registerRotation(pi: ExtensionAPI, writers: TransferWriters) {
 		} catch { /* veto while the source can still abort */ }
 		return { cancel: true };
 	});
-	pi.on("session_shutdown", (event, ctx) => {
+	pi.on("session_shutdown", async (event, ctx) => {
+		const notification = active?.notification;
 		active = undefined;
-		if (!reserved || reserved.cancelled || event.reason !== "new" || !event.targetSessionFile) return;
+		// A second replacement can begin before the first restoration has read its bound branches.
+		await notification;
+		if (!reserved || reserved.cancelled || reserved.target) return;
 		const { offer } = reserved, target = event.targetSessionFile;
-		const { from, file, digest } = source(ctx.sessionManager, writers);
-		if (offer.from !== from || offer.file !== file || offer.digest !== digest || offer.pane !== pane() || target === file || !isAbsolute(target)) throw new Error("ledger changed during replacement");
-		pi.appendEntry(OUT, { ...offer, target });
-		syncFile(file);
-		reserved.target = target;
+		try {
+			if (event.reason !== "new" || !target) return;
+			const { from, file, digest } = source(ctx.sessionManager, writers);
+			if (offer.from !== from || offer.file !== file || offer.digest !== digest || offer.pane !== pane() || target === file || !isAbsolute(target)) throw new Error("ledger changed during replacement");
+			pi.appendEntry(OUT, { ...offer, target });
+			syncFile(file);
+			reserved.target = target;
+		} finally {
+			if (!reserved.target) {
+				reserved.cancelled = true;
+				// A failed append may have changed the file. Only lift the hold if memory AND disk still match the offer.
+				try {
+					const data = source(ctx.sessionManager, writers);
+					if (data.from === offer.from && data.file === offer.file && data.digest === offer.digest) holdForRotation(offer.from, false);
+				} catch { /* No proof of ownership. Never roll back a possible OUT. */ }
+				writers.release(offer.from);
+			}
+		}
 	});
 	function answer(q: Record<string, unknown>) {
 		if (!active) throw new Error("no active ledger");
@@ -154,7 +203,7 @@ export function registerRotation(pi: ExtensionAPI, writers: TransferWriters) {
 		if (q.mode !== "rotate" || typeof from !== "string" || !from) throw new Error("invalid ledger rotation request");
 		if (op === "claim" || op === "receipt") {
 			if (!attemptId(transferId)) throw new Error("invalid ledger rotation id");
-			return receive(pi, writers, active, op, from, to, transferId);
+			return receive(pi, writers, active, op, from, to, transferId, resumeWitnesses);
 		}
 		if (from !== sm.getSessionId() || to !== undefined) throw new Error("wrong ledger source");
 		if (op === "probe") {
@@ -170,6 +219,7 @@ export function registerRotation(pi: ExtensionAPI, writers: TransferWriters) {
 			if (!reserved.cancelled) saveAttempt({ state: "aborted", offer: reserved.offer });
 			reserved.cancelled = true;
 			holdForRotation(from, false);
+			resumeWitnesses();
 			return { ok: true, count: reserved.count, transferId };
 		}
 		if (op !== "prepare") throw new Error("unknown ledger rotation operation");

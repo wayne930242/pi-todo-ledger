@@ -74,10 +74,10 @@ async function world(t: TestContext) {
 	};
 	const rotate = async (source: Awaited<ReturnType<typeof start>>) => {
 		const { sm, attempt, bind } = await prepare(source);
+		assert.equal(existsSync(sm.getSessionFile()!), false, "Pi delays the first flush beyond setup");
 		bind(sm);
 		bind(sm);
 		sm.appendCustomEntry("sb", { rotation: attempt });
-		assert.equal(existsSync(sm.getSessionFile()!), false, "Pi delays the first flush beyond setup");
 		const dest = await start(sm, source.file);
 		const ask = (op: string) => request(dest.h, op, source.id, attempt, dest.id);
 		refused(ask("receipt"));
@@ -134,6 +134,104 @@ test("prepare freezes the list; cancellation is idempotent and revokes the binde
 	assert.equal((await createTask()).isError, undefined);
 });
 
+test("a reservation blocks forks and tree switches, not a clean restart before replacement", async t => {
+	const { first, start } = await world(t);
+	const attempt = randomUUID();
+	const offer = ok(request(first.h, "prepare", first.id, attempt));
+	assert.deepEqual(await first.h.fire("session_before_fork", { position: "at" }), { cancel: true });
+	assert.deepEqual(await first.h.fire("session_before_tree"), { cancel: true });
+	await first.h.fire("session_shutdown", { reason: "reload" });
+	const restarted = await start(SessionManager.open(first.file), undefined, "reload");
+	assert.throws(() => offer.bind!(restarted.sm));
+	ok(request(restarted.h, "probe", first.id));
+	assert.equal((await restarted.h.call({ action: "create", subject: "resumed" })).isError, undefined);
+});
+
+test("an interrupted shutdown cannot leak a writer or let a possibly transferred source write", async t => {
+	const { first, start, create } = await world(t);
+	const target = create();
+	target.newSession({ parentSession: first.file });
+	const offer = ok(request(first.h, "prepare", first.id, randomUUID()));
+	const append = first.sm.appendCustomEntry.bind(first.sm);
+	first.sm.appendCustomEntry = (type, data) => {
+		const id = append(type, data);
+		if (type === "todo/rotation-out") throw new Error("lost append acknowledgement");
+		return id;
+	};
+	await first.h.fire("session_shutdown", { reason: "new", targetSessionFile: target.getSessionFile() }).catch(() => {});
+	assert.throws(() => offer.bind!(target));
+	const source = await start(SessionManager.open(first.file));
+	refused(request(source.h, "probe", first.id));
+	assert.equal((await source.h.call({ action: "create", subject: "not the owner" })).isError, true);
+});
+
+test("a failed outgoing append before any write releases the source on verified reopen", async t => {
+	const { first, start, create } = await world(t);
+	const offer = ok(request(first.h, "prepare", first.id, randomUUID()));
+	const target = create();
+	target.newSession({ parentSession: first.file });
+	first.sm.appendCustomEntry = () => { throw new Error("disk full"); };
+	await first.h.fire("session_shutdown", { reason: "new", targetSessionFile: target.getSessionFile() }).catch(() => {});
+	assert.throws(() => offer.bind!(target));
+	ok(request((await start(SessionManager.open(first.file))).h, "probe", first.id));
+});
+
+test("process exits before the first turn: an attached or claimed ledger resumes on exactly the same attempt", async t => {
+	const { first, prepare, start } = await world(t);
+	await first.h.call({ action: "create", subject: "durable" });
+	const { sm, bind, attempt } = await prepare(first);
+	bind(sm);
+	const file = sm.getSessionFile()!;
+	const source = readFileSync(first.file, "utf8");
+	// Each child exits without session_shutdown. Neither the old API nor the original in-memory manager survives.
+	for (const reason of ["new", "startup"]) {
+		execFileSync(process.execPath, ["--input-type=module", "-e", `
+			import assert from "node:assert/strict";
+			import { SessionManager } from "@earendil-works/pi-coding-agent";
+			import { load } from "./tests/harness.ts";
+			const [file, previousSessionFile, reason, transferId, from, to] = process.argv.slice(1);
+			const manager = SessionManager.open(file), h = load({ manager });
+			assert.equal(manager.getSessionId(), to);
+			await h.fire("session_start", { reason, previousSessionFile });
+			if (reason === "startup") {
+				const q = { v: 1, mode: "rotate", op: "claim", transferId, from, to };
+				h.emit("todo-ledger:transfer", q);
+				assert.ok(q.out?.ok, JSON.stringify(q.out));
+			}
+			process.exit(0);
+		`, file, first.file, reason, attempt, first.id, sm.getSessionId()]);
+	}
+	const next = await start(SessionManager.open(file));
+	ok(request(next.h, "receipt", first.id, attempt, next.id));
+	assert.deepEqual(snapshot(next.sm), snapshot(sm));
+	assert.equal(readFileSync(first.file, "utf8"), source);
+	assert.equal(next.sm.getBranch().some(e => e.type === "message"), false);
+});
+
+test("a second writer cannot claim before the first message, and the original source remains retired", async t => {
+	const { first, prepare, start } = await world(t);
+	await first.h.call({ action: "create", subject: "recover" });
+	const { sm, bind, attempt } = await prepare(first);
+	bind(sm);
+	sm.appendCustomEntry("test/controller", { attempt });
+	const dest = await start(sm, first.file);
+	ok(request(dest.h, "claim", first.id, attempt, dest.id));
+	const original = readFileSync(first.file, "utf8");
+	assert.ok(existsSync(dest.file), "the claim only existed in the disposed destination manager");
+	const reopened = SessionManager.open(dest.file);
+	assert.deepEqual(reopened.getBranch(), sm.getBranch());
+	const other = await start(reopened);
+	refused(request(other.h, "claim", first.id, attempt, dest.id));
+	await other.h.fire("session_shutdown", { reason: "quit" });
+	await dest.h.fire("session_shutdown", { reason: "quit" });
+	const next = await start(SessionManager.open(dest.file));
+	for (const op of ["claim", "receipt"]) ok(request(next.h, op, first.id, attempt, dest.id));
+	const source = await start(SessionManager.open(first.file));
+	assert.equal((await source.h.call({ action: "create", subject: "old owner" })).isError, true);
+	assert.equal(readFileSync(first.file, "utf8"), original);
+	assert.equal(snapshot(next.sm)?.tasks[0].subject, "recover");
+});
+
 test("two rotations retain the complete list, including pending tasks and the original red and green witnesses", async t => {
 	const { first, boundBranch, head, rotate, start } = await world(t);
 	await first.h.call({ action: "create", subject: "build", metadata: { boundBranch }, check: { commands: ["node check.js"], new: [0] } });
@@ -157,6 +255,145 @@ test("two rotations retain the complete list, including pending tasks and the or
 	const done = await close(reloaded.h);
 	assert.equal(done.isError, undefined, text(done));
 	assert.match(text(done), new RegExp(`source session ${first.id.slice(0, 8)}`));
+});
+
+async function launchMonitor(h: Harness, cwd: string, monitorId = "7") {
+	const command = `cd ${cwd} && node check.js`, toolCallId = randomUUID(), waitId = `monitor:${randomUUID()}`;
+	const call = { toolName: "MonitorCreate", toolCallId, input: { command } };
+	await h.fire("tool_call", call);
+	h.emit("monitor:started", { monitorId, waitId, command, timestamp: Date.now() });
+	await h.fire("tool_result", { ...call, isError: false, content: [], details: { waitId } });
+	return { toolCallId, command, terminal: { monitorId, waitId, status: "completed", exitCode: 0 } };
+}
+
+async function finishMonitor(h: Harness, terminal: object) {
+	// The bus is synchronous, but git confirmation in the listener is asynchronous.
+	await Promise.all(h.bus.listeners("monitor:finished").map(listener => listener(terminal)));
+}
+
+test("a real MonitorCreate capture finishes once after two replacements, with its original checkout, task and actor", async t => {
+	const { first, rotate, start, head, cwd, boundBranch } = await world(t);
+	const task = { subject: "verify", check: { commands: ["node check.js"] }, metadata: { boundBranch } };
+	await first.h.call({ action: "create", ...task });
+	const { toolCallId, command, terminal } = await launchMonitor(first.h, cwd);
+	await first.h.call({ action: "create", ...task }); // same command but not a task at start
+	const second = await rotate(first);
+	const third = await rotate(second);
+	const original = readFileSync(first.file, "utf8");
+	const proof = () => completionProof(third.h.ctx, snapshot(third.sm)!.tasks[0]).runs();
+	await finishMonitor(first.h, terminal);
+	await finishMonitor(third.h, { ...terminal, waitId: `monitor:${randomUUID()}` });
+	await finishMonitor(third.h, { ...terminal, monitorId: "8" });
+	await finishMonitor(third.h, { ...terminal, waitId: undefined });
+	assert.deepEqual(proof(), []);
+	const copied = [{ command, sha: head, result: "pass" }];
+	assert.equal((await close(third.h, 1, { evidence: copied })).isError, true);
+	await Promise.all([finishMonitor(third.h, terminal), finishMonitor(third.h, terminal)]);
+	assert.deepEqual(proof().map(r => [r.session, r.toolCallId, r.command, r.checkout, r.heads]), [
+		[first.id, toolCallId, command, cwd, [{ repo: cwd, ref: "work", sha: head }]],
+	]);
+	ok(third.ask("receipt")); // the controller checks again after monitor adoption
+	assert.equal((await close(third.h, 2, { evidence: copied })).isError, true);
+	assert.equal((await close(third.h, 1, { subject: "renamed" })).isError, true);
+	await third.h.fire("session_shutdown", { reason: "reload" });
+	const next = await start(SessionManager.open(third.file), undefined, "reload");
+	await finishMonitor(next.h, terminal);
+	assert.equal(completionProof(next.h.ctx, snapshot(next.sm)!.tasks[0]).runs().length, 1);
+	assert.equal(readFileSync(first.file, "utf8"), original);
+	const done = await close(next.h);
+	assert.equal(done.isError, undefined, text(done));
+	assert.match(text(done), new RegExp(`source session ${first.id.slice(0, 8)}`));
+});
+
+test("aborting a reservation resumes the pending git check without needing a second delivery", async t => {
+	const { first, cwd, boundBranch } = await world(t);
+	await first.h.call({ action: "create", subject: "cancel", check: { commands: ["node check.js"] }, metadata: { boundBranch } });
+	const { terminal } = await launchMonitor(first.h, cwd);
+	const finishing = finishMonitor(first.h, terminal);
+	const id = randomUUID(), check = (op: string) => request(first.h, op, first.id, id);
+	ok(check("prepare"));
+	await finishing;
+	const runs = () => completionProof(first.h.ctx, snapshot(first.sm)!.tasks[0]).runs();
+	assert.deepEqual(runs(), []);
+	ok(check("abort"));
+	await t.waitFor(() => assert.equal(runs().length, 1), { timeout: 4000 });
+});
+
+test("the terminal is durable even if the next rotation interrupts the asynchronous checkout confirmation", async t => {
+	const { first, rotate, cwd, boundBranch } = await world(t);
+	await first.h.call({ action: "create", subject: "race", check: { commands: ["node check.js"] }, metadata: { boundBranch } });
+	const { terminal } = await launchMonitor(first.h, cwd);
+	const second = await rotate(first);
+	second.h.emit("monitor:finished", terminal);
+	const third = await rotate(second);
+	await t.waitFor(() => assert.equal(completionProof(third.h.ctx, snapshot(third.sm)!.tasks[0]).runs().length, 1), { timeout: 4000 });
+	const records = (sm: SessionManager, type: string) => sm.getBranch().filter(e => e.type === "custom" && e.customType === type);
+	assert.equal(records(second.sm, "todo/monitor-finish").length, 1);
+	assert.equal(records(second.sm, "todo/witness").length, 0);
+	assert.equal(records(third.sm, "todo/witness").length, 1);
+	ok(third.ask("receipt"));
+});
+
+test("a transferred monitor cannot prove a changed checkout or copied list", async t => {
+	const { first, rotate, start, create, git, cwd, boundBranch, head } = await world(t);
+	await first.h.call({ action: "create", subject: "validate", check: { commands: ["node check.js"] }, metadata: { boundBranch } });
+	const { terminal, command } = await launchMonitor(first.h, cwd);
+	const third = await rotate(await rotate(first));
+	const copy = create();
+	tell(copy);
+	for (const row of [...first.sm.getBranch(), ...third.sm.getBranch()]) if (row.type === "custom") copy.appendCustomEntry(row.customType, row.data);
+	const other = await start(copy);
+	await finishMonitor(other.h, terminal);
+	const evidence = [{ command, sha: head, result: "pass" }];
+	assert.equal((await close(other.h, 1, { evidence })).isError, true);
+	git("commit", "--allow-empty", "-qm", "moved while the monitor was running");
+	await finishMonitor(third.h, terminal);
+	assert.deepEqual(completionProof(third.h.ctx, snapshot(third.sm)!.tasks[0]).runs(), []);
+	assert.equal((await close(third.h, 1, { evidence })).isError, true);
+});
+
+test("a changed local checkpoint cannot release the write hold on restart, even with unchanged entry ids", async t => {
+	const { first, rotate, start } = await world(t);
+	await first.h.call({ action: "create", subject: "untouched" });
+	const dest = await rotate(first);
+	await dest.h.fire("session_shutdown", { reason: "reload" });
+	writeFileSync(dest.file, readFileSync(dest.file, "utf8").replace('"subject":"untouched"', '"subject":"changed"'));
+	const next = await start(SessionManager.open(dest.file));
+	refused(request(next.h, "receipt", first.id, dest.attempt, next.id));
+	assert.equal((await next.h.call({ action: "create", subject: "not yet" })).isError, true);
+});
+
+test("a broken historical proof after reload requires a fresh check, not a permanent lock on the verified holder", async t => {
+	const { first, rotate, start, cwd, boundBranch } = await world(t);
+	await first.h.call({ action: "create", subject: "verify", check: { commands: ["node check.js"] }, metadata: { boundBranch } });
+	await run(first.h, "node check.js");
+	const dest = await rotate(first);
+	await dest.h.fire("session_shutdown", { reason: "reload" });
+	writeFileSync(first.file, readFileSync(first.file, "utf8").replace('"command":"node check.js"', '"command":"node nope.js"'));
+	const next = await start(SessionManager.open(dest.file), undefined, "reload");
+	refused(request(next.h, "receipt", first.id, dest.attempt, next.id));
+	assert.equal((await close(next.h)).isError, true);
+	const { terminal } = await launchMonitor(next.h, cwd);
+	await finishMonitor(next.h, terminal);
+	const done = await close(next.h);
+	assert.equal(done.isError, undefined, text(done));
+});
+
+test("a late red belongs to the original check.new, and a stopped monitor cannot later pass", async t => {
+	const { first, rotate, cwd, boundBranch } = await world(t);
+	await first.h.call({ action: "create", subject: "regression", check: { commands: ["node check.js"], new: [0] }, metadata: { boundBranch } });
+	const failed = await launchMonitor(first.h, cwd), stopped = await launchMonitor(first.h, cwd, "8");
+	const second = await rotate(first);
+	await finishMonitor(second.h, { ...failed.terminal, status: "error", exitCode: 1 });
+	await finishMonitor(second.h, { ...stopped.terminal, status: "stopped", reason: "manual" });
+	const third = await rotate(second);
+	await finishMonitor(third.h, failed.terminal);
+	await finishMonitor(third.h, stopped.terminal);
+	const proof = completionProof(third.h.ctx, snapshot(third.sm)!.tasks[0]);
+	assert.deepEqual(proof.fails().map(r => [r.session, r.toolCallId]), [[first.id, failed.toolCallId]]);
+	assert.deepEqual(proof.runs(), []);
+	await run(third.h, "node check.js");
+	assert.equal((await close(third.h)).isError, undefined);
 });
 
 test("a launch remains tied to its actual parent after two replacements, even if its child finishes late", async t => {

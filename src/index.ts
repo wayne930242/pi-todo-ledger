@@ -230,7 +230,8 @@ export default function (
 
 	const finish = makeFinishCall(pi, namespaces, guards);
 	const transferWriters = new TransferWriters();
-	const rotation = registerRotation(pi, transferWriters);
+	const resumeWitnesses = registerWitnessRecorder(pi);
+	const rotation = registerRotation(pi, transferWriters, resumeWitnesses);
 	registerTodoTool(pi, finish, transferWriters);
 	registerTransferEvents(pi, finish, transferWriters);
 	registerFlowTool(pi, finish);
@@ -240,7 +241,6 @@ export default function (
 	registerPhaseQuery(pi, namespaces);
 	registerWaitQuery(pi);
 	registerHerdrSpend(pi, makeCommitNow(pi, namespaces));
-	registerWitnessRecorder(pi);
 	registerTodosCommand(pi);
 	pi.events.emit(READY_EVENT, { v: CONTRACT_VERSION });
 
