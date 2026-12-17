@@ -118,10 +118,22 @@ test("F003: npm exit zero without forwarding flags cannot carry checks", async t
 	assert.deepEqual((await phase()).missing.commands, [A, B]);
 });
 
+test("F003: unforwarded analysis cannot satisfy an overlapping npm check", async t => {
+	const { child, run, start, commit, phase } = await setup(t, [A, npmAnalyzer], {}, npmFiles);
+	await run(A);
+	commit();
+	await run(carry(start, A).replace(ANALYZER, npmAnalyzer));
+	assert.equal(impacts(child).length, 0);
+	assert.deepEqual(witnessesOn(child.ctx).map(w => w.command), [A]);
+	assert.deepEqual((await phase()).missing.commands, [A, npmAnalyzer]);
+	await run(npmAnalyzer);
+	assert.deepEqual((await phase()).missing.commands, [A]);
+});
+
 test("F003: only npm consumes a forwarding separator", () => {
 	const base = "a".repeat(40);
 	for (const prefix of [npmAnalyzer, `${npmAnalyzer} -- --`, "npm run --silent --"]) {
-		assert.equal(impactRequest(checkRun(carry(base, A).replace(ANALYZER, prefix))!), undefined, prefix);
+		assert.equal(impactRequest(checkRun(carry(base, A).replace(ANALYZER, prefix))!), "invalid npm forwarding", prefix);
 	}
 	for (const analyzer of [ANALYZER, "pnpm run impact", "bun run impact", npmAnalyzer]) {
 		const prefix = analyzer === npmAnalyzer ? `${analyzer} --` : analyzer;

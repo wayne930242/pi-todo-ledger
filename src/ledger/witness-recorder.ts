@@ -169,6 +169,7 @@ async function declared(ctx: LedgerContext, session: string, cwd: string, toolCa
 	const core = run.steps.map(s => s.core).join(" && ");
 	if (request) {
 		const reject = (why: string) => ({ note: `not witnessed: impact proof refused: ${why}` });
+		if (typeof request === "string") return reject(`${request}; use npm run <script> -- before --base`);
 		const targets = anchors.filter(a => a.binding.start && request.parts.every(p => a.parts.includes(p)));
 		if (!targets.length) return reject("list exact parts of a launch-bound check");
 		if (!exactDirectory(command, run)) return reject("run at the root or use an unquoted absolute cd path");
