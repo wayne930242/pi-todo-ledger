@@ -72,7 +72,7 @@ Use a name with `/boss send` only if it matches the name Straw Boss shows; a lau
 You can still set `owner` by hand.
 
 A launch whose `cwd` is a linked git worktree on a branch also binds the todo to that branch, in [`metadata.boundBranch`](CONTRACT.md#branch-binding-metadataboundbranch), with the head it started on.
-Once this session has run every check in the anchor on the bound head, complete the todo:
+Once the ledger can verify every check on the bound head, complete the todo:
 
 ```text
 { "action": "update", "id": 3, "status": "completed" }
@@ -83,7 +83,8 @@ While a bound todo is open, the ledger watches the session's `bash` calls and `M
 A run is recorded in a [`todo/witness`](CONTRACT.md#witnessed-runs-todowitness) entry when it ran in a checkout of the bound branch at its head with no uncommitted change and no untracked file, ended with exit 0, and left the head and tracked files as they were (new untracked output, such as a coverage report, is allowed).
 It runs in the session's directory, or in the one a single leading `cd <dir> &&` names.
 A check may have extra arguments: `npm test -- parser` counts for `npm test`, but `npm test | tail`, `npm test || true`, `echo npm test` and `npm test --help` do not.
-A bound todo's anchor must name its check as commands in code spans, one command with its arguments per span (`` `npm test` and `npm run check` ``); each must pass on the same head. One-word spans such as `` `main` `` are no command.
+A bound todo's anchor must name its check as commands in code spans, one command with its arguments per span (`` `npm test` and `npm run check` ``).
+One-word spans such as `` `main` `` are no command.
 You can run the checks separately or join declared `npm` or `pnpm` checks with `&&`, for example `pnpm typecheck && pnpm test`. A nonzero exit records none of the batch.
 The batch may start with `test "$(git rev-parse HEAD)" = <full-sha>` after the optional `cd`; other shell substitutions do not count.
 Completing a bound todo lists the witnessed runs that tested it.
@@ -92,8 +93,15 @@ A bound todo with commands also needs its verdicts recorded and each `new` comma
 A bound anchor without a command may gain its commands once (a launch into a worktree that binds such a todo says it reads as a verdict-only check, and how to name a command instead); after that they cannot change while the todo is open.
 A clean linked worktree of the same repository counts, even with a detached HEAD at the bound commit.
 If you need to switch commits, do so in a separate call before running the check; do not pipe the check to `tail`, whose success can hide a failure.
-A run that failed, a run on another commit or in another session, and a result an agent relays do not count. The one exception is a child launched on the todo: its own witnessed run of the todo's commands on the bound head counts for it (below).
-Otherwise the ledger refuses the completion, names the head, and asks the agent to run the anchor itself on it.
+A failed run or a result an agent relays cannot establish a pass.
+The ledger can verify a run in this session, a child launched on the todo, or a [predecessor session](CONTRACT.md#rotation-entries-and-proof) whose transfer it confirmed.
+An ordinary import does not transfer proof.
+
+After a fix, `get` shows which checks still need to run.
+If the project declares an [impact analyzer](CONTRACT.md#project-impact-proof-todoimpact), run the suggested command to test whether an earlier pass still covers the new head.
+The ledger never runs the analyzer for you.
+Rerun each check that lacks a direct pass or a verified `reused from` result.
+A carry cannot replace a required failing run or a verdict.
 A launched branch merged into its base completes without evidence on its head only when the base also holds a commit made after launch and tested by a recorded run.
 If work merges into `develop` before release, run `git config --local pi-todo-ledger.base develop` in that repository (inside the submodule if it has its own branches).
 The ledger then checks `origin/develop` as last fetched, not local `develop`.
@@ -128,9 +136,17 @@ With pi-straw-boss loaded, the panel also shows the merge-train cars the session
 `/todos` and the panel's full view indent each open task under its first unfinished blocker; the panel's default focus view lists tasks flat and names every unfinished blocker after the subject. Both show the owner as `@owner`.
 To mark a task as waiting, pass `waitsOn` with what it waits on (a person, CI, `trains to end`); to defer it until a particular time, pass `until` with an ISO timestamp, e.g. `2027-01-15T09:00:00+08:00`.
 `create` and `update` take both, `update` with `null` clears one, and completing or deleting the task clears both.
-They are stored as `metadata.waitsOn` and `metadata.until`, which earlier releases already read, so setting those keys directly still works.
 An open task shows `⏸` with what it waits on or the future deadline in local time.
-A wait neither schedules a wake-up nor changes the task's `status`; it tells readers such as anchorloop's close guard and sb's board that the task is held up, not forgotten.
+The ledger records the wait without changing the task's `status` or scheduling a wake-up.
+
+For a monitor or loop, set `waitsOn` to `monitor:<uuid>` or `loop:<uuid>` alone, using the stable lowercase UUIDv4 rather than a local number.
+For example, `monitor:254e8f04-84f2-4af2-b1f7-3b256156cc64` is valid, but enclosing it in quotes or parentheses or adding another link makes it invalid.
+On `create` (including batches) and `update`, the ledger checks the reference in `metadata.waitsOn` if the call omits the top-level `waitsOn`.
+It leaves existing waits alone on unrelated edits, imports, moves and replay.
+The monitor extension handles notifications; extensions can query the active session's waits synchronously through [`todo:waits`](CONTRACT.md#event-todowaits-a-synchronous-reply-slot).
+Free text such as `check CI at 09:00` requires manual follow-up.
+
+The ledger stores the two fields as `metadata.waitsOn` and `metadata.until`.
 A wait with only `until` ends when that time passes; a `waitsOn` wait lasts until it is cleared, so to end a wait early clear both fields you set.
 `until` takes an ISO date or date-time with a `T` on a real calendar day, the form pi-straw-boss reads; `2099-02-30` and `2099-12-01 09:00` are refused, and such a value written straight into metadata does not mark the task as waiting.
 

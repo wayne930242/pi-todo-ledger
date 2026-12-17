@@ -1,6 +1,6 @@
 import { t } from '../state/i18n-bridge.ts';
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
-import { waitParts } from "../state/wait-mark.ts";
+import { waitKind, waitParts } from "../state/wait-mark.ts";
 import type { Task } from "../tool/types.ts";
 
 export function isOpen(task: Task): boolean {
@@ -15,13 +15,19 @@ export function uidSuffix(task: Pick<Task, "uid">): string {
 const localTime = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "short" });
 
 /** A hint for this render, never a status transition or a stored field. */
-export function waitingLabel(task: Pick<Task, "status" | "metadata">): string {
-	const { on, until } = waitParts(task);
-	const party = on ? sanitizeTerminalText(on).trim() : "";
-	return [party && `${t('wait.party','waits')} ${party}`, until !== undefined && `${t('wait.until','until')} ${localTime.format(until)}`].filter(Boolean).join(" · ");
+export function waitingLabel(task: Pick<Task, "status" | "metadata">, surface: "panel" | "result" = "panel"): string {
+	const { waitsOn, until } = waitParts(task);
+	const party = waitsOn ? sanitizeTerminalText(waitsOn).trim() : "";
+	const kind = waitsOn && waitKind(waitsOn);
+	const manual = surface === "result" && (kind === "prose" || kind === "reserved");
+	return [
+		party && `${t('wait.party','waits')} ${party}`,
+		until && `${t('wait.until','until')} ${localTime.format(new Date(until))}`,
+		manual && t("wait.manual", "manual follow-up"),
+	].filter(Boolean).join(" · ");
 }
 
 export function resultSuffix(task: Task): string {
-	const wait = waitingLabel(task);
+	const wait = waitingLabel(task, "result");
 	return `${uidSuffix(task)}${wait ? ` ⏸ ${wait}` : ""}`;
 }

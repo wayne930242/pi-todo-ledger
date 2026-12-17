@@ -41,6 +41,7 @@ import { launchLink, RUN_ENV, setLinkNote, takeLink } from "./ledger/parent-link
 import { forgetRollupSession, noteRollupSession, writeRollup } from "./ledger/rollup.ts";
 import { noteSessionFile } from "./ledger/rollup-read.ts";
 import { TransferWriters } from "./ledger/transfer-writers.ts";
+import { registerRotation } from "./ledger/rotation.ts";
 import { GuardRegistry } from "./ledger/guards.ts";
 import { BOUND_BRANCH, validateBoundBranch } from "./ledger/head-evidence.ts";
 import { registerHerdrOwner } from "./ledger/herdr-owner.ts";
@@ -48,6 +49,7 @@ import { registerCheckProbe } from "./ledger/check-launch.ts";
 import { registerTransferEvents } from "./ledger/transfer-events.ts";
 import { registerBranchProbe } from "./ledger/branch-state.ts";
 import { registerPhaseQuery } from "./ledger/phase-query.ts";
+import { registerWaitQuery } from "./ledger/wait-query.ts";
 import { registerHerdrSpend } from "./ledger/herdr-spend.ts";
 import { NamespaceRegistry } from "./ledger/namespaces.ts";
 import { refuseWitnessed, WITNESSED } from "./ledger/witness.ts";
@@ -228,6 +230,8 @@ export default function (
 
 	const finish = makeFinishCall(pi, namespaces, guards);
 	const transferWriters = new TransferWriters();
+	const resumeWitnesses = registerWitnessRecorder(pi);
+	const rotation = registerRotation(pi, transferWriters, resumeWitnesses);
 	registerTodoTool(pi, finish, transferWriters);
 	registerTransferEvents(pi, finish, transferWriters);
 	registerFlowTool(pi, finish);
@@ -235,8 +239,8 @@ export default function (
 	registerCheckProbe(pi);
 	registerBranchProbe(pi);
 	registerPhaseQuery(pi, namespaces);
+	registerWaitQuery(pi);
 	registerHerdrSpend(pi, makeCommitNow(pi, namespaces));
-	registerWitnessRecorder(pi);
 	registerTodosCommand(pi);
 	pi.events.emit(READY_EVENT, { v: CONTRACT_VERSION });
 
@@ -245,6 +249,7 @@ export default function (
 		replaceState(id, replayFromBranch(ctx));
 		const manager = (ctx as { sessionManager?: Parameters<typeof notePhaseSession>[1] }).sessionManager;
 		if (manager) notePhaseSession(id, manager);
+		if (rotation.pending()) return Promise.resolve(); // announce the restored list only once its ledger claim succeeds
 		return emitChanged(pi, id, getState(id), getState(id).tasks);
 	};
 

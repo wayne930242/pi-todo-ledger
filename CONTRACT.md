@@ -51,7 +51,8 @@ A `todo` `update` call adds its `evidence` items after the existing ones, and no
 > Evidence is self-reported bookkeeping, not proof.
 > When recording new evidence, the extension checks its shape and time; when importing or replaying a snapshot, it preserves the recorded time.
 > It runs nothing and cannot tell whether the command ran or how it ended.
-> A branch-bound todo's completion uses [witnessed runs](#witnessed-runs-todowitness), not the agent's report: this session must run the anchor itself.
+> A branch-bound todo's completion uses [witnessed runs](#witnessed-runs-todowitness), not an agent's report.
+> The ledger also checks runs of a child launched on that todo and runs linked by a [verified rotation](#event-todo-ledgertransfer-a-synchronous-reply-slot).
 > Use it to find which checks were run and on which revision, so the next round can reuse a green run.
 > A consumer that judges whether a check passed after the last change, such as a guard that blocks closing a task, keeps the session's real tool results (the command's own output on the branch) as the source of truth and treats evidence only as a pointer to them.
 
@@ -299,7 +300,9 @@ It fires:
 const { phases } = data as { phases?: Record<string, "none" | "draft" | "locked" | "armed" | "shown"> };
 ```
 
-The payload is open for extension: later releases add keys beside `v`, `sessionId`, `tasks` and `phases` (pi-straw-boss will add a structured `waits`), and readers ignore the keys they do not know. `v` is its only version field. The ledger itself listens to no `todo:changed`.
+The payload is open for extension: later releases may add keys beside `v`, `sessionId`, `tasks` and `phases`, and readers ignore the keys they do not know.
+`v` is its only version field.
+The ledger itself listens to no `todo:changed`.
 The payload matches `$defs/changedEvent` in the schema.
 
 ### Event `todo:attempt`
@@ -331,6 +334,93 @@ interface AttemptEvent {
 `serves` names only matching tasks, with child session files from `todo/launch` or the parent file from the child's link.
 The event contains no output and requires no listener.
 If a guard blocks a call, `tool_execution_end` retires it as `unknown` unless its result or monitor start already took it out of the pending calls.
+
+### Event `todo:waits` (a synchronous reply slot)
+
+An extension that missed `todo:changed` can read the active session's [wait marks](#wait-marks-metadatawaitson-metadatauntil):
+
+```ts
+interface Wait { uid: string; id: number; waitsOn?: string; until?: string }
+const req: { v: 1; out?: { sessionId: string; waits: Wait[] } } = { v: 1 };
+pi.events.emit("todo:waits", req);
+const current = req.out;
+```
+
+The ledger sets `out` before `emit` returns, even when `waits` is empty.
+It leaves the slot alone for another version, an existing answer or no active session.
+The query reads the committed list without writing a journal entry, running guards or emitting a change.
+Changing the reply cannot change the list.
+
+Each open waiting task contributes one row in list order, with its nonblank `waitsOn`, its future `until` in the original ISO spelling, or both.
+An expired deadline drops out of the reply without cancelling a `waitsOn` or triggering `todo:changed`.
+For a legacy task without a uid, `uid: ""` means no stable identity and must not be used as a routing key.
+A move removes the row from the source and the destination import restores it with the same uid and wait marks but a new local `id`.
+
+### Event `todo-ledger:transfer` (a synchronous reply slot)
+
+A controller replacing a main session in the same pane can transfer its whole ledger through Pi's `newSession`.
+An ordinary import, fork or session switch cannot transfer proof.
+
+```ts
+interface RotationRequest {
+  v: 1;
+  mode: "rotate";
+  op: "probe" | "prepare" | "abort" | "claim" | "receipt";
+  from: string;
+  to?: string;
+  transferId?: string;
+  out?: { ok: true; count: number; transferId?: string; bind?: (sm: SessionManager) => void }
+      | { ok: false; unresolved: string[] };
+}
+const q: RotationRequest = { v: 1, mode: "rotate", op: "probe", from };
+pi.events.emit("todo-ledger:transfer", q);
+```
+
+Use exact Pi session ids for `from` and `to`, a fresh request object per call and one lowercase UUIDv4 `transferId` per attempt.
+The ledger answers before `emit` returns, leaving other versions and occupied reply slots alone.
+A missing reply or `ok: false` gives no permission to proceed.
+`count` includes every task, even pending tasks and tombstones; zero is a valid answer.
+
+1. The source calls `probe` with `from` alone to check its live list against the active branch of its local journal.
+2. Freeze monitor delivery first, then call `prepare` with `from` and `transferId`.
+   The ledger blocks changes, forks and tree navigation and returns `bind`.
+   If Pi cancels before replacement, call `abort` on the source with the same pair. Wait for the ledger to confirm success before resuming monitor delivery or other work.
+   An aborted id cannot be reused.
+3. Pass the source journal as `parentSession` and call `bind(sm)` first in `newSession`'s `setup`.
+   At shutdown the ledger rechecks the source and records Pi's chosen target path.
+   The binder publishes the fresh target journal without a user or assistant message and reopens it on the same manager, so other setup entries persist too.
+4. After `session_start`, the successor calls `claim` with `from`, `to` and `transferId`, then `receipt` with the same fields.
+   `resources_discover` is late enough, even before the first turn.
+   The first successful claim releases the ledger's write hold and announces the restored list through `todo:changed`.
+   Confirm the ledger claim and receipt before claiming monitors. A monitor can deliver its only `monitor:finished` event during the claim, and a locked ledger cannot record it.
+   The controller must still verify the other participants before directing work.
+   A repeated claim or receipt checks the same checkpoint without appending another list. A late monitor result may arrive between checks, but editing the list or starting a new monitor invalidates the receipt.
+
+Keep both journals in place and retain the private attempt record in `todo-ledger/rotations/` under the Pi agent directory.
+After Pi has attached the designated successor, reopen that exact file in the same pane to retry an interrupted claim or check a lost reply.
+Only one writer may claim it.
+A retired source cannot abort or take the ledger back.
+If the journal, destination, writer or attempt cannot be verified, keep the records for recovery and report `unresolved` to the controller.
+Do not start another successor or rerun a command to reconstruct its outcome.
+
+#### Rotation entries and proof
+
+`todo/rotation-out` records `{ v: 1, transferId, from, file, pane, digest, target }` in the source journal.
+`file` and `target` are absolute journal paths; `digest` is the SHA-256 of the preceding `todo/` rows on the active branch, including their entry and parent ids.
+The target's first ledger entry, `todo/rotation-in`, adds `to` to those fields.
+Its next entry is the exact `todo/v1` checkpoint with only the writing session id changed.
+The private receipt pins the two target entries by id and SHA-256.
+If a historical journal later becomes unreadable, the same writer can reopen the verified local checkpoint and run fresh checks.
+The ledger cannot confirm the transfer again or count inherited proof without the original journals.
+Restoring the list preserves task ids, uids, dependencies, waits, checks, verdicts, evidence and move receipts.
+It does not copy launches or witnesses into the new session.
+
+After each replacement the ledger follows every receipt back to the original journals.
+A task keeps proof only while its id, uid, origin, subject, description, branch binding, anchor and check definition agree throughout that history.
+Changing progress, waits or recorded verdicts alone does not change the definition.
+The ledger checks a child's parent link against the session that launched it, even when the child finishes after another replacement.
+A missing link, a cleared and reimported list, a copied command or editable metadata cannot establish a run.
+The usual branch and commit checks still apply.
 
 ### Events `todo:move-capable` and `todo:move` (reply slots)
 
@@ -530,7 +620,14 @@ A reader that judges open work, such as a close or stale reminder, treats a wait
 An `update` to `completed` or `deleted`, and `delete`, remove both keys; a namespace validator registered for a key the task had sees the removal. A validator for a wait key follows the general rule in [Namespaces](#3-namespaces): it runs when the task carries the key after the change, or when the call sets the key or removes one the task had; ending the wait of a task that never had a key does not run that key's validator.
 
 `metadata.waitsOn` stays a single non-empty string and the snapshot version stays 1.
-If the first whitespace-separated token starts with a known kind and a colon, pi-straw-boss (sb) reads the string as a list of links:
+To wait on a monitor or loop, use exactly one `monitor:<uuid>` or `loop:<uuid>`, for example `monitor:254e8f04-84f2-4af2-b1f7-3b256156cc64`.
+Use the stable lowercase UUIDv4, including hyphens, not a session-local number.
+On `create` (including batch items) and `update`, the ledger rejects a malformed reserved token or one combined with text or other links.
+It checks the value the call sets, including `metadata.waitsOn` when the top-level field is absent.
+Replay, import, moves and unrelated edits preserve existing marks without revalidating them.
+The ledger checks syntax only: the monitor extension uses `todo:waits` and `todo:changed` to handle delivery.
+
+If the first whitespace-separated token starts with one of the following kinds and a colon, pi-straw-boss (sb) reads the string as a list of links:
 
 ```text
 car:<sha>  train:<code>  ticket:<id>  release:<app>/<env>@<v>  todo:<uid>  todo:<s8>#<id>  item:<p_id>
@@ -540,9 +637,11 @@ Separate links with whitespace; every token must be a link, and every link must 
 A car reference takes 7–40 hex digits, in either case.
 For a todo, use its stable uid (`todo:t_k7wrx2jzfq`) or the first eight lowercase hex digits of its session id and its positive local id (`todo:abcd1234#7`).
 For example, `car:817d7ebf1 todo:abcd1234#7` waits for both the car and task 7 in the session whose id starts with `abcd1234`.
-Any other first token makes the whole string free text, even if a later token looks like a link.
+Only sb validates these links and decides when they are satisfied.
 On `create` or `update`, sb refuses a malformed link list only when the caller explicitly sets `waitsOn`.
-The ledger does not parse links or recheck their syntax when it imports a task or changes another field.
+
+Other text, such as `check CI at 09:00`, requires manual follow-up, even if a later word looks like an sb link.
+The tool flags that text in its results and never infers a monitor, schedule or deadline from it.
 
 ### Optional Herdr launch identity (`metadata.herdr`)
 
@@ -612,7 +711,7 @@ The figures are an estimate from what pi wrote in the child's transcript, bookke
 
 ### Branch binding (`metadata.boundBranch`)
 
-A todo can be bound to a git branch. To complete it, show its [check](#task-check) on the current head in the session that owns the todo (see [Witnessed runs](#witnessed-runs-todowitness)); the merge exceptions are below.
+For a todo bound to a git branch, the ledger compares the head of that branch with the commit on which it [witnessed](#witnessed-runs-todowitness) the todo's [check](#task-check).
 The ledger owns this namespace:
 
 ```json
@@ -650,7 +749,12 @@ An `update` that moves a bound todo to `completed` reads the branch, after the n
 - A todo with no check (and no anchor) completes only while its branch has no commits of its own since the binding's `start`: its head is the start or an ancestor of it. The result says it completed without a check. A binding made by hand has no `start`, so its todo needs a check.
 - A todo whose check has commands commits only if one of these holds:
 
-1. The branch exists and the session, or a child launched on the todo ([Nested ledger](#nested-ledger)), witnessed every command of the check on its current head or supplied [project impact proof](#project-impact-proof-todoimpact) for an earlier pass, each `new` command was seen failing first (see [Task check](#task-check)), and every verdict is recorded as passing. A witness for this binding (`repo`, `ref`, full head sha) needs no hand-written evidence. An explicit passing entry can also identify a witnessed run on the same commit, as below.
+1. The branch still exists and the ledger has a passing record for each verdict.
+   Each command passed on the current head or has [project impact proof](#project-impact-proof-todoimpact) for an earlier pass.
+   For a `new` command, the ledger must also have seen it fail first (see [Task check](#task-check)).
+   The command may have run in this session, in [a child launched on this todo](#nested-ledger) or in a [verified predecessor](#rotation-entries-and-proof).
+   A witness for this binding (`repo`, `ref`, full head sha) needs no hand-written evidence.
+   An explicit passing entry can also identify a witnessed run on the same commit, as below.
 2. The branch exists, the base holds its head (`git merge-base --is-ancestor`), and the base holds a tested commit of the branch's own work, defined below.
 3. The branch no longer exists (deleted after a merge), and the base holds a tested commit of the branch's own work.
 
@@ -732,7 +836,7 @@ interface PhaseReport {
   head?: string;         // the bound branch's head, when it could be read
   completable: boolean;  // update { id, status: "completed" } would be accepted now
   missing: {             // what blocks completion; all empty when completable
-    commands: string[];  // commands without a witnessed green run on the bound head
+    commands: string[];  // commands without a pass or valid reuse on the bound head
     red: string[];       // `new` commands without their witnessed failing run
     verdicts: { index: number; kind: string; text: string }[]; // not recorded as passing; index into check.verdicts
     runner?: string;     // the runner whose passed outcome on the head is missing
@@ -743,7 +847,10 @@ interface PhaseReport {
 ```
 
 - `session` is a session id of this process, and `items` the uids of its todos to report. A uid the list does not hold is left out of `items`; a session the process does not hold gives `{ items: {} }`. Deleted todos are reported, not completable.
-- `completable` is the answer of the function that judges a real completion: the reducer's transition rules, the namespace validators and the head-evidence rule, on the runs a completion counts (this session's witnessed runs and those of the children launched on the todo). It covers verdicts, `new` commands, runner outcomes, the merged-branch rules, the void rule, and a session whose writes are blocked after a failed journal recovery. A todo without a check is reported with `phase: "none"` and completable as that rule says. Change guards (`todo:guard`) are not asked, so a guard may ask from inside its own check; the ledger takes no session lock for the query.
+- `completable` is the answer of the function that judges a real completion: the reducer's transition rules, the namespace validators and the head-evidence rule, on the same [witnessed runs](#witnessed-runs-todowitness) and [impact proofs](#project-impact-proof-todoimpact).
+  It covers verdicts, `new` commands, runner outcomes, the merged-branch rules, the void rule, and a session whose writes are blocked after a failed journal recovery or during rotation.
+  A todo without a check is reported with `phase: "none"` and completable as that rule says.
+  Change guards (`todo:guard`) are not asked, so a guard may ask from inside its own check; the ledger takes no session lock for the query.
 - `missing` comes from the same judgement: what the rule that refused the completion found lacking, and nothing when the todo is completable. A refused bound check lists its commands without a pass or valid reuse on the head, its `new` commands not seen failing, and its verdicts not recorded as passing; a runner check lists `runner` while its runner's passed outcome on the head is missing, and its unrecorded verdicts. A refusal for any other reason (no check on a branch with commits of its own, a repository that cannot be read, the void rule, a blocked session) leaves `missing` empty and says why in `reason`. `phase` is the check's phase, as `get` shows it. `missing.commands` and `missing.red` are byte for byte the stored entries of `check.commands` (for a legacy anchor, its code spans as written), without normalizing, rendering or a `cd` prefix, so a caller can quote them.
 - Git reads are cached for 60 seconds, as the branch state `list` and `get` show; `fresh: true` reads git again and refreshes the cache. A cached answer may lag a commit made within that minute, so a caller about to close or complete a todo on the answer passes `fresh: true`. A git read that fails, or any other error while judging a todo, gives `completable: false` with `reason`; the promise never rejects.
 - `out` left `undefined` means no ledger answered (none loaded, `v` is another version), or the request was malformed: no `session` string, or `items` not an array of strings. A handler leaves an `out` already set alone.
@@ -780,6 +887,7 @@ A hard crash before the journal write can leave no record; absence does not esta
 None of these entries can satisfy a check, show a red run, change spend or lock a re-anchor.
 
 `verificationAttemptsOn(ctx)` in `src/ledger/witness.ts` reads the session's current branch, counting each call once across the three entry types.
+A successor that records a monitor result counts it under the original `(session, toolCallId)` only after verifying the transfer, start and terminal.
 It reports `proof: "green"` for a passing witness and `proof: "red"` for a failing witness, without copying commands or output.
 To see which attempts a task uses, pass its `completionProof` runs, failures and impact facts to `checkFacts`.
 Each `green` or `red` slot is `false` or a reference `{ session, toolCallId }` to the witness that covers that command.
@@ -830,7 +938,8 @@ A missing declaration, a changed dependency, an uncertain Git read or a checkout
 
 On success the ledger writes a custom `todo/impact` entry with the run's `v`, `session`, `toolCallId`, optional `monitorId`, `at`, `command`, `checkout`, `heads`, source `base`, `parts` and `declared: { at, command }` (T and the analyzer).
 `item` and `start` tie the entry to the task and the launch that established its binding.
-Only this session and [children launched on this item](#nested-ledger) can supply the two runs.
+Either run may come from this session, a [verified predecessor](#rotation-entries-and-proof) or a [child launched on this item](#nested-ledger) by either session.
+A successor checks the original launch receipt, the task definition and the journals for both runs, including later failures.
 The original check must match exactly, not just by prefix, and a later failed or uncertain check prevents reuse.
 A `todo/attempt` without a witness now includes `invalidates`, the SHA-256 digests of the matched command parts, not the command or its output.
 An older unscoped attempt rules out every earlier source.
@@ -847,7 +956,7 @@ The ledger records proof separately from append-only `evidence`. A worker's repo
 The ledger watches two kinds of run while any todo of the session is open (`pending` or `in_progress`) and bound:
 
 - a call of pi's `bash` tool, including nested calls a tool makes through `ctx.executeTool`;
-- a `MonitorCreate` call of pi-loop-monitor, for a check longer than a bash call may run.
+- a `MonitorCreate` call of pi-todo-monitor or pi-loop-monitor, for a check longer than a bash call may run.
 
 #### Which runs are recorded
 
@@ -858,7 +967,7 @@ It reads the checkout's `HEAD` and shared git directory, then matches those todo
 Only for a match does it run `git status --porcelain --untracked-files=normal`, which must print nothing: no uncommitted change and no untracked file (an untracked file may be a new module the head lacks); ignored files do not count.
 
 A `bash` run is recorded when the call ends with exit 0 (no error result, `exit_code` 0).
-A monitor is recorded when pi-loop-monitor's `monitor:finished` event on `pi.events` says status `completed` and exit code 0.
+A monitor passes when its `monitor:finished` event on `pi.events` reports status `completed` and exit code 0.
 `monitor:started` names no tool call, so the ledger ties a monitor to the one `MonitorCreate` call of the session pending on the same command; when two calls are pending on the same command, neither monitor is recorded.
 A `bash` call is tied to its result by its tool call id.
 
@@ -874,7 +983,7 @@ A command the ledger's handler first sees in one of these forms, written so by h
 
 `<q …>` is POSIX single quoting: `'` and `'` around the text, each `'` in it written `'\''`. The wrapper's own `sb: ` lines on stderr are not read; only the exit code counts.
 Either way, when the run ends, `HEAD` must still be that head, and `git status` may list only new untracked paths: output the run wrote itself, such as a coverage report, since the checkout had none when it started. Any other line, a changed, staged or deleted tracked file, refuses.
-A stopped or failed monitor, and a monitor this session did not start, cannot supply a passing witness.
+A stopped or failed monitor cannot record a pass.
 The ledger then appends one custom entry to the session branch:
 
 ```json
@@ -958,8 +1067,25 @@ That one edit is no weaker than the alternative: a todo that could not gain a co
 
 #### Sessions and persistence
 
-Only the session that ran the command counts it: the ledger skips an entry whose `data.session` is not the session's id, so the entries a fork copies from its parent count for the parent, not the fork. A subagent's runs count for its launcher only as the [nested ledger](#nested-ledger) says: its own entries of the launched todo's check, read from its session file.
-Only entries on the session's current branch count. They persist with the session: replay and `/reload` read them and judge nothing again.
+A local witness names its session in `data.session`; a fork cannot count its parent's entries as its own.
+The [nested ledger](#nested-ledger) and [rotation receipts](#rotation-entries-and-proof) let a launcher or successor check the original run without changing its author.
+Only entries on the current branch count.
+Replay and `/reload` read completed witnesses without running the commands again.
+
+A monitor can finish in a successor only when `monitor:started` and `monitor:finished` both carry the same `waitId` (`monitor:<lowercase UUIDv4>`) and `monitorId`.
+A display id alone works only in the runtime that started the monitor.
+The following custom entries use `v: 1`:
+
+- `todo/monitor-start` records the original `session`, `file`, `toolCallId`, `monitorId`, `waitId`, `command`, checkout `dir`, shared git directory `commonDir`, commit `head`, eligible branch `bindings`, possible failing-run bindings `reds` and matching task uids `items`.
+  The entry also records `invalidates` and, when applicable, the source preflight (`sourceCandidate`) or analyzer certificate (`impact`).
+- `todo/monitor-finish` records the same `session`, `toolCallId`, `monitorId` and `waitId`, the receiving session as `observer`, and `exit` (zero for success, a positive code for failure, `null` for a terminal that cannot count).
+  A stopped monitor also sets `cancelled: true`.
+  The ledger saves the first terminal before checking git and ignores duplicate deliveries.
+- After checking the original checkout, the ledger appends `todo/witness` or `todo/witness-fail` with the original `session` and `toolCallId`, both monitor ids and the verifying `observer`.
+  An analyzer can supply only `todo/impact`, never a check witness.
+  When the run supplies no proof, `todo/attempt` or `todo/impact-stop` records the outcome and invalidates earlier results as above.
+  A successor can finish an interrupted git check, but cannot count a run for a task added after launch.
+
 The ledger owns `metadata.witnessed`: a `todo` call or import that sets it is refused (`metadata.witnessed refused #<id>: …`), and no `todo:namespace` registration replaces that validator.
 Todos without a binding ignore all of this; their evidence stays as described in [Task](#task).
 

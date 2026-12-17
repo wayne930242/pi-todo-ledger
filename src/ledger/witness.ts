@@ -6,6 +6,7 @@
 import { sid } from "../state/store.ts";
 import type { Evidence } from "../tool/types.ts";
 import type { NamespaceValidator } from "./contract.ts";
+import { observedResults } from "./monitor-witness.ts";
 
 export const WITNESS_ENTRY_TYPE = "todo/witness";
 
@@ -22,6 +23,9 @@ export interface WitnessHead {
 	sha: string;
 }
 
+/** In-memory proof scope only. Neither imported metadata nor a serialized witness can set this key. */
+export const ROTATED = Symbol("verified rotation");
+
 /** One execution can serve many checks. A retry has a new call id. */
 export interface AttemptRef {
 	session: string;
@@ -34,6 +38,10 @@ export const attemptRef = ({ session, toolCallId }: AttemptRef): AttemptRef => (
 export interface Witness extends AttemptRef {
 	v: 1;
 	monitorId?: string;
+	/** Only a stable monitor can finish in a verified successor. Its launching session never changes. */
+	waitId?: string;
+	observer?: string;
+	exitCode?: number;
 	/** The command as the tool ran it. */
 	command: string;
 	/** ISO 8601 time the run was recorded. */
@@ -44,6 +52,7 @@ export interface Witness extends AttemptRef {
 	impactSource?: true;
 	/** The head the checkout had before and after the run, once per open bound todo's branch whose head it was. */
 	heads: WitnessHead[];
+	[ROTATED]?: { source: boolean; matches: (task: import("../tool/types.ts").Task) => boolean };
 }
 
 /** Commands longer than this are not recorded: a check run is never one, and each record stays small. */
@@ -104,22 +113,25 @@ export type VerificationAttempt = AttemptRef & { at: string; tool: "bash" | "Mon
 export function verificationAttemptsOn(ctx: SessionCtx): VerificationAttempt[] {
 	const session = sid(ctx);
 	const byCall = new Map<string, VerificationAttempt>();
+	let observed: Set<string> | undefined;
 	for (const entry of ctx.sessionManager.getBranch()) {
 		if (!record(entry) || entry.type !== "custom") continue;
 		const { customType, data } = entry;
 		if (customType !== ATTEMPT_ENTRY_TYPE && customType !== WITNESS_ENTRY_TYPE && customType !== WITNESS_FAIL_ENTRY_TYPE) continue;
-		if (!record(data) || data.v !== 1 || data.session !== session || typeof data.toolCallId !== "string" || !data.toolCallId || typeof data.at !== "string") continue;
+		if (!record(data) || data.v !== 1 || typeof data.session !== "string" || typeof data.toolCallId !== "string" || !data.toolCallId || typeof data.at !== "string") continue;
+		if (data.session !== session && (data.observer !== session || typeof entry.id !== "string" || !(observed ??= observedResults(ctx.sessionManager)).has(entry.id))) continue;
 		const { toolCallId, at, monitorId, exitCode, outcome } = data;
-		if (byCall.has(toolCallId) || (monitorId !== undefined && typeof monitorId !== "string")) continue;
+		const key = JSON.stringify([data.session, toolCallId]);
+		if (byCall.has(key) || (monitorId !== undefined && typeof monitorId !== "string")) continue;
 		const tool = customType === ATTEMPT_ENTRY_TYPE ? data.tool : monitorId === undefined ? "bash" : "MonitorCreate";
 		if (tool !== "bash" && tool !== "MonitorCreate") continue;
-		const base = { session, toolCallId, at, tool, ...(monitorId === undefined ? {} : { monitorId }) } as const;
+		const base = { session: data.session, toolCallId, at, tool, ...(monitorId === undefined ? {} : { monitorId }) } as const;
 		if (customType !== ATTEMPT_ENTRY_TYPE) {
 			if (!isWitness(data) || !data.heads.length) continue;
-			if (customType === WITNESS_ENTRY_TYPE && exitCode === undefined) byCall.set(toolCallId, { ...base, outcome: "passed", proof: "green" });
-			else if (customType === WITNESS_FAIL_ENTRY_TYPE && positiveExit(exitCode)) byCall.set(toolCallId, { ...base, outcome: "failed", exitCode, proof: "red" });
-		} else if (outcome === "failed" && positiveExit(exitCode)) byCall.set(toolCallId, { ...base, outcome, exitCode });
-		else if (outcome === "unknown" || outcome === "cancelled" || outcome === "unverified") byCall.set(toolCallId, { ...base, outcome });
+			if (customType === WITNESS_ENTRY_TYPE && exitCode === undefined) byCall.set(key, { ...base, outcome: "passed", proof: "green" });
+			else if (customType === WITNESS_FAIL_ENTRY_TYPE && positiveExit(exitCode)) byCall.set(key, { ...base, outcome: "failed", exitCode, proof: "red" });
+		} else if (outcome === "failed" && positiveExit(exitCode)) byCall.set(key, { ...base, outcome, exitCode });
+		else if (outcome === "unknown" || outcome === "cancelled" || outcome === "unverified") byCall.set(key, { ...base, outcome });
 	}
 	return [...byCall.values()];
 }
@@ -386,7 +398,7 @@ const names = (command: string, run: Witness) => normalize(run.command) === comm
  */
 export function coverage(evidence: readonly Evidence[], parts: readonly string[] | undefined, runs: readonly Witness[], direct?: (head: WitnessHead) => boolean) {
 	const covered = new Map<string, Map<number, AttemptRef>>();
-	const used = new Map<string, Array<{ command: string; checkout?: string; session: string }>>();
+	const used = new Map<string, Array<{ command: string; checkout?: string; session: string; source?: boolean }>>();
 	const misses: Array<{ sha: string; why: string }> = [];
 	const add = (run: Witness, head: WitnessHead): boolean => {
 		const plan = checkRun(run.command);
@@ -396,7 +408,7 @@ export function coverage(evidence: readonly Evidence[], parts: readonly string[]
 		for (const k of found) if (!set.has(k)) set.set(k, attemptRef(run));
 		covered.set(head.sha, set);
 		const checks = used.get(head.sha) ?? [];
-		if (!checks.some((r) => r.command === run.command && r.checkout === run.checkout && r.session === run.session)) checks.push({ command: run.command, checkout: run.checkout, session: run.session });
+		if (!checks.some((r) => r.command === run.command && r.checkout === run.checkout && r.session === run.session)) checks.push({ command: run.command, checkout: run.checkout, session: run.session, ...(run[ROTATED]?.source && { source: true }) });
 		used.set(head.sha, checks);
 		return true;
 	};

@@ -10,7 +10,7 @@ import type { RunnerOutcome, Task, VerdictRecord } from "../tool/types.ts";
 import { checkOf, isLocked, type Requirement, requirementOf, runnerOutcome, verdictsPassed } from "./check.ts";
 import { commitOf, contains, GitReadError } from "./git-branch.ts";
 import { type BoundBranch, boundBranchOf } from "./head-evidence.ts";
-import type { ImpactFact } from "./impact.ts";
+import { type ImpactFact, scopedProof } from "./impact.ts";
 import { carried, carryHint, type Reused } from "./reuse.ts";
 import { attemptRef, type AttemptRef, checkRun, coverage, matchedParts, type Witness } from "./witness.ts";
 
@@ -96,6 +96,8 @@ export async function checkFacts(task: Task, runs: readonly Witness[], fails: re
 			if (head && req.runner) facts.head = head;
 			else if (head) {
 				facts.head = head;
+				// A change event may carry the proof the pre-update task was judged on.
+				({ runs, fails, impacts } = scopedProof(task, runs, fails, impacts));
 				const cov = coverage([], req.commands, runs, (h) => h.sha === head && h.ref === binding.ref && h.repo === binding.repo);
 				const reused = carried(task.uid, binding, head, req.commands, runs, fails, impacts);
 				if (reused.some(Boolean)) facts.reused = req.commands.map((_, i) => cov.source(head, i) ? undefined : reused[i]);

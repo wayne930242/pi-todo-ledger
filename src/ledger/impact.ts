@@ -1,7 +1,8 @@
 /** Impact analysis is not a check run. Keep its identity separate at both journal boundaries. */
 import { createHash } from "node:crypto";
 import { commitId, type Declaration, npmScript } from "./impact-git.ts";
-import { ATTEMPT_ENTRY_TYPE, type AttemptRef, checkRun, type CheckRun, isWitness, normalize, type Witness } from "./witness.ts";
+import type { Task } from "../tool/types.ts";
+import { ATTEMPT_ENTRY_TYPE, type AttemptRef, checkRun, type CheckRun, isWitness, normalize, ROTATED, type Witness } from "./witness.ts";
 
 export const IMPACT = "todo/impact";
 export const IMPACT_STOP = "todo/impact-stop";
@@ -52,6 +53,12 @@ interface Stop extends AttemptRef {
 	analysis: boolean;
 }
 export type ImpactFact = Impact | Stop;
+
+/** A predecessor's analysis is scoped just like its witnesses. Stops never grant credit. */
+export function scopedProof(task: Task, runs: readonly Witness[], fails: readonly Witness[], impacts: readonly ImpactFact[]) {
+	const eligible = (run: Witness) => run[ROTATED]?.matches(task) ?? true;
+	return { runs: runs.filter(eligible), fails: fails.filter(eligible), impacts: impacts.filter(f => "analysis" in f || eligible(f)) };
+}
 export type LedgerContext = { sessionManager: { getSessionId(): string; getBranch(): Iterable<unknown> } };
 const record = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null;
 

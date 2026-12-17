@@ -118,6 +118,11 @@ over the same key passed there. `until` must be an ISO 8601 date or date-time (`
 real calendar day, after the call; to end a wait early, clear both keys that are set. Setting `status` to `completed` or `deleted`, or `delete`, removes both
 keys, however they were written.
 A move carries both keys to the destination.
+To name a monitor or loop, set `waitsOn` to `monitor:<uuid>` or `loop:<uuid>` alone, using its stable lowercase UUIDv4 instead of its local number.
+The ledger records the wait; the monitor extension handles notifications.
+Free text requires manual follow-up, as the result line indicates.
+Extensions can read all active waits through [`todo:waits`](../CONTRACT.md#event-todowaits-a-synchronous-reply-slot).
+
 With pi-straw-boss, `waitsOn` can name several [links](../CONTRACT.md#wait-marks-metadatawaitson-metadatauntil) in one string, for example `car:817d7ebf1 todo:abcd1234#7`.
 The wait requires both links.
 Use 7–40 hex digits for `car:<sha>` and either `todo:<uid>` or `todo:<s8>#<id>` for a todo.
@@ -239,6 +244,7 @@ that it was a no-op instead of a fresh `Updated #N`.
 | `anchor must be a non-empty string` | Blank `anchor`. |
 | `graph must be single-loop, fan-out/fan-in, or orchestrator-worker` | Any other `graph`, or `null` on create; on update the message adds ` (null clears)`; prefixed `tasks[N]: ` for a batch item. |
 | `waitsOn must be a non-empty string` / `until must be an ISO 8601 date or time` / `until must be in the future` | A blank `waitsOn`, an `until` that is not an ISO date or date-time or not after the call, or `null` on create; on update the first two add ` (null clears)`; prefixed `tasks[N]: ` for a batch item. |
+| `waitsOn must use monitor:<uuid> or loop:<uuid> alone with a lowercase UUIDv4` | A malformed monitor or loop reference, or one mixed with another token. |
 | `path or session required for import` / `import takes path or session, not both` | `import` with neither or both. |
 | `no session <id> in <dirs>` / `session <id> is ambiguous: <ids>` / `session <id> has no todo/v1 snapshot` | `import` with a `session` that matches no session, several, or one without a snapshot (flagged `isError`, like every import failure). |
 | `evidence[N]: command must be a non-empty string` / `result must be "pass" or "fail"` / `sha must be a string` / `at must be an ISO 8601 time` / `at must not be in the future` | A malformed evidence item; `at` may lie at most five minutes after the call. |

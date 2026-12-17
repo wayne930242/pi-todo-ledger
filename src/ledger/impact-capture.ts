@@ -7,6 +7,8 @@ import { pathIdentity } from "./git-branch.ts";
 import type { Certificate, ImpactRequest, LedgerContext } from "./impact.ts";
 import { plainHistory, policyFor } from "./impact-git.ts";
 import { bindingReceipts } from "./launch-record.ts";
+import { inheritedProof } from "./rotation-proof.ts";
+import { getState } from "../state/store.ts";
 import { readSessionLedger } from "./session-tail.ts";
 
 interface Target { uid?: string; parentFile?: string; binding: BoundBranch; parts: string[] }
@@ -27,9 +29,13 @@ export async function sourceCandidate(dir: string, head: string, bindings: Bound
 function launched(ctx: LedgerContext, { uid, parentFile, binding }: Target): boolean {
 	const parent = parentFile ? readSessionLedger(parentFile) : undefined;
 	if (typeof parent === "string") return false;
-	const receipts = parent?.bindings ?? bindingReceipts(ctx.sessionManager.getSessionId(), ctx.sessionManager.getBranch());
-	return receipts.some(r => r.item === uid && r.binding.ref === binding.ref && r.binding.repo === binding.repo &&
-		r.binding.start === binding.start && r.binding.worktree === binding.worktree);
+	const matches = (r: ReturnType<typeof bindingReceipts>[number]) => r.item === uid && r.binding.ref === binding.ref && r.binding.repo === binding.repo &&
+		r.binding.start === binding.start && r.binding.worktree === binding.worktree;
+	if (parent) return parent.bindings.some(matches);
+	const sm = ctx.sessionManager;
+	if (bindingReceipts(sm.getSessionId(), sm.getBranch()).some(matches)) return true;
+	const task = getState(sm.getSessionId()).tasks.find(t => t.uid === uid);
+	return inheritedProof(sm, task).receipts.some(matches);
 }
 
 export async function certify(ctx: LedgerContext, request: ImpactRequest, targets: Target[], dir: string, head: string): Promise<Certificate | string> {

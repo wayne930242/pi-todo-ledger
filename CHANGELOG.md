@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.21.0
+
+After a fix, `get` and a fresh `todo:phase` query can show which checks still need to run.
+An earlier pass counts only when the project's declared analyzer confirms that the change left that exact check unaffected.
+`todo:attempt` identifies the call before it runs; it reports no result.
+
+A controller can transfer the ledger to a replacement session with `todo-ledger:transfer`.
+Confirm the ledger claim and receipt before resuming monitor delivery so the successor can record a late result against the original call.
+Use `todo:waits` to read active waits and `monitor:<uuid>` or `loop:<uuid>` to refer to a job across sessions.
+
+修正後，用 `get` 或在 `todo:phase` 查詢時指定 `fresh: true`，就能查看還有哪些檢查要跑。
+只有專案指定的分析程式確認這次改動不影響同一條檢查指令，帳本才會沿用先前的通過紀錄。
+`todo:attempt` 在執行前標明是哪一次呼叫，不代表執行結果。
+
+控制程式可以用 `todo-ledger:transfer` 把帳本交給新的工作階段。
+請先確認新工作階段已接手帳本並取得回執，再恢復傳送監控結果，讓帳本能把晚到的結果記在原來的呼叫上。
+用 `todo:waits` 查詢目前等待中的待辦，並以 `monitor:<uuid>` 或 `loop:<uuid>` 跨工作階段指定同一個監控或排程。
+
 ## 0.20.0
 
 Extensions can now check for move support with `todo:move-capable` without changing the list.

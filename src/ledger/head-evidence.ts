@@ -11,12 +11,12 @@ import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { Task, TaskMutationParams, VerdictRecord } from "../tool/types.ts";
 import { commandsOf, type Requirement, requirementOf, runnerOutcome, verdictsPassed } from "./check.ts";
 import { redsSeen, runnerShows } from "./check-status.ts";
-import type { ImpactFact } from "./impact.ts";
+import { type ImpactFact, scopedProof } from "./impact.ts";
 import { carried, reason as reuseReason, type Reused } from "./reuse.ts";
 import { declaresVoid, voidConflict } from "./void-completion.ts";
 import type { NamespaceValidator } from "./contract.ts";
 import { baseOf, commitOf, contains, GitReadError, unreadableRepo } from "./git-branch.ts";
-import { anchorParts, checkRun, coverage, matchedParts, type Witness } from "./witness.ts";
+import { anchorParts, checkRun, coverage, matchedParts, ROTATED, type Witness } from "./witness.ts";
 
 export const BOUND_BRANCH = "boundBranch";
 
@@ -259,9 +259,10 @@ async function judgeRead(task: Task, req: Requirement, unrecorded: Requirement["
 	const accept = (sha: string, reused: Array<Reused | undefined> = []) => {
 		const used = cov.used(sha);
 		const child = (session: string) => proof.self !== undefined && session !== proof.self;
-		const checks = used.map((r) => `"${r.command}" on ${sha.slice(0, 12)}${r.checkout ? ` in ${r.checkout}` : ""}${child(r.session) ? ` by child session ${r.session.slice(0, 8)}` : ""}`);
-		const who = used.some((r) => child(r.session)) ? "witnessed runs of this session and the children it launched on it" : "runs this session witnessed";
-		const kept = reused.flatMap((r, i) => r ? [`"${req.commands[i]}" from ${r.from.slice(0, 12)} (run ${r.source.toolCallId} in ${child(r.source.session) ? "child " : ""}session ${r.source.session.slice(0, 8)}; ${reuseReason(r)})`] : []);
+		const checks = used.map((r) => `"${r.command}" on ${sha.slice(0, 12)}${r.checkout ? ` in ${r.checkout}` : ""}${child(r.session) ? ` by ${r.source ? "source" : "child"} session ${r.session.slice(0, 8)}` : ""}`);
+		const who = used.some(r => r.source) ? "witnessed runs verified through rotation" : used.some((r) => child(r.session)) ? "witnessed runs of this session and the children it launched on it" : "runs this session witnessed";
+		const actor = (session: string) => !child(session) ? "" : runs.some(r => r.session === session && r[ROTATED]?.source) ? "source " : "child ";
+		const kept = reused.flatMap((r, i) => r ? [`"${req.commands[i]}" from ${r.from.slice(0, 12)} (run ${r.source.toolCallId} in ${actor(r.source.session)}session ${r.source.session.slice(0, 8)}; ${reuseReason(r)})`] : []);
 		const direct = checks.length ? `${who}: ${checks.slice(0, MAX_LISTED).join("; ")}${checks.length > MAX_LISTED ? ` and ${checks.length - MAX_LISTED} more` : ""}` : sha.slice(0, 12);
 		report(sanitizeTerminalText(`#${task.id} completed on ${direct}${kept.length ? `; reused: ${kept.join("; ")}` : ""}.`));
 		return undefined;
@@ -429,7 +430,8 @@ export async function headEvidenceRefusal(
 	// may record a verdict.
 	const judged: Task = { ...next, anchor: prev.anchor, ...(prev.check ? { check: prev.check } : {}) };
 	if (!prev.check) delete judged.check;
-	const reason = binding ? await judge(judged, binding, { runs: runs(), fails: fails(), impacts: impacts(), records: next.check?.recorded, ...(self === undefined ? {} : { self }), ...(gaps ? { gaps } : {}) }, report) : undefined;
+	// A completing call may also edit the binding or task. Never judge it with the previous version's inherited proof.
+	const reason = binding ? await judge(judged, binding, { ...scopedProof(next, runs(), fails(), impacts()), records: next.check?.recorded, ...(self === undefined ? {} : { self }), ...(gaps ? { gaps } : {}) }, report) : undefined;
 	return reason && sanitizeTerminalText(reason);
 }
 
