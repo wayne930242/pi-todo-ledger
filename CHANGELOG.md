@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.22.0
+
+Use `before: 1` on `create` or `update` to put an open task before #1 without changing its id.
+For a batch, set `before` once for the whole batch.
+The list shows open prerequisites first and restores their saved positions when the dependencies go away.
+
+A replacement session keeps the saved order and checks each task against its own evidence.
+Moving selected tasks to a different list appends them in source id order.
+
+在 `create` 或 `update` 指定 `before: 1`，就能把尚未完成的待辦排到編號 1 的待辦前面，原有編號不變。
+批次新增時，整批只要指定一次 `before`。
+清單會把要先完成的待辦排在前面，解除相依關係後就恢復原來指定的順序。
+
+新的工作階段接手帳本時，會保留指定的順序，並逐項核對驗證紀錄。
+若把選取的待辦移交到不同的清單，接收端會按原編號順序加到清單末尾。
+
 ## 0.21.0
 
 After a fix, `get` and a fresh `todo:phase` query can show which checks still need to run.
