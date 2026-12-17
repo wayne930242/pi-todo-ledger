@@ -1,5 +1,8 @@
 /** Validate an explicit analyzer request. The result still needs the normal checkout confirmation and an observed exit zero. */
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import type { BoundBranch } from "./head-evidence.ts";
+import type { CheckRun } from "./witness.ts";
 import { pathIdentity } from "./git-branch.ts";
 import type { Certificate, ImpactRequest, LedgerContext } from "./impact.ts";
 import { plainHistory, policyFor } from "./impact-git.ts";
@@ -7,6 +10,19 @@ import { bindingReceipts } from "./launch-record.ts";
 import { readSessionLedger } from "./session-tail.ts";
 
 interface Target { uid?: string; parentFile?: string; binding: BoundBranch; parts: string[] }
+
+/** Do not infer shell directory semantics from an unquoted token (tilde, OLDPWD, CDPATH or `..` across symlinks). */
+export function exactDirectory(command: string, run: CheckRun): boolean {
+	if (/[\r\n<]/.test(command)) return false;
+	if (run.cd === undefined) return true;
+	const literal = /^[ \t]*cd[ \t]+(\/[\w./+@-]*)[ \t]*&&/.exec(command)?.[1];
+	return literal === run.cd && !literal.split("/").includes("..");
+}
+
+/** The local declaration is only a cheap opt-in to extra checks. Only the trusted Git object can authorize the analyzer. */
+export async function sourceCandidate(dir: string, head: string, bindings: BoundBranch[]): Promise<boolean> {
+	return bindings.some(b => b.start) && existsSync(join(dir, ".pi/ledger-impact.json")) && await plainHistory(dir, head).catch(() => false);
+}
 
 function launched(ctx: LedgerContext, { uid, parentFile, binding }: Target): boolean {
 	const parent = parentFile ? readSessionLedger(parentFile) : undefined;

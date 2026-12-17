@@ -26,7 +26,7 @@ import { cleanAt, commitOf, commonDirOf, GitReadError, headAt, pathIdentity, sta
 import { ATTEMPT_EVENT, type AttemptEvent } from "./contract.ts";
 import { launchedFiles } from "./launch-record.ts";
 import { type Certificate, IMPACT, IMPACT_STOP, impactRequest, impactsOn, type LedgerContext, partKey } from "./impact.ts";
-import { certify } from "./impact-capture.ts";
+import { certify, exactDirectory, sourceCandidate } from "./impact-capture.ts";
 import { plainHistory } from "./impact-git.ts";
 import { commandsOf, requirementOf } from "./check.ts";
 import { unwrapHeavy } from "./sb-wrapper.ts";
@@ -47,6 +47,7 @@ interface Attempt extends AttemptRef {
 	matches: OpenAnchor[];
 	core: string;
 	impact?: Certificate;
+	sourceCandidate?: boolean;
 	invalidates: string[];
 	/** The monitor input object, which sb's guard may rewrite in place after the ledger read it. */
 	monitor?: { command?: unknown };
@@ -170,7 +171,7 @@ async function declared(ctx: LedgerContext, session: string, cwd: string, toolCa
 		const reject = (why: string) => ({ note: `not witnessed: impact proof refused: ${why}` });
 		const targets = anchors.filter(a => a.binding.start && request.parts.every(p => a.parts.includes(p)));
 		if (!targets.length) return reject("list exact parts of a launch-bound check");
-		if (/[\r\n<]/.test(command) || (run.cd && !/^(?:\/|~\/|\.\.?\/)[\w./+@-]*$/.test(run.cd))) return reject("unsupported analyzer invocation");
+		if (!exactDirectory(command, run)) return reject("run at the root or use an unquoted absolute cd path");
 		const checkout = await capture(cwd, run, targets.map(t => t.binding), []);
 		if (!checkout || "note" in checkout) return checkout ?? reject("not on the bound head");
 		const matched = targets.filter(t => checkout.bindings.includes(t.binding));
@@ -190,7 +191,8 @@ async function declared(ctx: LedgerContext, session: string, cwd: string, toolCa
 		matches.push(anchor);
 		for (const i of match.hits) keys.add(partKey(anchor.parts[i]));
 	}
-	return { session, toolCallId, command, checkout, matches, core, invalidates: [...keys] };
+	const candidate = !!checkout && !("note" in checkout) && exactDirectory(command, run) && await sourceCandidate(checkout.dir, checkout.head, checkout.bindings);
+	return { session, toolCallId, command, checkout, matches, core, invalidates: [...keys], sourceCandidate: candidate };
 }
 
 async function capture(cwd: string, run: CheckRun, bindings: BoundBranch[], fresh: BoundBranch[]): Promise<Capture | Note | undefined> {
@@ -273,12 +275,14 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 		let why = checkout && "note" in checkout ? checkout : undefined;
 		if (checkout && !("note" in checkout) && (passed || failed)) {
 			const heads = await (failed ? confirmRed(checkout) : confirm(checkout));
+			const intact = passed && (run.impact || run.sourceCandidate) && await plainHistory(checkout.dir, checkout.head).catch(() => false);
 			if (listGeneration(run.session) === undefined || !seenCalls.get(run.session)?.has(run.toolCallId)) return;
 			if (!Array.isArray(heads)) why = heads;
-			else if (heads.length && run.impact && !await plainHistory(checkout.dir, checkout.head).catch(() => false)) why = { note: "not witnessed: analyzer history changed" };
+			else if (heads.length && run.impact && !intact) why = { note: "not witnessed: analyzer history changed" };
 			else if (heads.length) {
 				const entry: Witness = {
 					...identity(run), command: run.command, checkout: checkout.dir, heads, ...(failed ? { exitCode: code } : {}),
+					...(run.sourceCandidate && intact ? { impactSource: true } : {}),
 				};
 				if (run.impact) pi.appendEntry(IMPACT, { ...entry, ...run.impact });
 				else pi.appendEntry(failed ? WITNESS_FAIL_ENTRY_TYPE : WITNESS_ENTRY_TYPE, entry);
@@ -428,8 +432,9 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 		if (!calls?.size) pending.delete(session);
 		if ("note" in read) return event.isError ? undefined : say(session, event, read);
 		// A started monitor has already left `pending`. No matching start means no attributable result.
-		const rewritten = read.impact && (typeof event.input?.command !== "string" || unwrapHeavy(event.input.command) !== read.command);
-		const status = read.monitor || rewritten ? undefined : event.isError === true ? "error" : event.isError === false ? "completed" : undefined;
+		const rewritten = typeof event.input?.command !== "string" || unwrapHeavy(event.input.command) !== read.command;
+		if (rewritten) read.sourceCandidate = false;
+		const status = read.monitor || (read.impact && rewritten) ? undefined : event.isError === true ? "error" : event.isError === false ? "completed" : undefined;
 		const out = event.structuredContent;
 		const why = await finish(read, status, record(out) ? out.exit_code : undefined);
 		return why ? say(session, event, why) : undefined;

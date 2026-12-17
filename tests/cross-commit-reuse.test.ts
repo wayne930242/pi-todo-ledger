@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, rmSync, symlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { getState } from "../src/state/store.ts";
 import { witnessesOn } from "../src/ledger/witness.ts";
@@ -229,6 +229,74 @@ test("a failed analysis invalidates an earlier answer but can be retried for few
 	assert.deepEqual((await phase()).missing.commands, [A, B]);
 	await run(carry(start, A));
 	assert.deepEqual((await phase()).missing.commands, [B]);
+});
+
+test("F001: a source hidden by the index before or after the run is direct only", async t => {
+	const { child, git, run, write, start, commit, phase } = await setup(t, [A, B, C]);
+	git("update-index", "--assume-unchanged", "src/c.js");
+	write("src/c.js", files["src/a.js"]);
+	assert.equal(git("status", "--porcelain"), "");
+	await run(C, 0, { during: () => {
+		write("src/c.js", files["src/c.js"]);
+		git("update-index", "--no-assume-unchanged", "src/c.js");
+	} });
+	await run(A, 0, { during: () => { git("update-index", "--assume-unchanged", "src/a.js"); } });
+	git("update-index", "--no-assume-unchanged", "src/a.js");
+	await run(B, 0, { monitor: true });
+	assert.equal(witnessesOn(child.ctx).length, 3, "direct semantics unchanged");
+	commit();
+	await run(carry(start, A, B, C));
+	assert.deepEqual((await phase()).missing.commands, [A, C]);
+});
+
+test("F001: replacement history and a rewritten command cannot seed reuse", async t => {
+	const { child, run, start, commit, git, phase } = await setup(t, [A, B]);
+	const replacement = git("commit-tree", "HEAD^{tree}", "-m", "replacement");
+	git("replace", start, replacement);
+	await run(A);
+	git("replace", "-d", start);
+	const event = { toolCallId: "rewritten", toolName: "bash", input: { command: B } };
+	await child.fire("tool_call", event);
+	event.input.command = "true";
+	await child.fire("tool_result", { ...event, isError: false, content: [], structuredContent: { exit_code: 0 } });
+	assert.equal(witnessesOn(child.ctx).length, 2);
+	commit();
+	await run(carry(start, A, B));
+	assert.deepEqual((await phase()).missing.commands, [A, B]);
+});
+
+test("F002: quoted tilde must not certify a different analyzer directory", async t => {
+	const { parent, run, main, wt, start, write, commit, phase } = await setup(t, [A]);
+	await run(A);
+	write("src/shared.js", "export const common = 2;");
+	commit();
+	write("~/wt/tools/impact.mjs", "process.exit(0)", main);
+	const previous = process.env.HOME;
+	process.env.HOME = dirname(wt);
+	try {
+		const command = `cd '~/wt' && ${carry(start, A)}`;
+		const event = { toolCallId: "wrong-directory", toolName: "bash", input: { command } };
+		await parent.fire("tool_call", event);
+		const exit_code = spawnSync("bash", ["-c", command], { cwd: main }).status;
+		assert.equal(exit_code, 0);
+		await parent.fire("tool_result", { ...event, isError: false, content: [], structuredContent: { exit_code } });
+	} finally { if (previous === undefined) delete process.env.HOME; else process.env.HOME = previous; }
+	assert.equal(impacts(parent).length, 0);
+	assert.deepEqual((await phase()).missing.commands, [A]);
+});
+
+test("F002: OLDPWD and CDPATH-dependent sources remain direct only", async t => {
+	const { parent, wt, main, start, run, phase, commit } = await setup(t, [A, B]);
+	for (const [dir, part] of [["-", A], ["elsewhere", B]]) {
+		symlinkSync(wt, join(main, dir), "dir");
+		const event = { toolCallId: `dir-${dir}`, toolName: "bash", input: { command: `cd ${dir} && ${part}` } };
+		await parent.fire("tool_call", event);
+		await parent.fire("tool_result", { ...event, isError: false, content: [], structuredContent: { exit_code: 0 } });
+	}
+	assert.equal(witnessesOn(parent.ctx).length, 2);
+	commit();
+	await run(carry(start, A, B));
+	assert.deepEqual((await phase()).missing.commands, [A, B]);
 });
 
 test("proof is not a red, reviewer verdict or direct test on the new commit", async t => {

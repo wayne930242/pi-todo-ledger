@@ -40,6 +40,8 @@ export interface Witness extends AttemptRef {
 	at: string;
 	/** The checkout the command ran in: the session's cwd, or the directory of its leading `cd`. */
 	checkout?: string;
+	/** Extra source-time integrity checks passed before and after this run. Never inferred for older journals. */
+	impactSource?: true;
 	/** The head the checkout had before and after the run, once per open bound todo's branch whose head it was. */
 	heads: WitnessHead[];
 }

@@ -808,7 +808,10 @@ Neither the feature branch nor task metadata can nominate a new analyzer.
 The ledger checks the declaration and its dependencies against both S and T, using Git objects without grafts or replacements.
 It requires a `todo/launch` receipt with the original `binding` (the launch hook adds this field when it binds a branch), not just a snapshot with a `start`.
 A launch that predates these receipts still supports direct checks but cannot authorize reuse.
-The proof runs at the root of that clean worktree with no hidden index changes or history overlays.
+Both the original check and its analysis must run at the root of that clean worktree, either directly or after an unquoted absolute `cd` without `..` components.
+Before and after each run the ledger checks for hidden index changes and history overlays.
+Only a passing witness with these extra checks and a confirmed command gets `impactSource: true`.
+A legacy witness without this mark still counts directly but cannot seed reuse.
 T must be at or before the launch, S at or after it, and H a strict descendant of S with no merge in between.
 
 After reviewing the project command, run it explicitly with `bash` or `MonitorCreate`:

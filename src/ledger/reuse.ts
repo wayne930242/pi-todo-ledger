@@ -29,7 +29,7 @@ function sources(part: string, parts: string[], binding: BoundBranch, runs: read
 	}
 	const checkout = pathIdentity(binding.worktree);
 	return runs.flatMap(run => {
-		if (!run.checkout || /[\r\n<]/.test(run.command) || stops.some(at => later(at, run.at))) return [];
+		if (run.impactSource !== true || !run.checkout || stops.some(at => later(at, run.at))) return [];
 		const plan = checkRun(run.command);
 		if (!plan || !plan.steps.some(s => s.core === part) || !matchedParts(plan, parts).length || pathIdentity(run.checkout) !== checkout) return [];
 		return onBranch(binding, run).map(h => ({ run, sha: h.sha }));
