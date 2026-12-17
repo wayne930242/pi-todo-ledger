@@ -19,6 +19,7 @@ import { runningGuard } from "./ledger/guards.ts";
 import { readImport } from "./ledger/import-snapshot.ts";
 import type { TransferWriters } from "./ledger/transfer-writers.ts";
 import { transfer } from "./ledger/transfer.ts";
+import { branchWitness } from "./ledger/transfer-branch.ts";
 import { failuresOn, witnessesOn } from "./ledger/witness.ts";
 import { impactsOn } from "./ledger/impact.ts";
 import { anchorChangeNote } from "./ledger/head-evidence.ts";
@@ -97,6 +98,12 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 			notePhaseSession(sessionId, ctx.sessionManager);
 			const action = params.action as TaskAction;
 			const input = params as TaskMutationParams;
+			if (input.before !== undefined && action !== "create" && action !== "update") {
+				return refuse(action, input, getState(sessionId), "before requires create or update");
+			}
+			if (action === "create" && Array.isArray(input.tasks) && input.tasks.some(item => item && typeof item === "object" && "before" in item)) {
+				return refuse(action, input, getState(sessionId), "set before once at the top level for the whole batch");
+			}
 			if (action === "move" || (action === "import" && input.append === true)) {
 				return (await transfer(ctx, action, input, signal, finish, writers)).tool;
 			}
@@ -104,8 +111,11 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 			// wait on the queue its own call holds. Refuse at once, before queueing.
 			const guardId = runningGuard(sessionId);
 			if (guardId !== undefined) return refuse(action, input, getState(sessionId), `todo called from inside guard ${guardId}`);
+			const enqueued = input.before === undefined ? undefined : branchWitness(ctx);
 			return withSessionLock(sessionId, async () => {
 				const before = getState(sessionId);
+				if (enqueued && !enqueued()) return refuse(action, input, before, "session branch changed while placement was queued");
+				const onBranch = enqueued && branchWitness(ctx);
 				// A call aborted while it waited in the queue, or while its guards ran, commits nothing.
 				if (signal?.aborted) return refuse(action, input, before, ABORTED);
 				let result: ApplyResult;
@@ -117,12 +127,13 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 					}
 				} else {
 					result = applyTaskMutation(before, action, input);
+					if (onBranch && result.op.kind === "error") return refuse(action, input, before, result.op.message);
 				}
 				// A completion of a bound todo counts this session's witnessed runs, read from the branch when it is judged, and those of the
 				// children launched on it, read from their session files (Boss decision 7).
 				const target = action === "update" ? before.tasks.find((t) => t.id === input.id) : undefined;
 				const proof = completionProof(ctx, target);
-				const done = await finish(ctx, action, input, before, result, signal, undefined, undefined, "tool", proof.runs, proof.fails, proof.impacts);
+				const done = await finish(ctx, action, input, before, result, signal, onBranch, undefined, "tool", proof.runs, proof.fails, proof.impacts);
 				if (("isError" in done && done.isError) || done.details.error) return done;
 				const after = getState(sessionId);
 				const notes: string[] = [];

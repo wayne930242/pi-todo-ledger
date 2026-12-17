@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { test, type TestContext } from "node:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import type { TodoChangedEventV1 } from "../src/ledger/contract.ts";
 import { completionProof } from "../src/ledger/nested-view.ts";
 import type { PhaseReport } from "../src/ledger/phase-query.ts";
 import { verificationAttemptsOn } from "../src/ledger/witness.ts";
@@ -108,6 +109,38 @@ test("late monitor analysis is never a direct witness; failures revoke reuse eve
 	await failure(second.h);
 	second.receipt();
 	const third = await rotate(second.h);
+	assert.deepEqual((await phase(third.h)).missing.commands, [part]);
+	assert.equal((await close(third.h)).isError, true);
+});
+
+test("placement after rotation keeps a child's carry on its own task and honors a late monitor failure", async t => {
+	const { parent, child, item, run, commit, analyze, phase } = await setup(t);
+	const { repo, ref } = getState(parent.sessionId).tasks[0].metadata!.boundBranch as { repo: string; ref: string };
+	const created = await parent.call({ action: "create", subject: "same command", check: { commands: [part] }, metadata: { boundBranch: { repo, ref } } });
+	assert.ok(!created.isError, text(created));
+	const other = getState(parent.sessionId).tasks[1].uid!;
+	await run(child, part);
+	commit();
+	const success = await run(parent, analyze, "1"), failure = await run(parent, analyze, "2");
+	const second = await rotate(parent);
+	await success(second.h);
+	second.receipt();
+	assert.equal((await phase(second.h)).completable, true);
+	const place = async (h: Harness, id: number, before: number) => {
+		const result = await h.call({ action: "update", id, before });
+		assert.ok(!result.isError, text(result));
+		return (h.events("todo:changed").at(-1) as TodoChangedEventV1).phases;
+	};
+	assert.deepEqual(await place(second.h, 2, 1), { [item]: "shown", [other]: "armed" });
+	assert.equal((await close(second.h, { id: 2 })).isError, true);
+	const third = await rotate(second.h);
+	const tasks = getState(third.h.sessionId).tasks;
+	assert.deepEqual(tasks.map(t => t.uid), [item, other]);
+	assert.ok(tasks[1].order! < tasks[0].order!);
+	assert.equal((await phase(third.h)).phase, "shown");
+	await failure(third.h, { status: "error", exitCode: 2 });
+	third.receipt();
+	assert.deepEqual(await place(third.h, 1, 2), { [item]: "armed" });
 	assert.deepEqual((await phase(third.h)).missing.commands, [part]);
 	assert.equal((await close(third.h)).isError, true);
 });

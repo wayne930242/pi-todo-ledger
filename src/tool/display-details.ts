@@ -1,4 +1,5 @@
 /** Project the card at call time; an old card must never read the live list. */
+import { listView } from "../view/plan.ts";
 import type { DisplayDetails, DisplayRow, Task, TaskAction, TaskDetails, TaskMutationParams } from "./types.ts";
 
 function selected(action: TaskAction, params: TaskMutationParams, tasks: Task[]): Task[] {
@@ -7,7 +8,7 @@ function selected(action: TaskAction, params: TaskMutationParams, tasks: Task[])
 		case "get":
 		case "update":
 		case "delete": return tasks.filter(t => t.id === params.id);
-		case "list": return tasks.filter(t => (params.includeDeleted || t.status !== "deleted" || t.moved) && (!params.status || t.status === params.status));
+		case "list": return listView(tasks, params.status, params.includeDeleted).shown;
 		default: return [];
 	}
 }

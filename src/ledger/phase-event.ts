@@ -10,12 +10,12 @@ import type { Task } from "../tool/types.ts";
 import { checkFacts, type Phase } from "./check-status.ts";
 import { CHANGED_EVENT, toChangedEvent } from "./contract.ts";
 import { mapLimited } from "./git-branch.ts";
-import { type ImpactFact, impactsOn } from "./impact.ts";
-import { childProof } from "./nested-view.ts";
-import { inheritedProof } from "./rotation-proof.ts";
-import { failuresOn, type Witness, witnessesOn } from "./witness.ts";
+import { boundBranchOf } from "./head-evidence.ts";
+import type { ImpactFact } from "./impact.ts";
+import { completionProof, type ProofSession } from "./nested-view.ts";
+import type { Witness } from "./witness.ts";
 
-type Manager = { getSessionId(): string; getBranch(): Iterable<unknown>; getSessionFile?(): string | undefined };
+type Manager = ProofSession["sessionManager"];
 
 /** Each session's manager, so a change that comes with no context (a run's spend) reads the session's witnessed runs. */
 const managers = new Map<string, Manager>();
@@ -35,20 +35,20 @@ export function forgetPhaseSession(session: string): void {
 	chains.delete(session);
 }
 
-/** The runs a phase is judged on: the given ones, else the session's own witnessed runs on its branch. */
-export interface PhaseRuns {
-	runs?: () => readonly Witness[];
-	fails?: () => readonly Witness[];
-	impacts?: () => readonly ImpactFact[];
+/** Reuse the gate's proof only for the updated task. Its child runs and inherited impact facts are not session-wide. */
+interface JudgedTask {
+	id: number;
+	runs: () => readonly Witness[];
+	fails: () => readonly Witness[];
+	impacts: () => readonly ImpactFact[];
 }
 
-/** The phase of each task of `tasks` that has a uid, in list order. A git read that gives no answer leaves the phase it can show. */
-export async function phasesOf(tasks: readonly Task[], runs: readonly Witness[], fails: readonly Witness[], impacts: readonly ImpactFact[] = [], manager?: Manager): Promise<Record<string, Phase>> {
+/** A placement can touch several tasks. Only bound tasks consult witnesses. */
+async function phasesOf(tasks: readonly Task[], ctx?: ProofSession, judged?: JudgedTask): Promise<Record<string, Phase>> {
 	const keyed = tasks.filter((t): t is Task & { uid: string } => typeof t.uid === "string");
 	const phases = await mapLimited(keyed, async (t) => {
-		const prior = manager && inheritedProof(manager, t, (files, launcher) => childProof(t, files, launcher));
-		return (await checkFacts(t, prior ? [...prior.runs, ...runs] : runs, prior ? [...prior.fails, ...fails] : fails,
-			prior ? [...prior.impacts, ...impacts] : impacts))?.phase ?? "none";
+		const proof = boundBranchOf(t) && (judged?.id === t.id ? judged : ctx && completionProof(ctx, t));
+		return (await checkFacts(t, proof?.runs() ?? [], proof?.fails() ?? [], proof?.impacts() ?? []))?.phase ?? "none";
 	});
 	return Object.fromEntries(keyed.map((t, i) => [t.uid, phases[i]]));
 }
@@ -58,17 +58,14 @@ export async function phasesOf(tasks: readonly Task[], runs: readonly Witness[],
  * events of `sessionId` queued before it. Resolves once it is published; rejects when a listener throws, as `emit` did, without stopping
  * the events queued after it.
  */
-export function emitChanged(pi: ExtensionAPI, sessionId: string, state: TaskState, touched: readonly Task[], given: PhaseRuns = {}): Promise<void> {
+export function emitChanged(pi: ExtensionAPI, sessionId: string, state: TaskState, touched: readonly Task[], judged?: JudgedTask): Promise<void> {
 	const event = toChangedEvent(sessionId, state);
 	const picked = structuredClone(touched) as Task[];
 	const next = (chains.get(sessionId) ?? Promise.resolve()).catch(() => undefined).then(async () => {
 		const manager = managers.get(sessionId);
 		const ctx = manager ? { sessionManager: manager } : undefined;
 		try {
-			const runs = given.runs?.() ?? (ctx ? witnessesOn(ctx) : []);
-			const fails = given.fails?.() ?? (ctx ? failuresOn(ctx) : []);
-			const impacts = given.impacts?.() ?? (ctx ? impactsOn(ctx) : []);
-			event.phases = await phasesOf(picked, runs, fails, impacts, given.runs ? undefined : manager);
+			event.phases = await phasesOf(picked, ctx, judged);
 		} catch (error) {
 			console.warn(`[pi-todo-ledger] todo:changed without phases: ${error instanceof Error ? error.message : String(error)}`);
 		}

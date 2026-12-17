@@ -1,5 +1,5 @@
-import { isGraph, type Task } from "../tool/types.ts";
-import { isOpen } from "./task-labels.ts";
+import { bySavedOrder, isOpen } from "../state/list-order.ts";
+import { isGraph, type Task, type TaskStatus } from "../tool/types.ts";
 
 export interface PlanRow {
 	depth: number;
@@ -9,9 +9,20 @@ export interface PlanRow {
 	resumeParent?: number;
 }
 
+const hasPosition = (task: Task) => isOpen(task) && task.order !== undefined;
+
+/** Project the whole open graph before filtering. Legacy lists retain their own grouping and storage order. */
+export function listView(tasks: readonly Task[], status?: TaskStatus, includeDeleted = false) {
+	const positioned = tasks.some(hasPosition);
+	const sequence = positioned ? [...planView(tasks).ordered, ...tasks.filter(t => !isOpen(t))] : tasks;
+	const shown = sequence.filter(t => (includeDeleted || t.status !== "deleted" || t.moved) && (!status || t.status === status));
+	return { positioned, shown };
+}
+
 /** Read-only projection shared by the widget and /todos. Edges to finished work don't indent a row. */
 export function planView(tasks: readonly Task[]) {
-	const open = tasks.filter(isOpen).sort((a, b) => a.id - b.id);
+	const open = tasks.filter(isOpen).sort(bySavedOrder);
+	const positioned = open.some(hasPosition);
 	const graph = open[0]?.graph;
 	const sharedGraph = isGraph(graph) && open.every(task => task.graph === graph) ? graph : undefined;
 	const byId = new Map(open.map(task => [task.id, task]));
@@ -24,7 +35,7 @@ export function planView(tasks: readonly Task[]) {
 	for (const task of open) {
 		const deps = (task.blockedBy ?? []).filter(id => byId.has(id));
 		blockers.set(task.id, deps);
-		if (!deps.length) roots.push(task);
+		if (positioned || !deps.length) roots.push(task);
 		else {
 			const siblings = children.get(deps[0]) ?? [];
 			siblings.push(task);
@@ -32,8 +43,8 @@ export function planView(tasks: readonly Task[]) {
 		}
 	}
 
-	// Visit first-parent subtrees in id order. For a join, emit any remaining prerequisites
-	// before the joined row. Iterative even for a long chain restored from a snapshot.
+	// Without positions, walk first-parent subtrees as before. With positions, visit every open row
+	// in saved order, advancing only its missing prerequisites. The original first parent still indents it.
 	const ordered: Task[] = [];
 	const reached = new Set<number>();
 	const ancestry: number[] = [];
@@ -50,8 +61,10 @@ export function planView(tasks: readonly Task[]) {
 				if (reached.has(task.id)) continue;
 				reached.add(task.id);
 				stack.push({ task, emit: true });
-				for (let i = deps.length - 1; i >= 0; i--) {
-					if (!reached.has(deps[i])) stack.push({ task: byId.get(deps[i])!, emit: false });
+				const visit = positioned && deps.length > 1
+					? [...deps].sort((a, b) => bySavedOrder(byId.get(a)!, byId.get(b)!)) : deps;
+				for (let i = visit.length - 1; i >= 0; i--) {
+					if (!reached.has(visit[i])) stack.push({ task: byId.get(visit[i])!, emit: false });
 				}
 				continue;
 			}

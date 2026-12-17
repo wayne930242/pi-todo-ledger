@@ -3,9 +3,7 @@ import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import { waitKind, waitParts } from "../state/wait-mark.ts";
 import type { Task } from "../tool/types.ts";
 
-export function isOpen(task: Task): boolean {
-	return task.status === "pending" || task.status === "in_progress";
-}
+export { isOpen } from "../state/list-order.ts";
 
 // A legacy task can lack a uid. A made-up one would not identify it to other extensions.
 export function uidSuffix(task: Pick<Task, "uid">): string {

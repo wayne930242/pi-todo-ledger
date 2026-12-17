@@ -149,6 +149,8 @@ export interface Task {
 	/** A transfer tombstone uses the compatible wire status `deleted`. */
 	moved?: { moveId: string; from: string; to: string; at: string; status: Exclude<TaskStatus, "deleted"> };
 	id: number;
+	/** Saved position among open tasks, independent of ID and dependency precedence. */
+	order?: number;
 	subject: string;
 	description?: string;
 	activeForm?: string;
@@ -240,6 +242,8 @@ export interface TaskMutationParams {
 	/** An ISO time the task waits until, stored as `metadata.until`; `null` clears it on update. */
 	until?: string | null;
 	id?: number;
+	/** Insert a single task or an entire create batch before this open local ID. */
+	before?: number;
 	path?: string;
 	session?: string;
 	ids?: number[];
@@ -328,6 +332,7 @@ export const TodoParamsSchema = Type.Object({
 	waitsOn: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()], { description: "What is pending, or links: car:<sha> train:<code> ticket:<id> release:<app>/<env>@<v> todo:<s8>#<id> item:<p_id>. Use 7–40 hex digits for <sha>. A todo can also use todo:<uid>. Separate links with spaces; all must be satisfied. Alternatively, use monitor:<uuid> or loop:<uuid> alone (lowercase UUIDv4, not a local number). Free text needs manual follow-up. Wait shows ⏸, suppresses close/stale reminders; complete/delete clears it. null clears on update." })),
 	until: Type.Optional(Type.Union([Type.String(), Type.Null()], { description: "ISO 8601 deadline; an until-only wait ends then. null clears on update." })),
 	id: Type.Optional(Type.Number({ description: "Required for update/get/delete." })),
+	before: Type.Optional(Type.Integer({ minimum: 1, description: "Create or update: place the open task (or whole create batch) before this open local ID. Prerequisites still come first." })),
 	includeDeleted: Type.Optional(Type.Boolean({ description: "list: include tombstones (default false)." })),
 	tasks: Type.Optional(Type.Array(CreateTaskInputSchema, { description: "Atomic batch create instead of subject; same fields, no dependencies within the batch." })),
 });

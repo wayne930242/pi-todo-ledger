@@ -47,7 +47,8 @@ function fileOf(tasks: Task[]): MoveFile {
 		moveId,
 		from,
 		to,
-		tasks: tasks.map(({ moved, ...t }) => ({ ...t, status: moved!.status })),
+		// Older receivers copy unknown fields. Keep positions on the tombstones, never on the wire, even on retry.
+		tasks: tasks.map(({ moved, order: _sourceOrder, ...t }) => ({ ...t, status: moved!.status })),
 	});
 }
 
@@ -115,7 +116,8 @@ export function receiveMove(before: TaskState, self: string, value: unknown): Ap
 	if (!Number.isSafeInteger(nextId) || before.nextId < 1 || before.tasks.some((t) => t.id >= before.nextId))
 		throw new Error("invalid target nextId");
 	const uids = new Set(before.tasks.map((t) => t.uid));
-	const added = batch.map((t) => {
+	// Positions belong to the source list. Append unranked tasks in the transfer's source-ID order.
+	const added = batch.map(({ order: _sourceOrder, ...t }) => {
 		if (t.uid && uids.has(t.uid)) throw new Error(`task uid ${t.uid} already exists in target`);
 		return {
 			...t,

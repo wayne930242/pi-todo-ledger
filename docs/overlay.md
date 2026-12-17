@@ -14,12 +14,9 @@ The widget is mounted above the Pi editor under the key `rpiv-todos`, the key rp
 | Bound | Only the foreground session's overlay is refreshed. A detached or child session has its own task state and never rebinds or repaints the foreground panel. |
 | Disposed | On the foreground session's shutdown. A child session shutting down leaves the overlay alone. |
 
-Task state is partitioned by session id, so parallel sessions cannot read or
-overwrite each other's lists. Nothing is written to disk: on session start,
-compaction, and session-tree changes, the list is rebuilt by walking the branch
-and taking the last saved snapshot, which replaces the whole list
-(last-write-wins). See [tool-schema.md](./tool-schema.md#persistence) for where
-snapshots are saved.
+Each session keeps its own list.
+On session start, compaction and session-tree changes, the ledger [replays the current branch](./tool-schema.md#persistence) from its latest checkpoint through any subsequent deltas.
+When open tasks have a [saved order](../CONTRACT.md#open-task-order), the panel and `/todos` follow that order, bringing unfinished prerequisites forward before applying the row limit.
 
 ## Focus view
 
@@ -72,7 +69,10 @@ The full view (`"view": "full"`) draws the whole dependency tree:
   `in_progress` and only when it differs from the subject (ignoring leading and trailing spaces).
 - **Waiting** — `⏸` replaces the open-task glyph when `metadata.waitsOn` names a party or `metadata.until` is an ISO time in the future (the `todo` fields `waitsOn` and `until` write these keys). The row shows the party, the local deadline, or both. An elapsed deadline no longer marks a task as waiting.
 - **Owner** — `@owner` follows the subject in muted text.
-- **Dependencies** — open rows nest under the first unfinished `blockedBy` id; siblings are visited in id order. Other unfinished blockers appear in the `⛓ #1,#2` tail. If another prerequisite interrupts a branch, `↳ #N` names the parent the row returns to.
+- **Dependencies** — open rows nest under the first unfinished `blockedBy` id.
+  Without a saved order, the panel visits siblings in id order.
+  Other unfinished blockers appear in the `⛓ #1,#2` tail.
+  When another task interrupts a branch, `↳ #N` names the parent the row returns to.
 - **Graph** — the heading names the graph when all open tasks share it; otherwise a root shows its own graph, if set.
 - **`#id` prefix** — shown on every overlay row when at least one visible task carries a `blockedBy`.
 - **Prefixes** — `├─` on each row, `└─` on the last one. A blank spacer line is

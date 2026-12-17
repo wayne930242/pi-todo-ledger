@@ -48,6 +48,16 @@ function waitKeys(spec: unknown, had: Record<string, unknown> | undefined = unde
 export function changedTasks(op: Op, params: TaskMutationParams, next: TaskState, before?: TaskState): TaskChange[] {
 	const find = (id: number) => next.tasks.find((t) => t.id === id);
 	const had = (id: number) => before?.tasks.find((t) => t.id === id)?.metadata;
+	// A placement can renumber other open rows. Their namespaces and event phases see each update once.
+	const withRanks = (primary: TaskChange[]): TaskChange[] => {
+		if (params.before === undefined || !before) return primary;
+		const seen = new Set(primary.map(change => change.task.id));
+		for (const [i, prev] of before.tasks.entries()) {
+			const task = next.tasks[i];
+			if (!seen.has(task.id) && prev.order !== task.order) primary.push({ task, op: "update", touched: [] });
+		}
+		return primary;
+	};
 	switch (op.kind) {
 		case "import": {
 			// An append judges only the tasks it adds; the list it extends was judged when each of them was written.
@@ -64,16 +74,16 @@ export function changedTasks(op: Op, params: TaskMutationParams, next: TaskState
 		case "received": return [];
 		case "create": {
 			const items = Array.isArray(params.tasks) ? params.tasks : undefined;
-			return op.taskIds.flatMap((id, i) => {
+			return withRanks(op.taskIds.flatMap((id, i) => {
 				const task = find(id);
 				const spec = items ? items[i] : params;
 				return task ? [{ task, op: "create" as const, touched: [...metadataKeys(spec?.metadata), ...waitKeys(spec)] }] : [];
-			});
+			}));
 		}
 		case "update": {
 			const task = op.changed ? find(op.id) : undefined;
 			const ends = op.toStatus === "completed" || op.toStatus === "deleted";
-			return task ? [{ task, op: "update", touched: [...metadataKeys(params.metadata), ...waitKeys(params, had(op.id), ends)] }] : [];
+			return task ? withRanks([{ task, op: "update", touched: [...metadataKeys(params.metadata), ...waitKeys(params, had(op.id), ends)] }]) : [];
 		}
 		case "delete": {
 			const task = find(op.id);

@@ -12,7 +12,7 @@ The `flow` tool, which appends the todos of a flow template, is described in
 | Action | Required params | What it does |
 | --- | --- | --- |
 | `create` | `subject` or `tasks[]` (one-of) | Adds one task, or several independent tasks, in `pending`. |
-| `update` | `id` + at least one mutable field | Changes status, fields, or dependencies. |
+| `update` | `id` + at least one mutable field | Changes status, fields, dependencies or position. |
 | `list` | — | Returns all tasks, optionally filtered by `status`. |
 | `get` | `id` | Returns one task with its `blockedBy` and reverse `blocks` edges. |
 | `delete` | `id` | Tombstones the task (`status: "deleted"`); it is not removed. |
@@ -52,6 +52,7 @@ todo({
   }>,
 
   // create + update
+  before?: number,                    // open local id; top level only, including on batch create
   description?: string,               // long-form detail
   activeForm?: string,                // present-continuous label shown while in_progress
   owner?: string,                     // agent/owner assigned to this task
@@ -93,6 +94,12 @@ together: one bad item fails the whole call and leaves the list unchanged.
 Items in `tasks[]` cannot `blockedBy` each other; those ids do not exist until
 the call commits. Create the prerequisite first, then the dependent with
 `blockedBy`. `blockedBy` on a batch item may name a task that already exists.
+
+`before` places one open task or an entire new batch immediately before another open task in the [saved order](../CONTRACT.md#open-task-order).
+Use the target's local id, including when it is in progress or waiting.
+For example, `todo({ action: "create", before: 1, tasks: [{ subject: "A" }, { subject: "B" }] })` inserts A and B in that order.
+An `update` may combine `before` with dependency edits, provided the resulting task stays open and does not need the target as a prerequisite.
+A repeated placement alone writes nothing.
 
 `update` merges `metadata` key by key into the existing record; passing `null`
 for a key removes it, and emptying the record drops the field entirely.
@@ -217,7 +224,7 @@ An open task that follows the [waiting convention](../README.md#using-it) also s
 | Imported | `Imported 7 tasks` |
 | Cleared | `Cleared 7 tasks` |
 | `list` row | `[in_progress] #3 Write the parser (writing the parser) ⛓ #1,#2` |
-| `list` when an open task names a graph | `<graph>:` then its open rows, for each graph in id order of first use; then `no graph:` and `closed:` with the remaining rows |
+| `list` when an open task names a graph | By default, one `<graph>:` section per graph, then `no graph:` and `closed:`. With a saved order, a heading repeats when the list returns to a graph. |
 | `list` with nothing to show | `No tasks` |
 | `get` | `#3 [pending] Write the parser`, then one indented line per set field: `description`, `activeForm`, `blockedBy`, `blocks`, `owner`, `points`, `anchor`, `graph`, and one `evidence: pass npm test @abc1234 (2026-11-24T09:00:00.000Z)` line per run |
 | Any rejection | `Error: <message>` |
@@ -239,7 +246,16 @@ that it was a no-op instead of a fresh `Updated #N`.
 | `blockedBy: #N is another item in this batch; create the prerequisite first, then the dependent with blockedBy` | A `tasks[]` item naming a sibling that this call would assign. |
 | `id required for update` / `get` / `delete` | `id` omitted. |
 | `#N not found` | No task with that id. |
-| `update requires at least one mutable field: subject, description, activeForm, status, owner, metadata, points, anchor, graph, evidence, waitsOn, until, addBlockedBy, or removeBlockedBy` | `update` with only an `id`. |
+| `update requires at least one mutable field: subject, description, activeForm, status, owner, metadata, points, anchor, check, verdict, graph, evidence, waitsOn, until, before, addBlockedBy, or removeBlockedBy` | `update` with only an `id`. |
+| `before requires create or update` | Another action supplied `before`. |
+| `set before once at the top level for the whole batch` | An item in `tasks[]` supplied `before`. |
+| `before must be a positive local task ID` | The target id must be a positive safe integer. |
+| `before: #N not found` / `is completed` / `is deleted` / `was already moved` | The target must identify an existing open task on this branch. |
+| `#N was already moved` | The source of an `update` is a move tombstone. |
+| `before: ambiguous task ID #N` | Two records share an id. |
+| `before: cannot place #N before itself` / `before: #N must remain open` | The source and target must be distinct open tasks. |
+| `before: cannot precede a prerequisite (blockedBy: #3 → #2 → #1)` | The proposed dependency chain leads from the source to the target. For more than eight ids, the message shows four at each end and the number omitted. |
+| `session branch changed while placement was queued` / `session branch changed during placement; retry on the intended branch` | The branch changed before the placement could commit. Check the list on the intended branch before retrying. |
 | `points must be a number from 0 to 10` | `points` out of range; prefixed `tasks[N]: ` for a batch item. |
 | `anchor must be a non-empty string` | Blank `anchor`. |
 | `graph must be single-loop, fan-out/fan-in, or orchestrator-worker` | Any other `graph`, or `null` on create; on update the message adds ` (null clears)`; prefixed `tasks[N]: ` for a batch item. |
@@ -259,7 +275,7 @@ that it was a no-op instead of a fresh `Updated #N`.
 | `#N is already deleted` | `delete` on a tombstone. |
 
 For errors returned in-band, `content` carries `Error: …` and `details.error` carries the bare message.
-The tool sets `isError: true` for failed moves or imports, blocked ledger writes, aborted calls and calls from inside a guard.
+The tool sets `isError: true` for failed placements, moves or imports, blocked ledger writes, aborted calls and calls from inside a guard.
 It also sets the flag when a ledger check, namespace validator or change guard refuses the call.
 Other rejections, such as `#N not found`, keep rpiv-todo's behaviour: they return `details.error` without setting `isError`.
 A transfer can fail after the journal append, so keep the file and follow the [retry instructions](../CONTRACT.md#move-selected-tasks).

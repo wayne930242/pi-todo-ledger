@@ -86,6 +86,7 @@
       "then": { "properties": { "status": { "const": "deleted" } } },
       "properties": {
         "id": { "type": "integer", "minimum": 1 },
+        "order": { "type": "number", "description": "Finite saved position among open tasks. Sort by order, then id; missing positions follow by id. See CONTRACT.md for prerequisite precedence." },
         "uid": { "type": "string", "pattern": "^t_[a-z2-7]{10}$" },
         "origin": { "type": "object", "required": ["session"], "properties": { "session": { "type": "string", "minLength": 1 }, "id": { "type": "integer", "minimum": 1 } } },
         "moved": {

@@ -71,7 +71,7 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 			op: action === "import" ? "create" as const : action as GuardOp,
 			params: input, before: before.tasks, after: result.state.tasks, sessionId, cwd,
 		};
-		const branchRefusal = () => refuse(action, input, before, "session branch changed during transfer; retry on the intended branch");
+		const branchRefusal = () => refuse(action, input, before, `session branch changed during ${input.before === undefined ? "transfer" : "placement"}; retry on the intended branch`);
 		if (onOriginalBranch && !onOriginalBranch()) return branchRefusal();
 		if (!changesState(result.op)) {
 			// A valid no-op update reaches guards, but writes no entry and emits no event.
@@ -79,6 +79,7 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 				const refusal = await guards.check({ ...guardChange, noop: true });
 				if (refusal) return refuse(action, input, before, refusal);
 				if (signal?.aborted) return refuse(action, input, before, ABORTED);
+				if (onOriginalBranch && !onOriginalBranch()) return branchRefusal();
 			}
 			if (result.op.kind === "received") journal?.confirmRecorded(result.op.moveId, "target");
 			// A no-op update can produce a new but equal reducer object. Keep the original with its ledger provenance.
@@ -115,9 +116,9 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 		}
 		if (action === "clear") replaceState(sessionId, result.state);
 		else commitState(sessionId, result.state);
-		// The event carries the phase of each task the call touched, judged on the runs its completion was judged on.
 		const touched = changedTasks(result.op, input, result.state, before).map((c) => c.task);
-		await emitChanged(pi, sessionId, result.state, touched, { ...(runs ? { runs } : {}), ...(fails ? { fails } : {}), ...(impacts ? { impacts } : {}) });
+		const judged = result.op.kind === "update" && runs && fails && impacts ? { id: result.op.id, runs, fails, impacts } : undefined;
+		await emitChanged(pi, sessionId, result.state, touched, judged);
 		// The nested ledger: a todo that closed takes its children's rollups with it; a child's own rollup follows its list.
 		dropRollups(sessionId, before, result.state);
 		await writeRollup(sessionId);
