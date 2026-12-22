@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { readSessionSnapshot } from "../src/ledger/session-source.ts";
 import { load, snapshots, text } from "./harness.ts";
 
 const A = "01a2aaaa-1111-7000-8000-000000000001";
@@ -75,6 +78,64 @@ test("import by a session .jsonl path; a snapshot without sessionId takes the se
 	const other = load({ cwd: root });
 	assert.equal(text(await other.call({ action: "import", session: B })), "Imported 1 tasks");
 	assert.deepEqual(snapshots(other.branch)[0]!.tasks, abandoned.map((task) => ({ ...task, origin: { session: B } })));
+});
+
+test("session import never needs a whole-file string, even when a branch crosses read boundaries", async (t) => {
+	const { h, fileA } = setup(t);
+	const changed = { ...kept[1], subject: "分段匯入\n\"第二筆\"" };
+	const delta = (id: string, parentId: string, base: string) => line({
+		type: "custom", customType: "todo/delta-v1", id, parentId, data: { v: 1, sessionId: B, base, changes: [changed], nextId: 3 },
+	});
+	const large = line({ type: "message", id: "跨頁", parentId: "e3", content: "紀錄".repeat(100_000) });
+	writeFileSync(fileA, (sessionA + large + "\n{bad json}\n" + snapshotEntry("bad", "跨頁", [null], 3) +
+		delta("stale", "bad", "e4") + delta("good", "stale", "e3") + snapshotEntry("other", "e4", abandoned, 2) +
+		message("leaf", "good")).replaceAll("\n", "\r\n").trimEnd());
+
+	// Model the runtime's string limit on a small, real journal instead of checking in a multi-GB fixture.
+	const read = fs.readFile;
+	const limit = t.mock.method(fs, "readFile", (...args: Parameters<typeof read>) => {
+		if (args[0] === fileA) throw new RangeError("Invalid string length");
+		return read(...args);
+	});
+	syncBuiltinESMExports();
+	try {
+		assert.equal(text(await h.call({ action: "import", session: fileA })), "Imported 2 tasks");
+		assert.deepEqual(snapshots(h.branch)[0]!.tasks, [kept[0], changed].map(task => ({ ...task, origin: { session: B } })));
+	} finally {
+		limit.mock.restore();
+		syncBuiltinESMExports();
+	}
+});
+
+test("journal byte offsets preserve split UTF-8, filename fallback, duplicate ids and cyclic ancestry", async (t) => {
+	const { fileA, root } = setup(t);
+	const prefix = snapshotEntry("base", "leaf", abandoned, 2) + message("leaf", "missing");
+	for (const split of [0, 1, 2, 3]) {
+		const task = { ...kept[0], subject: "📚" + "摘錄".repeat(50_000) };
+		const checkpoint = snapshotEntry("base", "leaf", [task], 2);
+		const padding = 256 * 1024 - Buffer.byteLength(prefix + checkpoint.slice(0, checkpoint.indexOf("📚"))) - split;
+		writeFileSync(fileA, prefix + " ".repeat(padding) + checkpoint + message("leaf", "base") + "{truncated");
+		assert.deepEqual(await readSessionSnapshot(fileA, root, "self"), { v: 1, tasks: [task], nextId: 2, sessionId: A });
+	}
+});
+
+test("aborting an open journal stops the import and closes the file", async (t) => {
+	const { fileA, root } = setup(t);
+	const controller = new AbortController();
+	const handle = await fs.open(fileA, "r");
+	const open = t.mock.method(fs, "open", async () => {
+		controller.abort();
+		return handle;
+	});
+	syncBuiltinESMExports();
+	try {
+		await assert.rejects(readSessionSnapshot(fileA, root, "self", controller.signal), { name: "AbortError" });
+		assert.equal(handle.fd, -1);
+	} finally {
+		open.mock.restore();
+		syncBuiltinESMExports();
+		await handle.close();
+	}
 });
 
 test("ambiguous, unknown, snapshot-less, and conflicting session imports are refused and change nothing", async (t) => {
