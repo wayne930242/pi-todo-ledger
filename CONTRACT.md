@@ -403,7 +403,9 @@ A missing reply or `ok: false` gives no permission to proceed.
 
 Keep both journals in place and retain the private attempt record in `todo-ledger/rotations/` under the Pi agent directory.
 After Pi has attached the designated successor, reopen that exact file in the same pane to retry an interrupted claim or check a lost reply.
-Only one writer may claim it.
+Once the successor has claimed the ledger, Pi can reopen that exact session file in another pane on `startup`, `reload` or `resume`.
+The ledger verifies the claim and checkpoint before allowing writes, and only one writer may hold the file at a time.
+The `claim` and `receipt` operations still require the original pane.
 A retired source cannot abort or take the ledger back.
 If the journal, destination, writer or attempt cannot be verified, keep the records for recovery and report `unresolved` to the controller.
 Do not start another successor or rerun a command to reconstruct its outcome.

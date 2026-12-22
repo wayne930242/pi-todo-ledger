@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.22.2
+
+After a session has claimed the ledger, reopening that session in another pane no longer leaves the task list read-only.
+Only one session can write to the file at a time.
+
+工作階段接手帳本後，從另一個窗格重新開啟同一個工作階段，就能繼續編輯待辦清單。
+同一時間仍只允許一個工作階段寫入檔案。
+
 ## 0.22.1
 
 `import` with `session` now reads the session file in chunks, so a file of 2 GB or more no longer fails with `Invalid string length`.
