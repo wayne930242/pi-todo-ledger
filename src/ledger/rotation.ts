@@ -20,6 +20,10 @@ type Manager = ExtensionContext["sessionManager"];
 interface Active { sm: Manager; event: SessionStartEvent; pending: boolean; notification?: Promise<void> }
 interface Reservation { offer: Offer; count: number; target?: string; cancelled?: boolean }
 
+function isReopen(event: SessionStartEvent) {
+	return event.reason === "startup" || event.reason === "reload" || event.reason === "resume";
+}
+
 function address(sm: Manager) {
 	const id = sm.getSessionId(), file = sm.getSessionFile?.();
 	if (!id || !file || !isAbsolute(file) || sm.getHeader()?.id !== id) throw new Error("ledger rotation needs a named local journal");
@@ -94,7 +98,7 @@ function receive(pi: ExtensionAPI, writers: TransferWriters, active: Active, op:
 	const { link } = attempt;
 	const { id, file, branch } = consistent(sm, writers);
 	if (link.from !== from || link.to !== id || to !== id || link.target !== file || pane() !== link.pane || sm.getHeader()?.parentSession !== link.file) throw new Error("wrong ledger rotation address");
-	if (event.reason === "new" ? event.previousSessionFile !== link.file : attempt.state === "bound" || !["startup", "reload", "resume"].includes(event.reason)) throw new Error("not the expected new session");
+	if (event.reason === "new" ? event.previousSessionFile !== link.file : attempt.state === "bound" || !isReopen(event)) throw new Error("not the expected new session");
 	const { snapshot, branch: before } = original(link);
 	const prior = ancestry(from, link.file, before);
 	if (attempt.state !== "claimed" && branch.length < 2) {
@@ -141,7 +145,9 @@ export function registerRotation(pi: ExtensionAPI, writers: TransferWriters, res
 		try {
 			const attempt = loadAttempt(marker.data.transferId);
 			if (!("link" in attempt) || !isDeepStrictEqual(attempt.link, marker.data) || attempt.link.to !== sm.getSessionId() ||
-				sm.getHeader()?.parentSession !== attempt.link.file || pane() !== attempt.link.pane) return;
+				sm.getHeader()?.parentSession !== attempt.link.file) return;
+			// The pane binds the handoff, not a later reopen of the already claimed journal.
+			if (pane() !== attempt.link.pane && !(attempt.state === "claimed" && isReopen(event))) return;
 			writers.claim(attempt.link.to, file);
 			if (attempt.state === "claimed") {
 				// The local claim and its exact checkpoint establish who owns this ledger. Historical proof is
