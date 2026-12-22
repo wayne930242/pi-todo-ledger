@@ -232,6 +232,56 @@ test("a second writer cannot claim before the first message, and the original so
 	assert.equal(snapshot(next.sm)?.tasks[0].subject, "recover");
 });
 
+for (const reason of ["startup", "reload", "resume"]) {
+	test(`a claimed successor reopened in another pane can write on ${reason} without repeating the handshake`, async t => {
+		const { first, rotate, start } = await world(t);
+		await first.h.call({ action: "create", subject: "inherited" });
+		const dest = await rotate(first);
+		await dest.h.fire("session_shutdown", { reason: "quit" });
+		process.env.HERDR_PANE_ID = "test:p2";
+		const next = await start(SessionManager.open(dest.file), undefined, reason);
+		for (const op of ["claim", "receipt"]) refused(request(next.h, op, first.id, dest.attempt, dest.id));
+		const created = await next.h.call({ action: "create", subject: "continued" });
+		assert.equal(created.isError, undefined, text(created));
+		assert.deepEqual(snapshot(SessionManager.open(dest.file))?.tasks.map(task => task.subject), ["inherited", "continued"]);
+		assert.equal(ok(request(next.h, "probe", dest.id)).count, 2);
+	});
+}
+
+test("another pane cannot take a live writer's journal, reopen it as new or forked, or revive its retired source", async t => {
+	const { first, rotate, start } = await world(t);
+	const dest = await rotate(first);
+	process.env.HERDR_PANE_ID = "test:p2";
+	const blocked = async (file: string, reason: string) => {
+		const before = readFileSync(file, "utf8");
+		const next = await start(SessionManager.open(file), first.file, reason);
+		assert.equal((await next.h.call({ action: "create", subject: "not mine" })).isError, true);
+		assert.equal(readFileSync(file, "utf8"), before);
+		await next.h.fire("session_shutdown", { reason: "quit" });
+	};
+	await blocked(dest.file, "startup");
+	await dest.h.fire("session_shutdown", { reason: "quit" });
+	await blocked(dest.file, "new");
+	await blocked(dest.file, "fork");
+	await blocked(first.file, "resume");
+});
+
+test("an attached successor still needs its original pane to finish the claim", async t => {
+	const { first, prepare, start } = await world(t);
+	const { sm, bind, attempt } = await prepare(first);
+	bind(sm);
+	const dest = await start(sm, first.file);
+	await dest.h.fire("session_shutdown", { reason: "quit" });
+	process.env.HERDR_PANE_ID = "test:p2";
+	const other = await start(SessionManager.open(dest.file));
+	refused(request(other.h, "claim", first.id, attempt, dest.id));
+	assert.equal((await other.h.call({ action: "create", subject: "too soon" })).isError, true);
+	await other.h.fire("session_shutdown", { reason: "quit" });
+	process.env.HERDR_PANE_ID = "test:p1";
+	const original = await start(SessionManager.open(dest.file));
+	ok(request(original.h, "claim", first.id, attempt, dest.id));
+});
+
 test("two rotations retain the complete list, including pending tasks and the original red and green witnesses", async t => {
 	const { first, boundBranch, head, rotate, start } = await world(t);
 	await first.h.call({ action: "create", subject: "build", metadata: { boundBranch }, check: { commands: ["node check.js"], new: [0] } });
@@ -358,9 +408,13 @@ test("a changed local checkpoint cannot release the write hold on restart, even 
 	const dest = await rotate(first);
 	await dest.h.fire("session_shutdown", { reason: "reload" });
 	writeFileSync(dest.file, readFileSync(dest.file, "utf8").replace('"subject":"untouched"', '"subject":"changed"'));
-	const next = await start(SessionManager.open(dest.file));
-	refused(request(next.h, "receipt", first.id, dest.attempt, next.id));
-	assert.equal((await next.h.call({ action: "create", subject: "not yet" })).isError, true);
+	for (const pane of ["test:p1", "test:p2"]) {
+		process.env.HERDR_PANE_ID = pane;
+		const next = await start(SessionManager.open(dest.file));
+		refused(request(next.h, "receipt", first.id, dest.attempt, next.id));
+		assert.equal((await next.h.call({ action: "create", subject: "not yet" })).isError, true);
+		await next.h.fire("session_shutdown", { reason: "quit" });
+	}
 });
 
 test("a broken historical proof after reload requires a fresh check, not a permanent lock on the verified holder", async t => {
