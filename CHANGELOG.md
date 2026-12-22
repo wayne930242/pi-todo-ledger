@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.22.1
+
+`import` with `session` now reads the session file in chunks, so a file of 2 GB or more no longer fails with `Invalid string length`.
+It restores the same list as before: the newest checkpoint on the session's current branch, plus the changes after it.
+A single line longer than Node's string limit still cannot be read.
+
+用 `import` 搭配 `session` 匯入時，現在會分段讀取工作階段檔案，2 GB 以上的檔案不再出現 `Invalid string length` 錯誤。
+還原的清單與先前相同：取目前分支上最新的檢查點，再套用之後的變更。
+若單獨一行就超過 Node 的字串長度上限，仍然無法讀取。
+
 ## 0.22.0
 
 Use `before: 1` on `create` or `update` to put an open task before #1 without changing its id.
