@@ -40,7 +40,8 @@ const ZONED = /T.*(?:Z|[+-]\d\d:?\d\d)$/;
 function instant(req: Request): string {
 	const time = typeof req.at === "string" && ZONED.test(req.at) ? untilTime(req.at) : Number.NaN;
 	if (Number.isNaN(time)) throw new Invalid("at must be an ISO 8601 time with its zone");
-	if (time > Date.now() + EVIDENCE_FUTURE_TOLERANCE_MS) throw new Invalid("at must not be in the future");
+	// The sender's clock is ahead, or this one is behind: the same request is good later.
+	if (time > Date.now() + EVIDENCE_FUTURE_TOLERANCE_MS) throw new Error(`at ${req.at} is in the future on this machine; ask again later`);
 	return new Date(time).toISOString();
 }
 

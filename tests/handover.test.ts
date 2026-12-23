@@ -164,6 +164,18 @@ test("a return before its receipt is kept: the todo is at work, not waiting, and
 	assert.match(text(await h.call({ action: "list" })), /\[in_progress\] #1 .*returned: gate red: api/);
 });
 
+test("clocks: a return at the instant of the receipt comes after it, and a time ahead of this machine can be asked again", async () => {
+	const h = await start([{ subject: "Ship it" }, { subject: "Other" }]);
+	await handOver(h);
+	assert.equal((await reopen(h, { at: at(1) })).status, "in_progress");
+	const other = { item: uid(h, 2), at: at(1) };
+	await reopen(h, other);
+	await unchanged(h, () => handOver(h, other), "stale");
+	const ahead = new Date(Date.now() + 6 * 60_000).toISOString(), near = new Date(Date.now() + 4 * 60_000).toISOString();
+	for (const ask of [handOver, reopen, settle]) await unchanged(h, () => ask(h, { at: ahead }), "blocked");
+	assert.equal((await handOver(h, { at: near })).changed, true);
+});
+
 test("two cars of one todo that both come back leave two reasons", async () => {
 	const h = await start();
 	await handOver(h, { to: `${A} ${B}` });
@@ -430,7 +442,7 @@ test("malformed requests are refused as invalid and write nothing", async () => 
 		await unchanged(h, () => settle(h, { link }), "invalid");
 	}
 	for (const link of links) await unchanged(h, () => followUp(h, { link }), "invalid");
-	for (const when of [undefined, "", "yesterday", "2026-12-23", "2026-12-23T10:00:00", "2026-02-30T10:00:00Z", "2099-01-01T00:00:00Z"]) {
+	for (const when of [undefined, "", "yesterday", "2026-12-23", "2026-12-23T10:00:00", "2026-02-30T10:00:00Z"]) {
 		await unchanged(h, () => handOver(h, { at: when }), "invalid");
 		await unchanged(h, () => reopen(h, { at: when }), "invalid");
 		await unchanged(h, () => settle(h, { at: when }), "invalid");
