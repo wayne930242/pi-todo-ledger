@@ -34,8 +34,8 @@ The schema's `$defs/task` is the exact definition.
 | `graph` | `single-loop`, `fan-out/fan-in`, `orchestrator-worker`, optional | Since 0.4.0: the work graph of the plan the task belongs to. Update replaces it; `null` on update clears it. A reader that finds no `graph` but a `metadata.graph` holding one of these names may treat it as the graph, as this extension does on replay and import. |
 | `evidence` | Evidence[], optional | Runs of checks, oldest first. |
 | `handedOver` | object, optional | On a `completed` task: another owner holds the work and no pass is claimed. `{ to, receipt, line, at }`; see [Hand a todo over](#hand-a-todo-over-reply-slots). |
-| `returned` | object[], optional | Past hand-overs that came back, oldest first: `{ link, reason, at, handedOver }`. |
-| `settled` | object[], optional | Links the task waited on, or was handed over to, that have happened: `{ link, line, at }`. |
+| `returned` | object[], optional | The cars or other links that came back to this task, in the order they were recorded: `{ link, reason, at }`. |
+| `settled` | object[], optional | Links of this task that have happened, such as a car that landed: `{ link, line, at }`. A later return of the link removes its entry. |
 | `source` | string, optional | The links a follow-up task came from. |
 
 An evidence entry is `{ command, sha?, ref?, result, at }`:
@@ -510,13 +510,20 @@ A reply of `{ ok: true, ids: [] }` confirms the earlier import; it does not mean
 Work can leave a session before it is finished, for example when a merge train takes the session's branch as a car.
 The extension that carries the work, such as pi-straw-boss, records this through four events.
 The `todo` tool has no parameter for any of it, and drops these fields if a call supplies them.
+A todo that an `update` completes loses any `handedOver` it carried, and an import or a move keeps the field only on a `completed` task.
+An import still [trusts its file](#move-selected-tasks): a snapshot or move file can bring in a task that is already `completed` with `handedOver`, so a guard must not take the field on an imported task as proof of a receipt.
 
 ```ts
-type TodoReply = { ok: true; changed: boolean; id: number; uid?: string; status: TaskStatus };
+type Row = { id: number; uid?: string };
+type TodoReply = Row & { ok: true; changed: boolean; status: TaskStatus };
+type HandOverReply = TodoReply & {
+  unsettled: string[]; // the links of `to` that have not landed as far as this todo knows
+  released: Row[];     // todos that can go on now
+};
 type SettleReply = {
   ok: true; changed: boolean;
-  cleared: Array<{ id: number; uid?: string; waitsOn?: string; until?: string }>; // what each wait still waits on
-  released: Array<{ id: number; uid?: string }>;                                  // dependents that may start now
+  cleared: Array<Row & { waitsOn?: string; until?: string }>; // what each wait still waits on
+  released: Row[];                                            // todos that can go on now
 };
 type Refusal = { ok: false; code: string; refusal: string; movedTo?: string };
 
@@ -527,7 +534,7 @@ const ask = <R>(event: string, fields: object): Promise<R | Refusal> | undefined
 };
 
 // The train took the car: complete the todo as handed over.
-await ask<TodoReply>("todo:hand-over", {
+await ask<HandOverReply>("todo:hand-over", {
   item: "t_k7wrx2jzfq", to: "car:817d7ebf1", receipt: "received by session 01a29c65",
   line: "train 1224ha, car 817d7ebf1", at: "2026-12-24T00:14:00Z",
 });
@@ -535,8 +542,10 @@ await ask<TodoReply>("todo:hand-over", {
 await ask<TodoReply>("todo:reopen", {
   item: "t_k7wrx2jzfq", link: "car:817d7ebf1", reason: "gate red: api tests", at: "2026-12-24T01:30:00Z",
 });
-// The car landed: clear the waits on it and let dependents start.
-await ask<SettleReply>("todo:settle", { link: "car:817d7ebf1", line: "landed 1.68.0 @ 9f9f9f9", at: "2026-12-24T06:20:00Z" });
+// The car landed: record it on the todo that sent the car, clear the waits on it and let dependents start.
+await ask<SettleReply>("todo:settle", {
+  item: "t_k7wrx2jzfq", link: "car:817d7ebf1", line: "landed 1.68.0 @ 9f9f9f9", at: "2026-12-24T06:20:00Z",
+});
 // Work that follows the landing comes back as one new todo.
 await ask<TodoReply>("todo:follow-up", {
   link: "car:817d7ebf1", subject: "After car 817d7ebf1 landed", lines: ["check that ws01 runs 1.68.0", "close the ticket"],
@@ -546,21 +555,25 @@ await ask<TodoReply>("todo:follow-up", {
 All four events require version 1 and the active session's exact `sessionId`.
 The ledger reads the request and sets `out` before `emit` returns, and leaves an existing `out` alone.
 The promise never rejects.
-`item` is a uid, or `<session8>#<id>` in this session.
+`item` is a uid; `<session8>#<id>` is not accepted, because `clear` gives the same id to another todo.
+It is optional on `todo:settle`.
 Links are the ones listed under [Wait marks](#wait-marks-metadatawaitson-metadatauntil), except `monitor:` and `loop:`.
 `to` and a follow-up's `link` accept several links separated by spaces; `todo:reopen` and `todo:settle` take one.
 A car matches when one sha is a prefix of the other.
 `at` is when the event happened, with its time zone, not when the caller asked.
+The ledger orders the receipts, returns and landings of a todo by `at`, so take all of them from one clock, such as that of the server that keeps the car's record.
 Text is folded to one line and cut at 500 characters.
 
 | Event | What it writes |
 | --- | --- |
 | `todo:hand-over` | An open todo becomes `completed` with `handedOver`, and its wait ends. The check, its verdicts and `evidence` stay as they were: the receipt is in `handedOver.receipt`, because an evidence entry would have to claim `pass` or `fail`. |
-| `todo:reopen` | A todo closed by a hand-over to that link becomes `in_progress`. `handedOver` moves into a new `returned` entry with the reason. |
-| `todo:settle` | Removes the link from every open todo whose `waitsOn` is a list of links, and adds `settled` there. Other links, prose and `until` stay. A todo handed over to the link also gets `settled`. |
+| `todo:reopen` | Adds the link and the reason to `returned`. The todo becomes `in_progress`, without `handedOver` and without a wait, if it is open or was handed over to that link. See [Order of arrival](#order-of-arrival) for a return that does not reopen it. |
+| `todo:settle` | Removes the link from every open todo whose `waitsOn` is a list of links, and adds `settled` there. Other links, prose and `until` stay. A todo handed over to the link also gets `settled`, and so does the todo named in `item`, even before its hand-over. |
 | `todo:follow-up` | One `pending` todo with the lines as its description and the links as `source`. |
 
 Each write appends one journal entry and emits one `todo:changed`.
+A refusal writes nothing.
+`released` lists the todos that this write lets go on: open, with no wait left and nothing that blocks them.
 These events record what has already happened, so namespace validators and change guards are not asked, and neither is the [completion gate](#branch-binding-metadataboundbranch).
 [`todo:phase`](#branch-state-and-cleanup) reports a handed-over todo as `completable` with nothing missing.
 A close guard or reminder that keeps its own reading of a check should skip a `completed` task that has `handedOver`.
@@ -578,25 +591,39 @@ The ledger shows such a blocker as handed over and not landed, but does not refu
 A reader that looks only at `status` starts dependents too early and needs this rule.
 The extension must send `todo:settle` for every landing, including one without follow-up work; otherwise the dependents stay held.
 
-#### Repeats and late messages
+#### Order of arrival
+
+Receipts, returns and landings can reach the ledger in any order, and the todo ends the same if the extension keeps two rules:
+
+- Hand a todo over when the last of its cars is received, with all of them in `to`. A later hand-over replaces the one before.
+- Name the todo that sent the car as `item` in every `todo:settle`.
+
+This is what the ledger does with a message that arrives early or late:
+
+- **A landing before its hand-over** is kept on the todo that `item` names, and the hand-over counts it. Without `item` it is lost. The hand-over's reply lists in `unsettled` the links with no landing on record: if one of them has landed, send its `todo:settle` again.
+- **A return before its receipt** is kept on the open todo, and the late receipt is then `stale`. A receipt dated after the return is a new trip of the car and is accepted.
+- **A return for an earlier hand-over**, dated before the current one or for a link that it does not name, is kept too, but the todo stays handed over. Read `status` in the reply to see which case it was.
+- **A landing dated before a return of the same link** changes nothing on the todo that has the return. A return likewise removes an earlier landing, so the next trip of the same car starts unsettled.
+- **At the same instant** a return comes after the receipt and the landing.
+
+When `todo:settle` names a todo that is `moved` or `unknown`, send it to the session in `movedTo` if there is one, and send it here once more without `item`: other todos on this list may wait on the link.
+
+#### Repeats
 
 A repeated request returns `{ ok: true, changed: false }` and writes nothing.
 
-- **Hand-over:** the same links again, at the same or an earlier `at`, change nothing. A later `at` replaces the record.
-- **Late receipt:** after a return, a receipt for the returned car is `stale` unless its `at` is later than the return. A different car is accepted whatever its time.
-- **Reopen:** an open todo that already records this return is unchanged. A return dated before the current hand-over, or for a link it does not name, is `stale`.
+- **Hand-over:** the same links again, at the same or an earlier `at`, change nothing. Different links at an earlier `at` are `stale`.
+- **Reopen** and **settle:** a link whose return or landing is already recorded at the same or a later `at` changes nothing.
 - **Follow-up:** the links identify the todo. While it is on the list, even completed, deleted or moved, a repeat returns it with its `status` instead of making another. `clear` forgets it.
-- **Settle:** only waits and hand-overs that still name the link change, so a repeat finds none.
 
 | `code` | Meaning |
 | --- | --- |
 | `invalid` | The request is malformed; repeating it cannot help. |
-| `blocked` | The ledger cannot write now: a rotation is pending, another process owns the journal, the session ended, the request came from inside a guard, or the append failed. Ask again later. |
+| `blocked` | The ledger cannot write now: a rotation is pending, another process owns or has extended the journal, the session ended, the request came from inside a guard, the append failed, or `at` is more than five minutes ahead of this machine's clock. Ask again later. |
 | `unknown` | No such todo on this branch, or it was deleted. |
 | `moved` | The todo moved to the session in `movedTo`; ask there. |
-| `closed` | To hand over: the todo was completed without a hand-over. |
-| `not-handed-over` | To reopen: no hand-over closed the todo. |
-| `stale` | The list already records something later. |
+| `closed` | To hand over or reopen: the todo was completed without a hand-over. |
+| `stale` | To hand over: the todo already records a later hand-over, or a later return of one of the links. |
 
 Imports, moves and session rotation carry all four fields.
 Ledger 0.22.2 and earlier read a handed-over todo as `completed` and keep the fields on later edits, but show its dependents as free and cannot reopen it.
