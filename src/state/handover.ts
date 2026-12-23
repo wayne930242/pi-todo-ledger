@@ -1,7 +1,7 @@
 import type { Handover, Task } from "../tool/types.ts";
 import type { TaskState } from "./state.ts";
 import { isOpen } from "./list-order.ts";
-import { withoutWait } from "./wait-mark.ts";
+import { waitParts, withoutWait } from "./wait-mark.ts";
 
 /**
  * Work that left this list for another owner, such as a merge-train car (CONTRACT.md, "Hand a todo over"). The holder of the receipt
@@ -27,22 +27,26 @@ const holdsLink = (links: readonly string[], link: string) => links.some((l) => 
 const sameLinks = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((link) => holdsLink(b, link));
 /** Whether `log` has `link` at that time or later: this is a repeat, or something later has overtaken it. */
 const knows = (log: ReadonlyArray<{ link: string; at: string }> | undefined, link: string, at: string) => !!log?.some((e) => at <= e.at && sameLink(e.link, link));
+/** `task` without the landings of `link` up to `at`, and with `more`. */
+function withLandings({ settled, ...task }: Task, link: string, at: string, more: NonNullable<Task["settled"]> = []): Task {
+	const landings = [...(settled ?? []).filter((e) => at < e.at || !sameLink(e.link, link)), ...more];
+	return { ...task, ...(landings.length && { settled: landings }) };
+}
 
 /** The hand-over that closed `task`. A tombstone keeps the record of one, but is no longer handed over. */
 export function handedOver(task: Pick<Task, "status" | "handedOver">): Handover | undefined {
 	return task.status === "completed" ? task.handedOver : undefined;
 }
 
-/** Whether a closed task still holds its dependents: it was handed over, and some link of that has not settled. */
-export function holdsDependents(task: Task): boolean {
-	const links = linksOf(handedOver(task)?.to);
-	return !!links && !links.every((link) => task.settled?.some((s) => sameLink(s.link, link)));
+/** The links a task was handed over to that have not settled. While there is one, the closed task still holds its dependents. */
+export function unsettled(task: Task): string[] {
+	return (linksOf(handedOver(task)?.to) ?? []).filter((link) => !task.settled?.some((s) => sameLink(s.link, link)));
 }
 
 /** The blockers of an open task that are handed over and not settled. */
 export function heldBy(task: Task, tasks: readonly Task[]): number[] {
 	if (!isOpen(task) || !task.blockedBy?.length) return [];
-	return task.blockedBy.filter((id) => tasks.some((t) => t.id === id && holdsDependents(t)));
+	return task.blockedBy.filter((id) => tasks.some((t) => t.id === id && unsettled(t).length > 0));
 }
 
 export type RefusalCode =
@@ -61,6 +65,7 @@ export type RefusalCode =
 export interface Refusal { ok: false; code: RefusalCode; refusal: string; movedTo?: string }
 export interface TodoReply { ok: true; changed: boolean; id: number; uid?: string; status: Task["status"] }
 interface Row { id: number; uid?: string }
+export interface HandOverReply extends TodoReply { unsettled: string[]; released: Row[] }
 export interface SettleReply { ok: true; changed: boolean; cleared: Array<Row & { waitsOn?: string; until?: string }>; released: Row[] }
 
 /** `next` is absent when there is nothing to write. */
@@ -70,7 +75,6 @@ export const refusal = (code: RefusalCode, why: string): Refusal => ({ ok: false
 const row = (task: Task): Row => ({ id: task.id, ...(task.uid !== undefined && { uid: task.uid }) });
 const replyOf = (task: Task, changed: boolean): TodoReply => ({ ok: true, changed, ...row(task), status: task.status });
 const replaceTask = (state: TaskState, task: Task): TaskState => ({ ...state, tasks: state.tasks.map((t) => (t.id === task.id ? task : t)) });
-const written = (state: TaskState, task: Task): Outcome<TodoReply> => ({ reply: replyOf(task, true), next: replaceTask(state, task) });
 const kept = (task: Task): Outcome<TodoReply> => ({ reply: replyOf(task, false) });
 
 /** By uid only: after a `clear`, a local id names another todo. */
@@ -78,6 +82,13 @@ function find(state: TaskState, item: string): Task | Refusal {
 	const task = state.tasks.find((t) => t.uid === item);
 	if (task?.moved) return { ...refusal("moved", `#${task.id} was moved to session ${task.moved.to}`), movedTo: task.moved.to };
 	return task && task.status !== "deleted" ? task : refusal("unknown", `no todo ${item} on this branch${task ? ": it was deleted" : ""}`);
+}
+
+/** The tasks that nothing keeps from going on in `after`, and something did in `before`. */
+function released(before: readonly Task[], after: readonly Task[]): Row[] {
+	const free = (task: Task, tasks: readonly Task[]) =>
+		isOpen(task) && !Object.keys(waitParts(task)).length && !task.blockedBy?.some((id) => tasks.some((t) => t.id === id && (isOpen(t) || unsettled(t).length > 0)));
+	return after.filter((task, i) => free(task, after) && !free(before[i], before)).map(row);
 }
 
 const closed = (task: Task) => ({ reply: refusal("closed", `#${task.id} was completed without a hand-over`) });
@@ -88,18 +99,20 @@ function bare({ handedOver: _over, metadata: before, ...rest }: Task): Task {
 	return { ...rest, ...(metadata && { metadata }) };
 }
 
-/** The todo keeps every return, and `at` orders the trips, so it ends the same in whatever order receipts and returns arrive. */
-export function handOver(state: TaskState, input: { item: string; links: string[]; receipt: string; line: string; at: string }): Outcome<TodoReply> {
+/** The todo keeps every return and landing, and `at` orders the trips, so it ends the same in whatever order they and the receipts arrive. */
+export function handOver(state: TaskState, input: { item: string; links: string[]; receipt: string; line: string; at: string }): Outcome<HandOverReply> {
 	const task = find(state, input.item);
 	if ("ok" in task) return { reply: task };
 	const { links, receipt, line, at } = input;
 	const current = handedOver(task);
 	if (!current && !isOpen(task)) return closed(task);
-	if (current && at <= current.at) return sameLinks(linksOf(current.to) ?? [], links) ? kept(task)
+	if (current && at <= current.at) return sameLinks(linksOf(current.to) ?? [], links) ? { reply: { ...replyOf(task, false), unsettled: unsettled(task), released: [] } }
 		: { reply: refusal("stale", `#${task.id} was already handed over to ${current.to} at ${current.at}`) };
 	const back = links.find((link) => knows(task.returned, link, at));
 	if (back) return { reply: refusal("stale", `${back} came back to #${task.id} after this receipt of ${at}`) };
-	return written(state, { ...bare(task), status: "completed", handedOver: { to: links.join(" "), receipt, line, at } });
+	const sent: Task = { ...bare(task), status: "completed", handedOver: { to: links.join(" "), receipt, line, at } };
+	const next = replaceTask(state, sent);
+	return { reply: { ...replyOf(sent, true), unsettled: unsettled(sent), released: released(state.tasks, next.tasks) }, next };
 }
 
 export function reopen(state: TaskState, input: { item: string; link: string; reason: string; at: string }): Outcome<TodoReply> {
@@ -109,10 +122,11 @@ export function reopen(state: TaskState, input: { item: string; link: string; re
 	const current = handedOver(task);
 	if (!current && !isOpen(task)) return closed(task);
 	if (knows(task.returned, link, at)) return kept(task);
-	const returned = [...(task.returned ?? []), { link, reason, at }];
+	const noted: Task = { ...withLandings(task, link, at), returned: [...(task.returned ?? []), { link, reason, at }] };
 	// A return from an earlier hand-over changes nothing now, but must still refuse a receipt that is on its way.
 	const earlier = current && (at < current.at || !holdsLink(linksOf(current.to) ?? [], link));
-	return written(state, earlier ? { ...task, returned } : { ...bare(task), status: "in_progress", returned });
+	const back: Task = earlier ? noted : { ...bare(noted), status: "in_progress" };
+	return { reply: replyOf(back, true), next: replaceTask(state, back) };
 }
 
 /** The link of origin is the identity: a todo made from it, even one deleted since, is never made again. */
@@ -123,25 +137,30 @@ export function followUp(state: TaskState, input: { links: string[]; subject: st
 	return { reply: replyOf(task, true), next: { ...state, tasks: [...state.tasks, task], nextId: state.nextId + 1 } };
 }
 
-/** What `link` stood for has happened: drop it from every open wait, and mark the todos handed over to it, whose dependents may then start. */
-export function settle(state: TaskState, input: { link: string; line: string; at: string }): Outcome<SettleReply> {
-	const { link, line, at } = input;
+/**
+ * What `link` stood for has happened: drop it from every open wait, and record it on the todos handed over to it, whose dependents may
+ * then start. The todo it belongs to, `item`, records it in any case, because its receipt may still be on its way.
+ */
+export function settle(state: TaskState, input: { item?: string; link: string; line: string; at: string }): Outcome<SettleReply> {
+	const { item, link, line, at } = input;
+	const owner = item === undefined ? undefined : find(state, item);
+	if (owner && "ok" in owner) return { reply: owner };
 	const cleared: SettleReply["cleared"] = [];
 	const tasks = state.tasks.map((task): Task => {
-		const settled = [...(task.settled ?? []), { link, line, at }];
-		if (holdsDependents(task) && holdsLink(linksOf(task.handedOver!.to)!, link) && !task.settled?.some((s) => sameLink(s.link, link))) return { ...task, settled };
-		const waitsOn = task.metadata?.waitsOn;
-		const waits = isOpen(task) ? linksOf(waitsOn) : undefined;
-		if (!waits || !holdsLink(waits, link)) return task;
+		const waitsOn = isOpen(task) ? task.metadata?.waitsOn : undefined;
+		const waits = holdsLink(linksOf(waitsOn) ?? [], link);
+		const to = linksOf(handedOver(task)?.to) ?? [];
+		const carries = holdsLink(to, link) || (task === owner && (isOpen(task) || to.length > 0));
+		if (!(waits || carries) || knows(task.returned, link, at)) return task;
+		const next = knows(task.settled, link, at) ? task : withLandings(task, link, at, [{ link, line, at }]);
+		if (!waits) return next;
 		const left = (waitsOn as string).trim().split(/\s+/).filter((token) => !sameLink(spell(token), link)).join(" ");
-		const { waitsOn: _done, ...others } = task.metadata!;
+		const { metadata: before, ...rest } = next;
+		const { waitsOn: _done, ...others } = before!;
 		const metadata = { ...others, ...(left && { waitsOn: left }) };
-		const { metadata: _before, ...rest } = task;
 		cleared.push({ ...row(task), ...(left && { waitsOn: left }), ...(typeof others.until === "string" && { until: others.until }) });
-		return { ...rest, ...(Object.keys(metadata).length && { metadata }), settled };
+		return { ...rest, ...(Object.keys(metadata).length && { metadata }) };
 	});
 	if (tasks.every((task, i) => task === state.tasks[i])) return { reply: { ok: true, changed: false, cleared: [], released: [] } };
-	const free = (task: Task) => !tasks.some((t) => task.blockedBy?.includes(t.id) && (isOpen(t) || holdsDependents(t)));
-	const released = tasks.filter((task) => heldBy(task, state.tasks).length && free(task)).map(row);
-	return { reply: { ok: true, changed: true, cleared, released }, next: { ...state, tasks } };
+	return { reply: { ok: true, changed: true, cleared, released: released(state.tasks, tasks) }, next: { ...state, tasks } };
 }

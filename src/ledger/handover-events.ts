@@ -69,7 +69,7 @@ const EVENTS: Record<string, (req: Request) => Step> = {
 		return (state) => followUp(state, input);
 	},
 	"todo:settle": (req) => {
-		const input = { link: oneLink(req), line: line(req, "line"), at: instant(req) };
+		const input = { ...(req.item !== undefined && { item: line(req, "item") }), link: oneLink(req), line: line(req, "line"), at: instant(req) };
 		return (state) => settle(state, input);
 	},
 };
