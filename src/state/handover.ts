@@ -115,8 +115,8 @@ export function handOver(state: TaskState, input: { item: string; links: string[
 	if (!current && !isOpen(task)) return closed(task);
 	if (current && at <= current.at) return sameLinks(linksOf(current.to) ?? [], links) ? { reply: { ...replyOf(task, false), unsettled: unsettled(task), released: [] } }
 		: { reply: refusal("stale", `#${task.id} was already handed over to ${current.to} at ${current.at}`) };
-	const back = links.find((link) => knows(task.returned, link, at));
-	if (back) return { reply: refusal("stale", `${back} came back to #${task.id} after this receipt of ${at}`) };
+	const back = task.returned?.find((r) => at <= r.at);
+	if (back) return { reply: refusal("stale", `${back.link} came back to #${task.id} after this receipt of ${at}`) };
 	const sent: Task = { ...bare(task), status: "completed", handedOver: { to: links.join(" "), receipt, line, at } };
 	const next = replaceTask(state, sent);
 	return { reply: { ...replyOf(sent, true), unsettled: unsettled(sent), released: released(state.tasks, next.tasks) }, next };
@@ -130,9 +130,8 @@ export function reopen(state: TaskState, input: { item: string; link: string; re
 	if (!current && !isOpen(task)) return closed(task);
 	if (knows(task.returned, link, at)) return kept(task);
 	const noted: Task = { ...withLandings(task, link, at), returned: [...(task.returned ?? []), { link, reason, at }] };
-	// A return from an earlier hand-over changes nothing now, but must still refuse a receipt that is on its way.
-	const earlier = current && (at < current.at || !holdsLink(linksOf(current.to) ?? [], link));
-	const back: Task = earlier ? noted : { ...bare(noted), status: "in_progress" };
+	// A return dated before the hand-over changes nothing now, but must still refuse a receipt that is on its way. The time alone decides: a link that `to` does not name may have a receipt on its way too.
+	const back: Task = current && at < current.at ? noted : { ...bare(noted), status: "in_progress" };
 	return { reply: replyOf(back, true), next: replaceTask(state, back) };
 }
 

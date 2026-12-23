@@ -133,14 +133,14 @@ test("returned: exactly that todo reopens in progress with the reason, and a rep
 	assert.match(text(await h.call({ action: "get", id: 1 })), /returned: car:a1b2c3d0+ gate red: api \(2026-12-23T10:05/);
 });
 
-test("after a return, a late receipt is told apart by the car, and a new trip of the same car by its time", async () => {
+test("after a return, the time alone tells a late receipt from a new trip, whatever car it names", async () => {
 	const h = await start();
 	await handOver(h);
 	await reopen(h);
 	await unchanged(h, () => handOver(h), "stale");
 	await unchanged(h, () => handOver(h, { to: `${B} car:a1b2c3d`, at: at(4) }), "stale");
-	// The repaired car is another car, whatever the clocks say.
-	assert.equal((await handOver(h, { to: B, at: at(2) })).changed, true);
+	await unchanged(h, () => handOver(h, { to: B, at: at(2) }), "stale");
+	assert.equal((await handOver(h, { to: B, at: at(6) })).changed, true);
 	await reopen(h, { link: B, at: at(6) });
 	// The same head sent again starts a new trip.
 	assert.equal((await handOver(h, { at: at(7) })).changed, true);
@@ -186,16 +186,27 @@ test("two cars of one todo that both come back leave two reasons", async () => {
 	assert.deepEqual(tasks(h)[0].returned!.map(r => r.reason), ["gate red: api", "conflict in api.ts"]);
 });
 
-test("a return for an earlier hand-over is kept, and the todo stays handed over", async () => {
+test("a return dated before the current hand-over is kept, and the todo stays handed over", async () => {
 	const h = await start();
 	await handOver(h, { to: B, at: at(3) });
-	for (const old of [{ link: A, at: at(5) }, { link: B, at: at(2) }]) {
+	for (const old of [{ link: A, at: at(1) }, { link: B, at: at(2) }]) {
 		assert.deepEqual(await reopen(h, old), { ok: true, changed: true, id: 1, uid: uid(h), status: "completed" });
 		assert.equal(tasks(h)[0].handedOver!.to, B);
 	}
 	await reopen(h, { link: B, at: at(6) });
 	// The receipt of the first car was on its way all along.
 	await unchanged(h, () => handOver(h, { at: at(1) }), "stale");
+});
+
+test("a second car joins the todo: its return reopens it, whichever receipt is late or repeated", async () => {
+	const first = { at: at(1) }, both = { to: `${A} ${B}`, at: at(2) }, back = { link: B, at: at(3) };
+	type Step = (h: Awaited<ReturnType<typeof start>>) => Promise<unknown>;
+	const one: Step = h => handOver(h, first), two: Step = h => handOver(h, both), returned: Step = h => reopen(h, back);
+	for (const steps of [[one, two, returned, one], [one, returned, two], [two, returned, one], [returned, one, two]]) {
+		const h = await start();
+		for (const step of steps) await step(h);
+		assert.deepEqual([tasks(h)[0].status, tasks(h)[0].handedOver], ["in_progress", undefined]);
+	}
 });
 
 test("a todo completed on its own or deleted is neither handed over nor reopened", async () => {
@@ -365,8 +376,12 @@ test("in whatever order and however often they arrive, receipts, returns and lan
 		const events: Send[] = [], trips = 1 + random(3);
 		let minute = 0, name = 0, cars = Array.from({ length: 1 + random(2) }, () => `car:${String(++name).padStart(8, "0")}`);
 		for (let trip = 1; trip <= trips; trip++) {
-			const links = cars, receipt = at(++minute);
-			events.push(s => handOver_(s, { item, links, receipt: "r", line: "l", at: receipt }));
+			// A later car of the same todo makes a second hand-over, with all of them.
+			for (let grow = random(3) ? 1 : 2; grow; grow--) {
+				const links = cars, receipt = at(++minute);
+				events.push(s => handOver_(s, { item, links, receipt: "r", line: "l", at: receipt }));
+				if (grow > 1) cars = [...cars, `car:${String(++name).padStart(8, "0")}`];
+			}
 			for (const link of cars) if (random(2)) { const when = at(++minute); events.push(s => settle_(s, { item, link, line: "l", at: when })); }
 			if (trip === trips && random(2)) break;
 			const back = cars[random(cars.length)], when = at(++minute);

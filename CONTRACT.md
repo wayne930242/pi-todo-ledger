@@ -567,13 +567,14 @@ Text is folded to one line and cut at 500 characters.
 | Event | What it writes |
 | --- | --- |
 | `todo:hand-over` | An open todo becomes `completed` with `handedOver`, and its wait ends. The check, its verdicts and `evidence` stay as they were: the receipt is in `handedOver.receipt`, because an evidence entry would have to claim `pass` or `fail`. |
-| `todo:reopen` | Adds the link and the reason to `returned`. The todo becomes `in_progress`, without `handedOver` and without a wait, if it is open or was handed over to that link. See [Order of arrival](#order-of-arrival) for a return that does not reopen it. |
+| `todo:reopen` | Adds the link and the reason to `returned`. The todo becomes `in_progress`, without `handedOver` and without a wait, unless it was handed over again after the return. See [Order of arrival](#order-of-arrival). |
 | `todo:settle` | Removes the link from every open todo whose `waitsOn` is a list of links, and adds `settled` there. Other links, prose and `until` stay. A todo handed over to the link also gets `settled`, and so does the todo named in `item`, even before its hand-over. |
 | `todo:follow-up` | One `pending` todo with the lines as its description and the links as `source`. |
 
 Each write appends one journal entry and emits one `todo:changed`.
 A refusal writes nothing.
 `released` lists the todos that this write lets go on: open, with no wait left and nothing that blocks them.
+It can name the todo in `item` itself, when that one waited on its own car: leave it out before you wake anyone.
 These events record what has already happened, so namespace validators and change guards are not asked, and neither is the [completion gate](#branch-binding-metadataboundbranch).
 [`todo:phase`](#branch-state-and-cleanup) reports a handed-over todo as `completable` with nothing missing.
 A close guard or reminder that keeps its own reading of a check should skip a `completed` task that has `handedOver`.
@@ -593,16 +594,17 @@ The extension must send `todo:settle` for every landing, including one without f
 
 #### Order of arrival
 
-Receipts, returns and landings can reach the ledger in any order, and the todo ends the same if the extension keeps two rules:
+Receipts, returns and landings can reach the ledger in any order, and the todo ends the same if the extension keeps three rules:
 
 - Hand a todo over when the last of its cars is received, with all of them in `to`. A later hand-over replaces the one before.
 - Name the todo that sent the car as `item` in every `todo:settle`.
+- Send one `todo:reopen` for each trip of a car. A second one for a car that has already come back, such as when it is dropped later, would reopen the todo that a repaired car has closed since.
 
 This is what the ledger does with a message that arrives early or late:
 
 - **A landing before its hand-over** is kept on the todo that `item` names, and the hand-over counts it. Without `item` it is lost. The hand-over's reply lists in `unsettled` the links with no landing on record: if one of them has landed, send its `todo:settle` again.
-- **A return before its receipt** is kept on the open todo, and the late receipt is then `stale`. A receipt dated after the return is a new trip of the car and is accepted.
-- **A return for an earlier hand-over**, dated before the current one or for a link that it does not name, is kept too, but the todo stays handed over. Read `status` in the reply to see which case it was.
+- **A return before its receipt** is kept on the open todo, and the late receipt is then `stale`, whatever links it names. A receipt dated after the return is a new trip and is accepted.
+- **A return dated before the current hand-over** is kept too, but the todo stays handed over. Read `status` in the reply to see which case it was.
 - **A landing dated before a return of the same link** changes nothing on the todo that has the return. A return likewise removes an earlier landing, so the next trip of the same car starts unsettled.
 - **At the same instant** a return comes after the receipt and the landing.
 
@@ -610,7 +612,7 @@ When `todo:settle` names a todo that is `moved` or `unknown`, send it to the ses
 
 #### Repeats
 
-A repeated request returns `{ ok: true, changed: false }` and writes nothing.
+A repeated request writes nothing and returns `{ ok: true, changed: false }`, unless the todo has moved on: then a receipt is `stale` after a return, and a return is `closed` once the todo is completed on its own.
 
 - **Hand-over:** the same links again, at the same or an earlier `at`, change nothing. Different links at an earlier `at` are `stale`.
 - **Reopen** and **settle:** a link whose return or landing is already recorded at the same or a later `at` changes nothing.
@@ -619,11 +621,11 @@ A repeated request returns `{ ok: true, changed: false }` and writes nothing.
 | `code` | Meaning |
 | --- | --- |
 | `invalid` | The request is malformed; repeating it cannot help. |
-| `blocked` | The ledger cannot write now: a rotation is pending, another process owns the journal, the session ended, the request came from inside a guard, the append failed, or `at` is more than five minutes ahead of this machine's clock. Ask again later. If another process has written to the journal since this one read it, this pi must reopen the session first. |
+| `blocked` | The ledger cannot write now: a rotation is pending, another process owns the journal, the session ended, the request came from inside a guard, the append failed, or `at` is more than five minutes ahead of this machine's clock. Ask again later. The reason can also be that the journal is not as this process left it: another pi wrote to it, or its last line was cut by a crash. Asking again at once does not help then; the next entry this session writes, or opening the session again, may. |
 | `unknown` | No such todo on this branch, or it was deleted. |
 | `moved` | The todo moved to the session in `movedTo`; ask there. |
 | `closed` | To hand over or reopen: the todo was completed without a hand-over. |
-| `stale` | To hand over: the todo already records a later hand-over, or a later return of one of the links. |
+| `stale` | To hand over: the todo already records a later hand-over, or a later return. |
 
 Imports, moves and session rotation carry all four fields.
 Ledger 0.22.2 and earlier read a handed-over todo as `completed` and keep the fields on later edits, but show its dependents as free and cannot reopen it.
