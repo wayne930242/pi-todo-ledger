@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -524,6 +524,44 @@ test("on disk: a second pi on the same file writes nothing; reload keeps the han
 	assert.equal(tasks(again)[0].handedOver!.to, A);
 	await unchanged(again, () => handOver(again));
 	assert.equal((await reopen(again)).status, "in_progress");
+	await again.fire("session_shutdown");
+});
+
+test("on disk: an idle pi that another pi has overtaken on the same file writes nothing", async () => {
+	const idle = loadMove();
+	await idle.fire("session_start");
+	await idle.call({ action: "create", subject: "Ship it" });
+	const file = idle.manager.getSessionFile()!, item = uid(idle);
+	const other = SessionManager.open(file);
+	other.appendCustomEntry("todo/v1", { v: 1, sessionId: idle.sessionId, tasks: [...tasks(idle), { id: 2, subject: "Added meanwhile", status: "pending" }], nextId: 3 });
+	other.appendMessage({ role: "user", content: "go on", timestamp: Date.now() });
+	const bytes = readFileSync(file);
+	for (const ask of [handOver, reopen, settle, followUp]) {
+		const refused = await ask(idle, { item });
+		assert.deepEqual([refused.ok, refused.code], [false, "blocked"]);
+		assert.match(refused.refusal!, /differs from this writer/);
+	}
+	assert.deepEqual(readFileSync(file), bytes);
+	await idle.fire("session_shutdown");
+	const again = loadMove({ manager: SessionManager.open(file) });
+	await again.fire("session_start");
+	assert.equal((await handOver(again)).changed, true);
+	assert.deepEqual(tasks(again).map(t => t.status), ["completed", "pending"]);
+	await again.fire("session_shutdown");
+});
+
+test("on disk: a session that has not written its first message yet can still record a receipt", async () => {
+	const h = loadMove({ fresh: true });
+	await h.fire("session_start");
+	await h.call({ action: "create", subject: "Ship it" });
+	assert.equal(existsSync(h.manager.getSessionFile()!), false);
+	assert.equal((await handOver(h)).changed, true);
+	h.manager.appendMessage({ role: "user", content: "start", timestamp: Date.now() });
+	assert.equal((await reopen(h)).changed, true);
+	await h.fire("session_shutdown");
+	const again = loadMove({ manager: SessionManager.open(h.manager.getSessionFile()!) });
+	await again.fire("session_start");
+	assert.equal(tasks(again)[0].status, "in_progress");
 	await again.fire("session_shutdown");
 });
 

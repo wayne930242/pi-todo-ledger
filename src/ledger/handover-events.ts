@@ -3,6 +3,7 @@
  * `todo:reopen`, `todo:follow-up` and `todo:settle`. Each records something that already happened, so change guards and namespace
  * validators are not asked, no check is judged, and a repeat writes nothing.
  */
+import { existsSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { followUp, handOver, linksOf, type Outcome, type Refusal, refusal, reopen, settle, type SettleReply, type TodoReply } from "../state/handover.ts";
 import { listOnBranch } from "../state/replay.ts";
@@ -15,6 +16,7 @@ import { CONTRACT_VERSION } from "./contract.ts";
 import { blockedWrite, writeNow } from "./finish-call.ts";
 import { runningGuard } from "./guards.ts";
 import { dropRollups, writeRollup } from "./rollup.ts";
+import { TransferJournal } from "./transfer-journal.ts";
 import type { TransferWriters } from "./transfer-writers.ts";
 
 export type HandoverReply = TodoReply | Refusal;
@@ -104,9 +106,11 @@ export function registerHandoverEvents(pi: ExtensionAPI, writers: TransferWriter
 				if (!current()) return refusal("blocked", "the session ended first");
 				const held = blockedWrite(id);
 				if (held) return refusal("blocked", held);
-				// Nobody typed this write, so an idle second pi on the same file must not fork the branch of the one in use.
+				// Nobody typed this write, so an idle second pi on the same file must not fork the branch of the one in use, even after that
+				// one has gone: what this pi remembers must end where the file does. A journal not yet written has only a claim to check.
 				const journal = ctx.sessionManager.getSessionFile?.();
-				if (journal) writers.claim(id, journal);
+				if (journal && existsSync(journal)) new TransferJournal(ctx.sessionManager, writers).checkCurrent();
+				else if (journal) writers.claim(id, journal);
 				const before = listOnBranch(ctx);
 				const { reply, next } = step(before);
 				if (!next) return reply;
