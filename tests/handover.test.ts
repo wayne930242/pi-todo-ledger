@@ -7,7 +7,9 @@ import { SessionManager, type ExtensionAPI, type ExtensionCommandContext, type E
 import { Compile } from "typebox/compile";
 import { replayLedger } from "../src/ledger/delta.ts";
 import { isSnapshotV1, TODO_V1_SCHEMA } from "../src/ledger/schema.ts";
+import { handOver as handOver_, heldBy, type Outcome, reopen as reopen_, settle as settle_, type SettleReply, type TodoReply } from "../src/state/handover.ts";
 import { withSessionLock } from "../src/state/session-lock.ts";
+import type { TaskState } from "../src/state/state.ts";
 import { getState } from "../src/state/store.ts";
 import { registerTodosCommand, setActiveRenderSession } from "../src/todo.ts";
 import { TodoOverlay } from "../src/todo-overlay.ts";
@@ -28,7 +30,7 @@ after(() => {
 const A = `car:${"a1b2c3d".padEnd(40, "0")}`, B = `car:${"b1b2c3d".padEnd(40, "0")}`;
 const at = (minute: number) => `2026-12-23T10:${String(minute).padStart(2, "0")}:00.000Z`;
 interface Reply { ok: boolean; changed?: boolean; code?: string; refusal?: string; movedTo?: string; id?: number; uid?: string; status?: string;
-	cleared?: Array<{ id: number; uid?: string; waitsOn?: string; until?: string }>; released?: Array<{ id: number; uid?: string }> }
+	unsettled?: string[]; cleared?: Array<{ id: number; uid?: string; waitsOn?: string; until?: string }>; released?: Array<{ id: number; uid?: string }> }
 
 const tasks = (h: Harness) => snapshots([...h.ctx.sessionManager.getBranch()]).at(-1)!.tasks as unknown as Task[];
 const writes = (h: Harness) => snapshots([...h.ctx.sessionManager.getBranch()]).length;
@@ -78,7 +80,7 @@ test("received: a todo completes as handed over, with its check unjudged, no pas
 	const before = tasks(h)[0];
 	const events = h.events("todo:changed").length;
 	const reply = await handOver(h, { to: A.toUpperCase().replace("CAR", "car") });
-	assert.deepEqual(reply, { ok: true, changed: true, id: 1, uid: before.uid, status: "completed" });
+	assert.deepEqual(reply, { ok: true, changed: true, id: 1, uid: before.uid, status: "completed", unsettled: [A], released: [] });
 	const { metadata: _wait, ...rest } = before;
 	assert.deepEqual(tasks(h)[0], { ...rest, status: "completed",
 		handedOver: { to: A, receipt: "notice 12: received", line: "train 1224ha, car a1b2c3d", at: at(1) } });
@@ -235,6 +237,129 @@ test("landed: a hand-over holds its dependents until every link of it is settled
 	await unchanged(h, () => settle(h, { link: B }));
 });
 
+/** #1 is the todo the cars belong to, #2 the one that needs them landed. */
+async function withDependent(h?: Harness) {
+	h ??= await start([{ subject: "Ship it" }]);
+	await h.call({ action: "create", subject: "Needs the change", blockedBy: [1] });
+	const item = uid(h), needs = { id: 2, uid: uid(h, 2) };
+	const held = async () => /not landed|\[(?:pending|in_progress)\] #1/.test(text(await h.call({ action: "list" })));
+	return { h, item, needs, held };
+}
+
+test("a landing before the hand-over counts: of one car of two, of the only car, and after another car came back", async () => {
+	const a = await withDependent();
+	assert.deepEqual(await settle(a.h, { item: a.item, at: at(2) }), { ok: true, changed: true, cleared: [], released: [] });
+	const sent = await handOver(a.h, { to: `${A} ${B}`, at: at(3) });
+	assert.deepEqual([sent.unsettled, sent.released], [[B], []]);
+	assert.deepEqual((await unchanged(a.h, () => handOver(a.h, { to: `${A} ${B}`, at: at(3) }))).unsettled, [B], "a repeat still says what is missing");
+	assert.equal(await a.held(), true);
+	assert.deepEqual((await settle(a.h, { item: a.item, link: B })).released, [a.needs]);
+	assert.equal(await a.held(), false);
+
+	const b = await withDependent(), A2 = `car:${"a2".padEnd(40, "0")}`;
+	await handOver(b.h, { to: `${A} ${B}` });
+	await reopen(b.h);
+	await settle(b.h, { item: b.item, link: B, at: at(6) });
+	assert.deepEqual((await handOver(b.h, { to: `${A2} ${B}`, at: at(7) })).unsettled, [A2]);
+	assert.deepEqual((await settle(b.h, { item: b.item, link: A2 })).released, [b.needs]);
+	assert.equal(await b.held(), false);
+
+	const c = await withDependent();
+	await settle(c.h, { item: c.item });
+	await unchanged(c.h, () => settle(c.h, { item: c.item }));
+	const late = await handOver(c.h);
+	assert.deepEqual([late.status, late.unsettled, late.released], ["completed", [], [c.needs]], "the receipt itself frees them");
+	assert.equal(await c.held(), false);
+});
+
+test("a landing for a todo that moved names its new session, and frees the dependent there", async () => {
+	const h = loadMove(), pool = loadMove();
+	for (const s of [h, pool]) await s.fire("session_start");
+	await h.call({ action: "create", subject: "Ship it" });
+	const { item, needs } = await withDependent(h);
+	await h.call({ action: "create", subject: "Stays", waitsOn: A });
+	await handOver(h);
+	const moved = await h.call({ action: "move", ids: [1, 2], to: pool.sessionId });
+	assert.equal((await unchanged(h, () => settle(h, { item }), "moved")).movedTo, pool.sessionId);
+	assert.deepEqual((await settle(h)).released, [{ id: 3, uid: uid(h, 3) }], "without the todo it settles what is here");
+	await pool.call({ action: "import", append: true, path: (moved.details as { movePath: string }).movePath });
+	assert.deepEqual((await settle(pool, { item })).released, [needs]);
+	for (const s of [h, pool]) await s.fire("session_shutdown");
+});
+
+test("a landing that names no todo here is refused; one whose todo was closed on its own still settles the rest", async () => {
+	const h = await start([{ subject: "Done" }, { subject: "Waits", waitsOn: A }]);
+	await h.call({ action: "update", id: 1, status: "completed" });
+	const done = tasks(h)[0];
+	await unchanged(h, () => settle(h, { item: "t_aaaaaaaaaa" }), "unknown");
+	assert.deepEqual((await settle(h, { item: done.uid })).cleared, [{ id: 2, uid: uid(h, 2) }]);
+	assert.deepEqual(tasks(h)[0], done);
+});
+
+test("released names only what can go on: not a dependent that still waits, but that one once its wait ends", async () => {
+	const h = await start([{ subject: "Ship it" }]);
+	await h.call({ action: "create", tasks: [{ subject: "Waits on B too", blockedBy: [1], waitsOn: B }, { subject: "Has a deadline", blockedBy: [1], until: "2099-12-01" }] });
+	await handOver(h);
+	assert.deepEqual((await settle(h)).released, []);
+	assert.deepEqual((await settle(h, { link: B })).released, [{ id: 2, uid: uid(h, 2) }]);
+});
+
+test("landed, returned and sent again: the second trip of the same car starts unsettled", async () => {
+	const { h, item, needs, held } = await withDependent();
+	await handOver(h);
+	await settle(h, { item, at: at(3) });
+	await reopen(h, { reason: "reverted" });
+	const again = await handOver(h, { at: at(7) });
+	assert.deepEqual([again.unsettled, again.released], [[A], []]);
+	await unchanged(h, () => settle(h, { item, at: at(3) }));
+	assert.equal(await held(), true);
+	assert.deepEqual((await settle(h, { item })).released, [needs]);
+});
+
+test("in whatever order and however often they arrive, receipts, returns and landings end in the same list", () => {
+	let seed = 7;
+	const random = (below: number) => (seed = (seed * 48271) % 2147483647) % below;
+	const shuffled = <T>(list: T[]) => list.map(v => [random(1e6), v] as const).sort((x, y) => x[0] - y[0]).map(([, v]) => v);
+	type Send = (state: TaskState) => Outcome<TodoReply> | Outcome<SettleReply>;
+	const item = "t_aaaaaaaaaa", first: TaskState = { nextId: 3, tasks: [
+		{ id: 1, uid: item, subject: "Ship it", status: "in_progress", metadata: { waitsOn: A } }, { id: 2, uid: "t_bbbbbbbbbb", subject: "Needs it", status: "pending", blockedBy: [1] }] };
+	const seen = { completed: 0, in_progress: 0, held: 0 };
+	for (let round = 0; round < 400; round++) {
+		// Up to three trips. Each hands over every car that is out; some cars land, and all but the last trip end with a return.
+		const events: Send[] = [], trips = 1 + random(3);
+		let minute = 0, name = 0, cars = Array.from({ length: 1 + random(2) }, () => `car:${String(++name).padStart(8, "0")}`);
+		for (let trip = 1; trip <= trips; trip++) {
+			const links = cars, receipt = at(++minute);
+			events.push(s => handOver_(s, { item, links, receipt: "r", line: "l", at: receipt }));
+			for (const link of cars) if (random(2)) { const when = at(++minute); events.push(s => settle_(s, { item, link, line: "l", at: when })); }
+			if (trip === trips && random(2)) break;
+			const back = cars[random(cars.length)], when = at(++minute);
+			events.push(s => reopen_(s, { item, link: back, reason: "red", at: when }));
+			// The same head again, or a repaired one.
+			if (random(2)) cars = cars.map(car => (car === back ? `car:${String(++name).padStart(8, "0")}` : car));
+		}
+		const run = (order: Send[]) => {
+			let state = first;
+			const released = new Set<number>();
+			for (const send of order) {
+				const { reply, next } = send(state);
+				if (next) state = next;
+				if ("released" in reply) for (const { id } of reply.released) released.add(id);
+			}
+			const [{ status, metadata, handedOver, returned = [], settled = [] }, needs] = state.tasks;
+			const last = Object.fromEntries([...returned].sort((x, y) => (x.at < y.at ? -1 : 1)).map(r => [r.link, r.at]));
+			const held = heldBy(needs, state.tasks).length > 0;
+			if (status === "completed" && !held) assert.ok(released.has(2), "the dependent was named as released");
+			return { status, metadata, handedOver, held, last: Object.entries(last).sort(), settled: settled.map(s => `${s.link} ${s.at}`).sort() };
+		};
+		const expected = run(events);
+		seen[expected.status as "completed"]++;
+		if (expected.held) seen.held++;
+		for (let i = 0; i < 8; i++) assert.deepEqual(run(shuffled([...events, ...events])), expected, `round ${round}`);
+	}
+	assert.ok(Object.values(seen).every(n => n > 40), JSON.stringify(seen));
+});
+
 test("landed: the satisfied part of each wait goes, and the reply and the todo say so", async () => {
 	const h = await start([
 		{ subject: "One link", waitsOn: "car:a1b2c3d" },
@@ -246,7 +371,7 @@ test("landed: the satisfied part of each wait goes, and the reply and the todo s
 	]);
 	const before = tasks(h);
 	const reply = await settle(h);
-	assert.deepEqual(reply, { ok: true, changed: true, released: [], cleared: [
+	assert.deepEqual(reply, { ok: true, changed: true, released: [{ id: 1, uid: uid(h, 1) }], cleared: [
 		{ id: 1, uid: uid(h, 1) },
 		{ id: 2, uid: uid(h, 2), waitsOn: "todo:t_k7wrx2jzfq" },
 		{ id: 3, uid: uid(h, 3), until: "2099-12-01T09:00:00Z" },
