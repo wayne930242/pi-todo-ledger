@@ -400,7 +400,7 @@ export class TodoOverlay {
 		const boundIds = new Set([...bound.values()].flatMap((h) => h.runs.map((r) => r.id)));
 		const others = [...(live?.values() ?? [])].filter((r) => !boundIds.has(r.id));
 
-		const plan = planView(overlayTasks);
+		const plan = planView(overlayTasks, snapshot.tasks);
 		// Keep completed rows in their old slots; fill open slots in display order before budgeting.
 		let nextOpen = 0;
 		const tasks = overlayTasks.map((t) =>
@@ -559,6 +559,7 @@ export class TodoOverlay {
 				? {
 						depth: 0,
 						graph: row.graph,
+						held: row.held,
 						otherBlockers: (task.blockedBy ?? []).filter((id) => openIds.has(id)),
 					}
 				: undefined;

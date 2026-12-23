@@ -1,3 +1,4 @@
+import { heldBy } from "../state/handover.ts";
 import { bySavedOrder, isOpen } from "../state/list-order.ts";
 import { isGraph, type Task, type TaskStatus } from "../tool/types.ts";
 
@@ -5,6 +6,8 @@ export interface PlanRow {
 	depth: number;
 	graph?: Task["graph"];
 	otherBlockers: number[];
+	/** Closed blockers whose work another owner holds: the row waits on them too. */
+	held: number[];
 	/** A cross-edge interrupted the displayed branch; identify the parent explicitly. */
 	resumeParent?: number;
 }
@@ -19,8 +22,11 @@ export function listView(tasks: readonly Task[], status?: TaskStatus, includeDel
 	return { positioned, shown };
 }
 
-/** Read-only projection shared by the widget and /todos. Edges to finished work don't indent a row. */
-export function planView(tasks: readonly Task[]) {
+/**
+ * Read-only projection shared by the widget and /todos. Edges to finished work don't indent a row.
+ * `all` is the whole list, where `tasks` leaves out rows that hold others back.
+ */
+export function planView(tasks: readonly Task[], all: readonly Task[] = tasks) {
 	const open = tasks.filter(isOpen).sort(bySavedOrder);
 	const positioned = open.some(hasPosition);
 	const graph = open[0]?.graph;
@@ -72,7 +78,7 @@ export function planView(tasks: readonly Task[]) {
 			const depth = parent ? parent.depth + 1 : 0;
 			const resumeParent = parent && ancestry[depth - 1] !== deps[0] ? deps[0] : undefined;
 			rows.set(task.id, {
-				depth, otherBlockers: deps.slice(1), resumeParent,
+				depth, otherBlockers: deps.slice(1), held: heldBy(task, all), resumeParent,
 				graph: !depth && !sharedGraph && isGraph(task.graph) ? task.graph : undefined,
 			});
 			if (resumeParent !== undefined) ancestry.length = 0;

@@ -19,6 +19,7 @@ function row(task: Task, subject: boolean): DisplayRow {
 	if (uid !== undefined) result.uid = uid;
 	if (subject) result.subject = task.subject;
 	if (moved) result.moved = { to: moved.to };
+	if (status === "completed" && task.handedOver) result.handedOver = { line: task.handedOver.line };
 	// Keep the original time, not a localized label: the wait can expire between renders.
 	if ((status === "pending" || status === "in_progress") && metadata) {
 		const { waitsOn, until } = metadata;

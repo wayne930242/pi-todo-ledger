@@ -9,7 +9,7 @@ import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import { displayDetails } from "../tool/display-details.ts";
 import type { DisplayDetails, Task, TaskAction, TaskDetails, TaskMutationParams, TaskStatus } from "../tool/types.ts";
 import type { PlanRow } from "./plan.ts";
-import { uidSuffix, waitingLabel } from "./task-labels.ts";
+import { handoverLabel, heldLabel, uidSuffix, waitingLabel } from "./task-labels.ts";
 
 // Re-export so legacy import paths (todo.ts, tests) continue to resolve;
 // the canonical definition lives in the i18n bridge.
@@ -78,11 +78,12 @@ export function overlayStatusGlyph(status: TaskStatus, theme: Theme): string {
  */
 export function formatPlanTaskLine(t: Task, theme: Theme, showId: boolean, row?: PlanRow): string {
 	const wait = waitingLabel(t);
-	const glyph = wait ? theme.fg("warning", "⏸") : overlayStatusGlyph(t.status, theme);
+	const handed = handoverLabel(t);
+	const glyph = wait ? theme.fg("warning", "⏸") : handed ? theme.fg("success", "⇢") : overlayStatusGlyph(t.status, theme);
 	const subjectColor =
 		t.status === "in_progress" ? "accent" : t.status === "completed" || t.status === "deleted" ? "muted" : "text";
 	let subject = theme.fg(subjectColor, sanitizeTerminalText(t.subject));
-	if (t.status === "completed" || t.status === "deleted") {
+	if ((t.status === "completed" && !handed) || t.status === "deleted") {
 		subject = theme.strikethrough(subject);
 	}
 	let line = `${"  ".repeat(row?.depth ?? 0)}${glyph}`;
@@ -90,6 +91,7 @@ export function formatPlanTaskLine(t: Task, theme: Theme, showId: boolean, row?:
 	line += ` ${subject}`;
 	if (t.owner) line += ` ${theme.fg("muted", `@${sanitizeTerminalText(t.owner)}`)}`;
 	if (wait) line += ` ${theme.fg("muted", wait)}`;
+	if (handed) line += ` ${theme.fg("muted", handed)}`;
 	// An activeForm that only repeats the subject adds nothing.
 	if (t.status === "in_progress" && t.activeForm && t.activeForm.trim() !== t.subject.trim()) {
 		line += ` ${theme.fg("muted", `(${sanitizeTerminalText(t.activeForm)})`)}`;
@@ -98,6 +100,7 @@ export function formatPlanTaskLine(t: Task, theme: Theme, showId: boolean, row?:
 	if (row?.resumeParent !== undefined) line += ` ${theme.fg("dim", `↳ #${row.resumeParent}`)}`;
 	const blockers = row?.otherBlockers ?? t.blockedBy;
 	if (blockers?.length) line += ` ${theme.fg("muted", `⛓ ${blockers.map(id => `#${id}`).join(",")}`)}`;
+	if (row?.held.length) line += ` ${theme.fg("muted", `⛓ ${row.held.map(id => `#${id}`).join(",")} ${heldLabel()}`)}`;
 	// The nested ledger: one rollup of the children launched on the todo, never their todos.
 	const kids = rollupLabel(getActiveRenderSession(), t);
 	if (kids) line += ` ${theme.fg("muted", kids)}`;
@@ -152,8 +155,8 @@ export function renderTodoResult(result: ToolResultView, theme: Theme, isError =
 	const tasks = details && ("partial" in details ? details.rows : details.tasks && details.params && displayDetails(details).rows);
 	if (tasks?.length) {
 		const rows = tasks.map(task => {
-			const wait = waitingLabel(task, "result");
-			const label = task.moved ? `↗ moved → ${sanitizeTerminalText(task.moved.to)}` : wait ? `⏸ ${wait}` : `${STATUS_GLYPH[task.status]} ${formatStatusLabel(task.status)}`;
+			const wait = waitingLabel(task, "result"), handed = handoverLabel(task);
+			const label = task.moved ? `↗ moved → ${sanitizeTerminalText(task.moved.to)}` : wait ? `⏸ ${wait}` : handed ? `⇢ ${handed}` : `${STATUS_GLYPH[task.status]} ${formatStatusLabel(task.status)}`;
 			const subject = task.subject !== undefined ? ` ${sanitizeTerminalText(task.subject)}` : "";
 			return `${theme.fg(wait ? "warning" : STATUS_COLOR[task.status], label)} #${task.id}${subject}${theme.fg("dim", uidSuffix(task))}`;
 		});

@@ -7,6 +7,7 @@ import { SessionManager, type ExtensionAPI, type ExtensionCommandContext, type E
 import { Compile } from "typebox/compile";
 import { replayLedger } from "../src/ledger/delta.ts";
 import { isSnapshotV1, TODO_V1_SCHEMA } from "../src/ledger/schema.ts";
+import { withSessionLock } from "../src/state/session-lock.ts";
 import { getState } from "../src/state/store.ts";
 import { registerTodosCommand, setActiveRenderSession } from "../src/todo.ts";
 import { TodoOverlay } from "../src/todo-overlay.ts";
@@ -29,9 +30,10 @@ const at = (minute: number) => `2026-12-23T10:${String(minute).padStart(2, "0")}
 interface Reply { ok: boolean; changed?: boolean; code?: string; refusal?: string; movedTo?: string; id?: number; uid?: string; status?: string;
 	cleared?: Array<{ id: number; uid?: string; waitsOn?: string; until?: string }>; released?: Array<{ id: number; uid?: string }> }
 
-const tasks = (h: Harness) => snapshots(h.ctx.sessionManager.getBranch()).at(-1)!.tasks as unknown as Task[];
-const writes = (h: Harness) => snapshots(h.ctx.sessionManager.getBranch()).length;
+const tasks = (h: Harness) => snapshots([...h.ctx.sessionManager.getBranch()]).at(-1)!.tasks as unknown as Task[];
+const writes = (h: Harness) => snapshots([...h.ctx.sessionManager.getBranch()]).length;
 const uid = (h: Harness, id = 1) => tasks(h)[id - 1].uid!;
+const itemOf = (h: Harness, fields: Record<string, unknown>) => ("item" in fields ? fields.item : uid(h));
 function emit(h: Harness, event: string, fields: Record<string, unknown>): Promise<Reply> {
 	const req: Record<string, unknown> = { v: 1, sessionId: h.sessionId, ...fields };
 	h.emit(event, req);
@@ -39,9 +41,9 @@ function emit(h: Harness, event: string, fields: Record<string, unknown>): Promi
 	return req.out as Promise<Reply>;
 }
 const handOver = (h: Harness, fields: Record<string, unknown> = {}) =>
-	emit(h, "todo:hand-over", { item: uid(h), to: A, receipt: "notice 12: received", line: "train 1224ha, car a1b2c3d", at: at(1), ...fields });
+	emit(h, "todo:hand-over", { to: A, receipt: "notice 12: received", line: "train 1224ha, car a1b2c3d", at: at(1), ...fields, item: itemOf(h, fields) });
 const reopen = (h: Harness, fields: Record<string, unknown> = {}) =>
-	emit(h, "todo:reopen", { item: uid(h), link: A, reason: "gate red: api", at: at(5), ...fields });
+	emit(h, "todo:reopen", { link: A, reason: "gate red: api", at: at(5), ...fields, item: itemOf(h, fields) });
 const settle = (h: Harness, fields: Record<string, unknown> = {}) =>
 	emit(h, "todo:settle", { link: A, line: "landed 1.68.0 @ 9f9f9f9", at: at(9), ...fields });
 const followUp = (h: Harness, fields: Record<string, unknown> = {}) =>
@@ -62,9 +64,9 @@ async function unchanged(h: Harness, run: () => Promise<Reply>, code?: string) {
 	assert.equal(h.events("todo:changed").length, events, "no event");
 	if (code) {
 		assert.equal(reply.ok, false);
-		assert.equal(reply.code, code, reply.refusal);
+		assert.equal(reply.code, code, reply.refusal ?? "");
 		assert.ok(reply.refusal);
-	} else assert.deepEqual([reply.ok, reply.changed], [true, false], reply.refusal);
+	} else assert.deepEqual([reply.ok, reply.changed], [true, false], reply.refusal ?? "");
 	return reply;
 }
 
@@ -230,7 +232,7 @@ test("landed with then: one new todo with those lines and its link of origin, on
 	assert.deepEqual(reply, { ok: true, changed: true, id: 2, uid: uid(h, 2), status: "pending" });
 	const { uid: id, ...made } = tasks(h)[1];
 	assert.match(id!, /^t_[a-z2-7]{10}$/);
-	assert.deepEqual(made, { id: 2, subject: "After car a1b2c3d", status: "pending", description: "check ws01 runs 1.68.0\nclose MP-1", source: A });
+	assert.deepEqual(made, { id: 2, subject: "After car a1b2c3d", status: "pending", description: "- check ws01 runs 1.68.0\n- close MP-1", source: A });
 	assert.match(text(await h.call({ action: "get", id: 2 })), /source: car:a1b2c3d/);
 	assert.deepEqual(await unchanged(h, () => followUp(h, { link: "car:a1b2c3d", subject: "again" })), { ...reply, changed: false });
 	await h.call({ action: "update", id: 2, status: "completed" });
@@ -249,7 +251,7 @@ test("malformed requests are refused as invalid and write nothing", async () => 
 		await unchanged(h, () => settle(h, { link }), "invalid");
 	}
 	for (const link of links) await unchanged(h, () => followUp(h, { link }), "invalid");
-	for (const when of [undefined, "", "yesterday", "2026-12-23", "2026-12-23T10:00:00", "2099-01-01T00:00:00Z"]) {
+	for (const when of [undefined, "", "yesterday", "2026-12-23", "2026-12-23T10:00:00", "2026-02-30T10:00:00Z", "2099-01-01T00:00:00Z"]) {
 		await unchanged(h, () => handOver(h, { at: when }), "invalid");
 		await unchanged(h, () => reopen(h, { at: when }), "invalid");
 		await unchanged(h, () => settle(h, { at: when }), "invalid");
@@ -284,8 +286,11 @@ test("only the active session answers, once, with the arguments as they stood at
 	req.to = B;
 	await out;
 	assert.equal(tasks(h)[0].handedOver!.to, A);
+	const running = Promise.withResolvers<void>();
+	void withSessionLock(h.sessionId, () => running.promise);
 	const queued = reopen(h);
 	await h.fire("session_shutdown");
+	running.resolve();
 	assert.equal((await queued).code, "blocked");
 	assert.equal(tasks(h)[0].status, "completed");
 	const late = { ...req, out: undefined };
@@ -320,20 +325,20 @@ test("a failed append commits nothing and can be asked again", async () => {
 	assert.equal((await handOver(h)).changed, true);
 });
 
-test("on disk: a second process on the same file writes nothing; reload keeps the hand-over and it reopens", async () => {
+test("on disk: a second pi on the same file writes nothing; reload keeps the hand-over and it reopens", async () => {
 	const h = loadMove();
 	await h.fire("session_start");
 	await h.call({ action: "create", subject: "Ship it" });
 	const file = h.manager.getSessionFile()!;
+	assert.equal((await handOver(h)).changed, true);
 	const copy = loadMove({ manager: SessionManager.open(file) });
 	await copy.fire("session_start");
 	const bytes = readFileSync(file);
-	const refused = await handOver(copy);
+	const refused = await reopen(copy);
 	assert.equal(refused.code, "blocked");
 	assert.match(refused.refusal!, /another live writer/);
 	assert.deepEqual(readFileSync(file), bytes);
 	await copy.fire("session_shutdown");
-	assert.equal((await handOver(h)).changed, true);
 	await h.fire("session_shutdown");
 	const again = loadMove({ manager: SessionManager.open(file) });
 	await again.fire("session_start");

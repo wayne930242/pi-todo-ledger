@@ -1,8 +1,9 @@
 import type { TaskState } from "../state/state.ts";
 import type { Op } from "../state/state-reducer.ts";
 import { deriveBlocks } from "../state/task-graph.ts";
-import { isOpen, resultSuffix } from "../view/task-labels.ts";
+import { handoverLabel, heldBlockers, heldLabel, isOpen, resultSuffix } from "../view/task-labels.ts";
 import { listView } from "../view/plan.ts";
+import { heldBy } from "../state/handover.ts";
 import { spendLine } from "../ledger/spend.ts";
 import { sanitizeTerminalText } from "./sanitize.ts";
 import { displayDetails } from "./display-details.ts";
@@ -11,9 +12,10 @@ import type { DisplayDetails, Task, TaskAction, TaskMutationParams } from "./typ
 /**
  * Compact `list` row for the caller. The widget and /todos use the tree layout instead.
  */
-function formatOne(t: Task, rollup?: RollupLine): string {
+function formatOne(t: Task, all: readonly Task[], rollup?: RollupLine): string {
 	if (t.moved) return `[moved] #${t.id} ${sanitizeTerminalText(t.subject)} → ${sanitizeTerminalText(t.moved.to)} (${sanitizeTerminalText(t.moved.at)})`;
-	const block = t.blockedBy?.length ? ` ⛓ ${t.blockedBy.map((id) => `#${id}`).join(",")}` : "";
+	const held = heldBlockers(t, all);
+	const block = t.blockedBy?.length ? ` ⛓ ${t.blockedBy.map((id) => `#${id}`).join(",")}${held && ` (${held})`}` : "";
 	const form = t.status === "in_progress" && t.activeForm ? ` (${sanitizeTerminalText(t.activeForm)})` : "";
 	const kids = rollup?.(t);
 	return `[${t.status}] #${t.id} ${sanitizeTerminalText(t.subject)}${form}${block}${resultSuffix(t)}${kids ? `\n    ${kids}` : ""}`;
@@ -27,8 +29,8 @@ type RollupLine = (t: Task) => string | undefined;
  * `<graph>:` headers in first-seen order, then `no graph:`, then `closed:` for
  * the rest; otherwise one line per task in id order.
  */
-function formatList(view: readonly Task[], positioned: boolean, rollup?: RollupLine): string {
-	const formatListLine = (t: Task) => formatOne(t, rollup);
+function formatList(view: readonly Task[], all: readonly Task[], positioned: boolean, rollup?: RollupLine): string {
+	const formatListLine = (t: Task) => formatOne(t, all, rollup);
 	if (!view.some((t) => isOpen(t) && t.graph)) return view.map(formatListLine).join("\n");
 	if (positioned) {
 		// Repeat a heading when the sequence returns to a graph rather than moving its rows together.
@@ -73,7 +75,8 @@ function formatGetLines(task: Task, state: TaskState): string {
 	if (task.description) lines.push(`  description: ${sanitizeTerminalText(task.description)}`);
 	if (task.activeForm) lines.push(`  activeForm: ${sanitizeTerminalText(task.activeForm)}`);
 	if (task.blockedBy?.length) {
-		lines.push(`  blockedBy: ${task.blockedBy.map((id) => `#${id}`).join(", ")}`);
+		const held = heldBy(task, state.tasks);
+		lines.push(`  blockedBy: ${task.blockedBy.map((id) => `#${id}${held.includes(id) ? ` (${heldLabel()})` : ""}`).join(", ")}`);
 	}
 	if (blocks.length) {
 		lines.push(`  blocks: ${blocks.map((id) => `#${id}`).join(", ")}`);
@@ -84,6 +87,13 @@ function formatGetLines(task: Task, state: TaskState): string {
 	if (task.graph) lines.push(`  graph: ${task.graph}`);
 	const spend = spendLine((task.metadata?.herdr as { spend?: unknown } | undefined)?.spend);
 	if (spend) lines.push(`  spend: ${spend}`);
+	if (task.source) lines.push(`  source: ${sanitizeTerminalText(task.source)}`);
+	if (handoverLabel(task)) {
+		const { to, receipt, at } = task.handedOver!;
+		lines.push(`  handed over: ${sanitizeTerminalText(to)} (${sanitizeTerminalText(at)}); receipt: ${sanitizeTerminalText(receipt)}; its check was not judged`);
+	}
+	for (const { link, reason, at } of task.returned ?? []) lines.push(`  returned: ${sanitizeTerminalText(link)} ${sanitizeTerminalText(reason)} (${sanitizeTerminalText(at)})`);
+	for (const { link, line, at } of task.settled ?? []) lines.push(`  settled: ${sanitizeTerminalText(link)} ${sanitizeTerminalText(line)} (${sanitizeTerminalText(at)})`);
 	for (const e of task.evidence ?? []) {
 		const sha = e.sha ? ` @${sanitizeTerminalText(e.sha)}` : "";
 		lines.push(`  evidence: ${e.result} ${sanitizeTerminalText(e.command)}${sha} (${sanitizeTerminalText(e.at)})`);
@@ -108,7 +118,9 @@ export function formatContent(op: Op, state: TaskState, rollup?: RollupLine): st
 				.join("\n");
 		}
 		case "update": {
-			const suffix = resultSuffix(state.tasks.find(t => t.id === op.id)!);
+			const task = state.tasks.find(t => t.id === op.id)!;
+			const held = heldBlockers(task, state.tasks);
+			const suffix = `${held && ` ⛓ ${held}`}${resultSuffix(task)}`;
 			if (!op.changed) {
 				return `No change: #${op.id} already matches the requested values (status: ${op.toStatus})${suffix}`;
 			}
@@ -130,7 +142,7 @@ export function formatContent(op: Op, state: TaskState, rollup?: RollupLine): st
 			return `Cleared ${op.count} tasks`;
 		case "list": {
 			const { shown, positioned } = listView(state.tasks, op.statusFilter, op.includeDeleted);
-			return shown.length === 0 ? "No tasks" : formatList(shown, positioned, rollup);
+			return shown.length === 0 ? "No tasks" : formatList(shown, state.tasks, positioned, rollup);
 		}
 		case "get":
 			return formatGetLines(op.task, state);
