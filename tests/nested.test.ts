@@ -199,6 +199,22 @@ test("the child writes its rollup after each change, the parent shows one line a
 	assert.equal(existsSync(rollupFile(l.item, sid)), false, "a child of a closed todo writes no rollup again");
 });
 
+test("handing the parent todo over removes its children's rollups, and one in the child's list updates the child's", async (t) => {
+	const r = repo(t), l = await parentWithLaunch(r, {}), c = await startChild(l.childManager, r.wt, launchVars(l));
+	const sid = l.childManager.getSessionId();
+	await c.call({ action: "create", subject: "A step" });
+	assert.equal(readRollup(l.item, sid).done, 0);
+	const handOver = async (h: Harness, item: unknown) => {
+		const req = { v: 1, sessionId: h.sessionId, item, to: "car:a1b2c3d", receipt: "r", line: "train 1, car a", at: "2026-12-23T10:00:00Z", out: undefined as Promise<{ changed?: boolean }> | undefined };
+		h.emit("todo:hand-over", req);
+		assert.equal((await req.out!).changed, true);
+	};
+	await handOver(c, list(c)[0].uid);
+	assert.equal(readRollup(l.item, sid).done, 1);
+	await handOver(l.parent, l.item);
+	assert.equal(existsSync(rollupFile(l.item, sid)), false);
+});
+
 test("deleting the parent todo removes the rollups too", async (t) => {
 	const r = repo(t);
 	const l = await parentWithLaunch(r, {});

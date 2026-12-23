@@ -89,7 +89,9 @@ test("received: a todo completes as handed over, with its check unjudged, no pas
 	assert.ok(isSnapshotV1(snapshots(h.branch).at(-1)));
 	assert.deepEqual(getState(h.sessionId).tasks, tasks(h));
 	assert.equal(h.events("todo:changed").length, events + 1);
-	assert.equal((h.events("todo:changed").at(-1) as { tasks: Task[] }).tasks[0].handedOver!.to, A);
+	const event = h.events("todo:changed").at(-1) as { tasks: Task[]; phases: Record<string, string> };
+	assert.equal(event.tasks[0].handedOver!.to, A);
+	assert.deepEqual(Object.keys(event.phases), [before.uid], "the event names the touched todo");
 });
 
 test("a handed-over bound todo owes the ledger nothing more, though its branch cannot even be read", async () => {
@@ -219,10 +221,11 @@ test("a local id names no todo: after a clear it would name another one", async 
 
 test("the todo tool can neither set a hand-over nor undo one", async () => {
 	const mark = { to: A, receipt: "r", line: "l", at: at(1) };
-	const h = await start([{ subject: "Ship it", handedOver: mark, outcome: "handed-over", source: A, settled: [{ link: A, line: "x", at: at(1) }], check: { commands: ["npm test"] },
-		metadata: { boundBranch: { repo: "/nowhere/at/all", ref: "feat/x" } } }, { subject: "Free" }].slice(1));
-	await h.call({ action: "create", subject: "Marked", handedOver: mark, outcome: "handed-over", source: A, returned: [], settled: [] });
-	await h.call({ action: "update", id: 1, status: "completed", handedOver: mark, outcome: "handed-over", metadata: { handedOver: mark } });
+	const forged = { handedOver: mark, outcome: "handed-over", source: A, returned: [{ link: A, reason: "x", at: at(1) }], settled: [{ link: A, line: "x", at: at(1) }] };
+	const h = await start([{ subject: "One of a batch", ...forged }, { subject: "Free" }]);
+	await h.call({ action: "create", subject: "Marked", ...forged });
+	await h.call({ action: "update", id: 1, status: "completed", ...forged, metadata: { handedOver: mark } });
+	assert.deepEqual(tasks(h).map(t => t.status), ["completed", "pending", "pending"]);
 	for (const task of tasks(h)) for (const key of ["handedOver", "returned", "settled", "source", "outcome"]) assert.ok(!(key in task), key);
 	assert.ok(!text(await h.call({ action: "list" })).includes("handed over"));
 	assert.ok(!/hand|settle/i.test(Object.keys(TodoParamsSchema.properties).join()));
@@ -395,7 +398,7 @@ test("in whatever order and however often they arrive, receipts, returns and lan
 
 test("landed: the satisfied part of each wait goes, and the reply and the todo say so", async () => {
 	const h = await start([
-		{ subject: "One link", waitsOn: "car:a1b2c3d" },
+		{ subject: "One link", waitsOn: "car:A1B2C3D" },
 		{ subject: "Two links", waitsOn: `${A}  todo:t_k7wrx2jzfq` },
 		{ subject: "A deadline too", waitsOn: A, until: "2099-12-01T09:00:00Z", metadata: { ticket: "MP-1" } },
 		{ subject: "Prose", waitsOn: `${A} and then ask Pat` },
