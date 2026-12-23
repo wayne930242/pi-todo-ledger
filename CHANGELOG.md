@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.23.0
+
+An extension can now close a todo as handed over, for example when a merge train takes the branch as a car.
+The list shows it as `handed over` with the train and car, and claims no passing check.
+If the car comes back, the extension reopens the same todo with the reason.
+Tasks blocked by a handed-over todo stay blocked until the car lands.
+
+Extensions can also clear a wait on something that has happened, and create one follow-up todo linked to where it came from.
+Repeating any of these requests changes nothing.
+The `todo` tool itself cannot hand a todo over.
+Ledger 0.22.2 reads a handed-over todo as `completed`.
+
+擴充套件現在可以把待辦標成「已交車」，例如合併列車收下分支的時候。
+清單會顯示「已交車」和列車、車廂，不會宣稱檢查已通過。
+車廂被退回時，擴充套件會重新開啟同一個待辦，並附上原因。
+被這個待辦擋住的工作，要等車廂落地才能開始。
+
+等待的事情發生後，擴充套件可以清除待辦上的等待標記，也可以建立一個後續待辦，並註明來源。
+同樣的請求重複送出，不會再改動清單。
+`todo` 工具本身不能把待辦標成已交車。
+0.22.2 版會把已交車的待辦讀成 `completed`。
+
 ## 0.22.2
 
 After a session has claimed the ledger, reopening that session in another pane no longer leaves the task list read-only.

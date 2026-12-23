@@ -216,6 +216,14 @@ Both sessions must have written their first message to disk.
 Keep the move file until the destination confirms receipt, then remove it if you no longer need it.
 See the [move contract](CONTRACT.md#move-selected-tasks) for retries and extension hooks.
 
+### Todos handed to another owner
+
+An extension can close a todo because another owner took the work, for example when a merge train receives your branch as a car.
+The todo then shows `⇢ handed over · train 1224ha, car 817d7ebf1` (`已交車` in zh-TW) instead of `✓`: its check was not judged, and nothing claims it passed.
+If the car comes back, the extension reopens the same todo as `in_progress` with the reason.
+Tasks blocked by it stay blocked until the car lands, shown as `⛓ #1 handed over, not landed`.
+Only an extension can do this, never a `todo` call; see [Hand a todo over](CONTRACT.md#hand-a-todo-over-reply-slots).
+
 ### Flow templates
 
 A fixed procedure, such as a release followed by a pin and an install, can be written once as a YAML template and expanded into chained todos with one `flow` call.

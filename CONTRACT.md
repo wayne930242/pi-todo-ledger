@@ -33,6 +33,10 @@ The schema's `$defs/task` is the exact definition.
 | `check` | object, optional | How the task shows it is done, as witnessed commands and recorded verdicts (see [Task check](#task-check)). |
 | `graph` | `single-loop`, `fan-out/fan-in`, `orchestrator-worker`, optional | Since 0.4.0: the work graph of the plan the task belongs to. Update replaces it; `null` on update clears it. A reader that finds no `graph` but a `metadata.graph` holding one of these names may treat it as the graph, as this extension does on replay and import. |
 | `evidence` | Evidence[], optional | Runs of checks, oldest first. |
+| `handedOver` | object, optional | On a `completed` task: another owner holds the work and no pass is claimed. `{ to, receipt, line, at }`; see [Hand a todo over](#hand-a-todo-over-reply-slots). |
+| `returned` | object[], optional | Past hand-overs that came back, oldest first: `{ link, reason, at, handedOver }`. |
+| `settled` | object[], optional | Links the task waited on, or was handed over to, that have happened: `{ link, line, at }`. |
+| `source` | string, optional | The links a follow-up task came from. |
 
 An evidence entry is `{ command, sha?, ref?, result, at }`:
 
@@ -500,6 +504,102 @@ A refusal can arrive after the tasks and receipt are already on disk, for exampl
 Keep the move file and follow the [recovery steps](#move-selected-tasks) if the journal needs repair.
 Retry the same file on the same destination branch before considering whether to release a work claim.
 A reply of `{ ok: true, ids: [] }` confirms the earlier import; it does not mean the batch was empty.
+
+### Hand a todo over (reply slots)
+
+Work can leave a session before it is finished, for example when a merge train takes the session's branch as a car.
+The extension that carries the work, such as pi-straw-boss, records this through four events.
+The `todo` tool has no parameter for any of it, and drops these fields if a call supplies them.
+
+```ts
+type TodoReply = { ok: true; changed: boolean; id: number; uid?: string; status: TaskStatus };
+type SettleReply = {
+  ok: true; changed: boolean;
+  cleared: Array<{ id: number; uid?: string; waitsOn?: string; until?: string }>; // what each wait still waits on
+  released: Array<{ id: number; uid?: string }>;                                  // dependents that may start now
+};
+type Refusal = { ok: false; code: string; refusal: string; movedTo?: string };
+
+const ask = <R>(event: string, fields: object): Promise<R | Refusal> | undefined => {
+  const req: { out?: Promise<R | Refusal> } = { v: 1, sessionId, ...fields } as object;
+  pi.events.emit(event, req);
+  return req.out; // undefined if no ledger answered
+};
+
+// The train took the car: complete the todo as handed over.
+await ask<TodoReply>("todo:hand-over", {
+  item: "t_k7wrx2jzfq", to: "car:817d7ebf1", receipt: "received by session 01a29c65",
+  line: "train 1224ha, car 817d7ebf1", at: "2026-12-24T00:14:00Z",
+});
+// The car came back: reopen that todo.
+await ask<TodoReply>("todo:reopen", {
+  item: "t_k7wrx2jzfq", link: "car:817d7ebf1", reason: "gate red: api tests", at: "2026-12-24T01:30:00Z",
+});
+// The car landed: clear the waits on it and let dependents start.
+await ask<SettleReply>("todo:settle", { link: "car:817d7ebf1", line: "landed 1.68.0 @ 9f9f9f9", at: "2026-12-24T06:20:00Z" });
+// Work that follows the landing comes back as one new todo.
+await ask<TodoReply>("todo:follow-up", {
+  link: "car:817d7ebf1", subject: "After car 817d7ebf1 landed", lines: ["check that ws01 runs 1.68.0", "close the ticket"],
+});
+```
+
+All four events require version 1 and the active session's exact `sessionId`.
+The ledger reads the request and sets `out` before `emit` returns, and leaves an existing `out` alone.
+The promise never rejects.
+`item` is a uid, or `<session8>#<id>` in this session.
+Links are the ones listed under [Wait marks](#wait-marks-metadatawaitson-metadatauntil), except `monitor:` and `loop:`.
+`to` and a follow-up's `link` accept several links separated by spaces; `todo:reopen` and `todo:settle` take one.
+A car matches when one sha is a prefix of the other.
+`at` is when the event happened, with its time zone, not when the caller asked.
+Text is folded to one line and cut at 500 characters.
+
+| Event | What it writes |
+| --- | --- |
+| `todo:hand-over` | An open todo becomes `completed` with `handedOver`, and its wait ends. The check, its verdicts and `evidence` stay as they were: the receipt is in `handedOver.receipt`, because an evidence entry would have to claim `pass` or `fail`. |
+| `todo:reopen` | A todo closed by a hand-over to that link becomes `in_progress`. `handedOver` moves into a new `returned` entry with the reason. |
+| `todo:settle` | Removes the link from every open todo whose `waitsOn` is a list of links, and adds `settled` there. Other links, prose and `until` stay. A todo handed over to the link also gets `settled`. |
+| `todo:follow-up` | One `pending` todo with the lines as its description and the links as `source`. |
+
+Each write appends one journal entry and emits one `todo:changed`.
+These events record what has already happened, so namespace validators and change guards are not asked, and neither is the [completion gate](#branch-binding-metadataboundbranch).
+[`todo:phase`](#branch-state-and-cleanup) reports a handed-over todo as `completable` with nothing missing.
+A close guard or reminder that keeps its own reading of a check should skip a `completed` task that has `handedOver`.
+
+#### Dependents
+
+A handed-over todo still holds the tasks it blocks until every link in `handedOver.to` is settled.
+The ledger frees dependents when the work they need is done, and a car that has been received can still come back.
+A blocker therefore holds a task when either is true:
+
+- its `status` is `pending` or `in_progress`;
+- its `status` is `completed`, it has `handedOver`, and some link of `handedOver.to` has no match in `settled`.
+
+The ledger shows such a blocker as handed over and not landed, but does not refuse an agent that starts the dependent anyway, as with any other blocker.
+A reader that looks only at `status` starts dependents too early and needs this rule.
+The extension must send `todo:settle` for every landing, including one without follow-up work; otherwise the dependents stay held.
+
+#### Repeats and late messages
+
+A repeated request returns `{ ok: true, changed: false }` and writes nothing.
+
+- **Hand-over:** the same links again, at the same or an earlier `at`, change nothing. A later `at` replaces the record.
+- **Late receipt:** after a return, a receipt for the returned car is `stale` unless its `at` is later than the return. A different car is accepted whatever its time.
+- **Reopen:** an open todo that already records this return is unchanged. A return dated before the current hand-over, or for a link it does not name, is `stale`.
+- **Follow-up:** the links identify the todo. While it is on the list, even completed, deleted or moved, a repeat returns it with its `status` instead of making another. `clear` forgets it.
+- **Settle:** only waits and hand-overs that still name the link change, so a repeat finds none.
+
+| `code` | Meaning |
+| --- | --- |
+| `invalid` | The request is malformed; repeating it cannot help. |
+| `blocked` | The ledger cannot write now: a rotation is pending, another process owns the journal, the session ended, the request came from inside a guard, or the append failed. Ask again later. |
+| `unknown` | No such todo on this branch, or it was deleted. |
+| `moved` | The todo moved to the session in `movedTo`; ask there. |
+| `closed` | To hand over: the todo was completed without a hand-over. |
+| `not-handed-over` | To reopen: no hand-over closed the todo. |
+| `stale` | The list already records something later. |
+
+Imports, moves and session rotation carry all four fields.
+Ledger 0.22.2 and earlier read a handed-over todo as `completed` and keep the fields on later edits, but show its dependents as free and cannot reopen it.
 
 ### Event `todo:check` (a reply slot)
 
@@ -1142,7 +1242,7 @@ const register = () =>
 
 A later registration of the same `id` replaces the earlier one; the extension ignores, with a console warning, a payload whose `v` is not 1, whose `id` is empty, or whose `check` is not a function.
 
-The extension calls `check(change)` for every call that would change the list (the ledger's own [run spend](#run-spend-metadataherdrspend) record does not reach them): `create` (a single task or a `tasks[]` batch, with or without metadata), `import`, `move`, `update`, `delete`, and `clear`.
+The extension calls `check(change)` for every call that would change the list (the ledger's own [run spend](#run-spend-metadataherdrspend) record and the [hand-over events](#hand-a-todo-over-reply-slots) do not reach them): `create` (a single task or a `tasks[]` batch, with or without metadata), `import`, `move`, `update`, `delete`, and `clear`.
 On import, namespace validators see each relevant task as a `create`.
 Guard registration accepts an optional `imports: true` field within v1.
 If any registered guard has not opted in, the tool returns `Error: guard <id> refused: guard does not accept imports` without calling the guards or committing the list.

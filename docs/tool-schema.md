@@ -156,6 +156,8 @@ Extensions can request the same append through [`todo:import`](../CONTRACT.md#ev
 | `completed` | `deleted` |
 | `deleted` | _(terminal)_ |
 
+A `completed` task that was [handed over](../CONTRACT.md#hand-a-todo-over-reply-slots) can return to `in_progress`, but only through an extension's `todo:reopen` event, never through this tool.
+
 A transition to the current status is accepted as a no-op unless the task has moved; move tombstones are immutable.
 `delete` keeps the task as a tombstone so historic `blockedBy` references still
 resolve; ordinary deletions are hidden from `list` unless you pass `includeDeleted: true`.

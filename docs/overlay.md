@@ -65,6 +65,7 @@ The full view (`"view": "full"`) draws the whole dependency tree:
   completed.
 - **Glyphs** — `○` pending, `◐` in_progress, `✓` completed, `✗` deleted.
   Completed and deleted subjects render dim and struck through.
+- **Handed over** — `⇢` marks a completed task whose work [another owner holds](../CONTRACT.md#hand-a-todo-over-reply-slots), followed by `handed over ·` and the train and car (`已交車 ·` in zh-TW). Its subject is not struck through. It fades out like any completed task.
 - **activeForm** — appended dim in parentheses, only while the task is
   `in_progress` and only when it differs from the subject (ignoring leading and trailing spaces).
 - **Waiting** — `⏸` replaces the open-task glyph when `metadata.waitsOn` names a party or `metadata.until` is an ISO time in the future (the `todo` fields `waitsOn` and `until` write these keys). The row shows the party, the local deadline, or both. An elapsed deadline no longer marks a task as waiting.
@@ -72,6 +73,7 @@ The full view (`"view": "full"`) draws the whole dependency tree:
 - **Dependencies** — open rows nest under the first unfinished `blockedBy` id.
   Without a saved order, the panel visits siblings in id order.
   Other unfinished blockers appear in the `⛓ #1,#2` tail.
+  A blocker that was handed over but has not landed appears as `⛓ #1 handed over, not landed`, even after its own row has faded out.
   When another task interrupts a branch, `↳ #N` names the parent the row returns to.
 - **Graph** — the heading names the graph when all open tasks share it; otherwise a root shows its own graph, if set.
 - **`#id` prefix** — shown on every overlay row when at least one visible task carries a `blockedBy`.
