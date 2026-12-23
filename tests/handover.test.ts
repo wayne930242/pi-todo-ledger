@@ -110,7 +110,6 @@ test("the same receipt twice changes nothing; a later one replaces the record, a
 	assert.equal((await handOver(h, { to: B, line: "train 1224hb, car b1b2c3d", at: at(3) })).changed, true);
 	assert.equal(tasks(h)[0].handedOver!.to, B);
 	await unchanged(h, () => handOver(h), "stale");
-	await unchanged(h, () => reopen(h), "stale");
 });
 
 test("returned: exactly that todo reopens in progress with the reason, and a repeat changes nothing", async () => {
@@ -123,8 +122,7 @@ test("returned: exactly that todo reopens in progress with the reason, and a rep
 	const [task, second] = tasks(h);
 	assert.equal(task.status, "in_progress");
 	assert.equal(task.handedOver, undefined);
-	assert.deepEqual(task.returned, [{ link: A, reason: "gate red: api", at: at(5),
-		handedOver: { to: A, receipt: "notice 12: received", line: "train 1224ha, car a1b2c3d", at: at(1) } }]);
+	assert.deepEqual(task.returned, [{ link: A, reason: "gate red: api", at: at(5) }]);
 	assert.deepEqual(second, other);
 	await unchanged(h, () => reopen(h));
 	assert.match(text(await h.call({ action: "list" })), /\[in_progress\] #1 .*returned.*gate red: api/);
@@ -142,8 +140,7 @@ test("after a return, a late receipt is told apart by the car, and a new trip of
 	await reopen(h, { link: B, at: at(6) });
 	// The same head sent again starts a new trip.
 	assert.equal((await handOver(h, { at: at(7) })).changed, true);
-	await unchanged(h, () => reopen(h), "stale");
-	assert.equal(tasks(h)[0].status, "completed");
+	assert.equal((await unchanged(h, () => reopen(h))).status, "completed");
 	assert.equal(tasks(h)[0].returned!.length, 2);
 	assert.equal((await reopen(h, { at: at(8) })).changed, true);
 });
@@ -152,22 +149,58 @@ test("several cars of one todo: any of them returned reopens it", async () => {
 	const h = await start();
 	assert.equal((await handOver(h, { to: `${A}  ${B}` })).changed, true);
 	assert.equal(tasks(h)[0].handedOver!.to, `${A} ${B}`);
-	assert.equal((await reopen(h, { link: "car:b1b2c3d" })).changed, true);
-	assert.equal(tasks(h)[0].returned![0].link, B, "the return names the car as the hand-over spelled it");
+	assert.equal((await reopen(h, { link: "car:b1b2c3d" })).status, "in_progress");
 });
 
-test("only a todo closed by a hand-over reopens, and only an open one is handed over", async () => {
-	const h = await start([{ subject: "Open" }, { subject: "Done" }, { subject: "Gone" }]);
-	await h.call({ action: "update", id: 2, status: "completed" });
-	const [open, done, gone] = tasks(h).map(t => t.uid);
-	await h.call({ action: "delete", id: 3 });
-	await unchanged(h, () => reopen(h, { item: open }), "not-handed-over");
-	await unchanged(h, () => reopen(h, { item: done }), "not-handed-over");
+test("a return before its receipt is kept: the todo is at work, not waiting, and the late receipt is stale", async () => {
+	const h = await start([{ subject: "Ship it", waitsOn: A }]);
+	assert.deepEqual(await reopen(h), { ok: true, changed: true, id: 1, uid: uid(h), status: "in_progress" });
+	const { metadata, returned } = tasks(h)[0];
+	assert.deepEqual([metadata, returned], [undefined, [{ link: A, reason: "gate red: api", at: at(5) }]]);
+	await unchanged(h, () => reopen(h));
+	await unchanged(h, () => handOver(h), "stale");
+	assert.match(text(await h.call({ action: "list" })), /\[in_progress\] #1 .*returned: gate red: api/);
+});
+
+test("two cars of one todo that both come back leave two reasons", async () => {
+	const h = await start();
+	await handOver(h, { to: `${A} ${B}` });
+	await reopen(h);
+	assert.equal((await reopen(h, { link: B, reason: "conflict in api.ts", at: at(6) })).status, "in_progress");
+	assert.deepEqual(tasks(h)[0].returned!.map(r => r.reason), ["gate red: api", "conflict in api.ts"]);
+});
+
+test("a return for an earlier hand-over is kept, and the todo stays handed over", async () => {
+	const h = await start();
+	await handOver(h, { to: B, at: at(3) });
+	for (const old of [{ link: A, at: at(5) }, { link: B, at: at(2) }]) {
+		assert.deepEqual(await reopen(h, old), { ok: true, changed: true, id: 1, uid: uid(h), status: "completed" });
+		assert.equal(tasks(h)[0].handedOver!.to, B);
+	}
+	await reopen(h, { link: B, at: at(6) });
+	// The receipt of the first car was on its way all along.
+	await unchanged(h, () => handOver(h, { at: at(1) }), "stale");
+});
+
+test("a todo completed on its own or deleted is neither handed over nor reopened", async () => {
+	const h = await start([{ subject: "Done" }, { subject: "Gone" }]);
+	await h.call({ action: "update", id: 1, status: "completed" });
+	const [done, gone] = tasks(h).map(t => t.uid);
+	await h.call({ action: "delete", id: 2 });
+	await unchanged(h, () => reopen(h, { item: done }), "closed");
 	await unchanged(h, () => handOver(h, { item: done }), "closed");
-	for (const item of [gone, "t_aaaaaaaaaa", `${h.sessionId.slice(0, 8)}#9`, "ffffffff#1"]) {
+	for (const item of [gone, "t_aaaaaaaaaa"]) {
 		await unchanged(h, () => handOver(h, { item }), "unknown");
 		await unchanged(h, () => reopen(h, { item }), "unknown");
 	}
+});
+
+test("a local id names no todo: after a clear it would name another one", async () => {
+	const h = await start(undefined, { sessionId: "01a2a126-2056-766d-956e-8fc236181b7a" });
+	await h.call({ action: "clear" });
+	await h.call({ action: "create", subject: "Unrelated new work" });
+	await unchanged(h, () => handOver(h, { item: "01a2a126#1" }), "unknown");
+	await unchanged(h, () => reopen(h, { item: "01a2a126#1" }), "unknown");
 });
 
 test("the todo tool can neither set a hand-over nor undo one", async () => {
