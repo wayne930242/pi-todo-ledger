@@ -220,6 +220,27 @@ test("the todo tool can neither set a hand-over nor undo one", async () => {
 	assert.equal(tasks(h)[1].handedOver!.to, A);
 });
 
+test("an open todo that carries the field completes as an ordinary todo, and no import or move brings such a todo in", async () => {
+	const handedOver = { to: A, receipt: "r", line: "train 9, car a", at: at(1) };
+	const forged = [{ id: 1, uid: "t_aaaaaaaaaa", subject: "Open", status: "pending", handedOver }, { id: 2, uid: "t_bbbbbbbbbb", subject: "Handed over", status: "completed", handedOver }];
+	const seeded = load({ branch: [{ type: "custom", customType: "todo/v1", data: { v: 1, tasks: forged, nextId: 3 } }] });
+	await seeded.fire("session_start");
+	await seeded.call({ action: "update", id: 1, status: "completed" });
+	const pool = loadMove(), path = join(dir, "forged.json");
+	await pool.fire("session_start");
+	writeFileSync(path, JSON.stringify({ kind: "todo/move-v1", moveId: "254e8f04-84f2-4af2-b1f7-3b256156cc64", from: "sender", to: pool.sessionId, tasks: forged }));
+	await pool.call({ action: "import", append: true, path });
+	const copy = load();
+	await copy.fire("session_start");
+	writeFileSync(path, JSON.stringify({ v: 1, tasks: forged, nextId: 3 }));
+	await copy.call({ action: "import", path });
+	for (const h of [seeded, pool, copy]) {
+		assert.equal(tasks(h).length, 2);
+		assert.deepEqual(tasks(h).map(t => t.handedOver), [undefined, handedOver]);
+	}
+	await pool.fire("session_shutdown");
+});
+
 test("landed: a hand-over holds its dependents until every link of it is settled", async () => {
 	const h = await start([{ subject: "Ship it" }, { subject: "Other blocker" }]);
 	await h.call({ action: "create", tasks: [{ subject: "Needs the change", blockedBy: [1] }, { subject: "Needs both", blockedBy: [1, 2] }] });

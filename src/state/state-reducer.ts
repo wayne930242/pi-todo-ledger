@@ -445,6 +445,8 @@ function reduceTask(
 			if (newStatus === "completed" || newStatus === "deleted") newMetadata = withoutWait(newMetadata);
 
 			const updated: Task = { ...current, status: newStatus };
+			// Only a receipt closes a task as handed over (handover.ts), never this call.
+			if (current.status !== "completed") delete updated.handedOver;
 			if (params.subject !== undefined) updated.subject = params.subject;
 			if (params.description !== undefined) updated.description = params.description;
 			if (params.activeForm !== undefined) updated.activeForm = params.activeForm;

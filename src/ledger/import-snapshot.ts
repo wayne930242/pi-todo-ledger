@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { TaskState } from "../state/state.ts";
+import { withoutStrayHandover } from "../state/handover.ts";
 import { newUid, withLegacyGraph } from "../state/state-reducer.ts";
 import type { Check, Task } from "../tool/types.ts";
 import { renderAnchor, runnerResultError } from "./check.ts";
@@ -34,7 +35,7 @@ export async function readImport(before: TaskState, cwd: string, source: ImportS
 	}
 	validateSnapshot(snapshot);
 	const origin = snapshot.sessionId;
-	const tasks = snapshot.tasks.map(task => withLegacyGraph(origin ? { ...task, origin: { session: origin } } : task));
+	const tasks = snapshot.tasks.map(withoutStrayHandover).map(task => withLegacyGraph(origin ? { ...task, origin: { session: origin } } : task));
 	return { ...before, tasks, nextId: snapshot.nextId };
 }
 

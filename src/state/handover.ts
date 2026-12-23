@@ -38,6 +38,13 @@ export function handedOver(task: Pick<Task, "status" | "handedOver">): Handover 
 	return task.status === "completed" ? task.handedOver : undefined;
 }
 
+/** What a file may bring in: a hand-over on a task that is not closed would make its later completion look like one. */
+export function withoutStrayHandover(task: Task): Task {
+	if (!task.handedOver || task.status === "completed") return task;
+	const { handedOver: _stray, ...rest } = task;
+	return rest;
+}
+
 /** The links a task was handed over to that have not settled. While there is one, the closed task still holds its dependents. */
 export function unsettled(task: Task): string[] {
 	return (linksOf(handedOver(task)?.to) ?? []).filter((link) => !task.settled?.some((s) => sameLink(s.link, link)));

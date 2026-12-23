@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { withoutStrayHandover } from "../state/handover.ts";
 import type { TaskState } from "../state/state.ts";
 import type { ApplyResult } from "../state/state-reducer.ts";
 import { detectCycle } from "../state/task-graph.ts";
@@ -117,7 +118,7 @@ export function receiveMove(before: TaskState, self: string, value: unknown): Ap
 		throw new Error("invalid target nextId");
 	const uids = new Set(before.tasks.map((t) => t.uid));
 	// Positions belong to the source list. Append unranked tasks in the transfer's source-ID order.
-	const added = batch.map(({ order: _sourceOrder, ...t }) => {
+	const added = batch.map(withoutStrayHandover).map(({ order: _sourceOrder, ...t }) => {
 		if (t.uid && uids.has(t.uid)) throw new Error(`task uid ${t.uid} already exists in target`);
 		return {
 			...t,
