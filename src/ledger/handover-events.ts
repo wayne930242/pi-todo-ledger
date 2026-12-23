@@ -19,7 +19,7 @@ import type { TransferWriters } from "./transfer-writers.ts";
 
 export type HandoverReply = TodoReply | Refusal;
 type Reply = HandoverReply | SettleReply;
-type Step = (state: TaskState, session: string) => Outcome<TodoReply> | Outcome<SettleReply>;
+type Step = (state: TaskState) => Outcome<TodoReply> | Outcome<SettleReply>;
 type Request = Record<string, unknown>;
 
 class Invalid extends Error {}
@@ -57,11 +57,11 @@ function oneLink(req: Request): string {
 const EVENTS: Record<string, (req: Request) => Step> = {
 	"todo:hand-over": (req) => {
 		const input = { item: line(req, "item"), links: links(req, "to"), receipt: line(req, "receipt"), line: line(req, "line"), at: instant(req) };
-		return (state, session) => handOver(state, session, input);
+		return (state) => handOver(state, input);
 	},
 	"todo:reopen": (req) => {
 		const input = { item: line(req, "item"), link: oneLink(req), reason: line(req, "reason"), at: instant(req) };
-		return (state, session) => reopen(state, session, input);
+		return (state) => reopen(state, input);
 	},
 	"todo:follow-up": (req) => {
 		const given = Array.isArray(req.lines) && req.lines.length ? req.lines : [undefined];
@@ -108,7 +108,7 @@ export function registerHandoverEvents(pi: ExtensionAPI, writers: TransferWriter
 				const journal = ctx.sessionManager.getSessionFile?.();
 				if (journal) writers.claim(id, journal);
 				const before = listOnBranch(ctx);
-				const { reply, next } = step(before, id);
+				const { reply, next } = step(before);
 				if (!next) return reply;
 				const known = new Set(before.tasks);
 				const published = writeNow(pi, ctx, before, next, next.tasks.filter((task) => !known.has(task)));

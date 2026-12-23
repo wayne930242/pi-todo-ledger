@@ -73,19 +73,16 @@ const replaceTask = (state: TaskState, task: Task): TaskState => ({ ...state, ta
 const written = (state: TaskState, task: Task): Outcome<TodoReply> => ({ reply: replyOf(task, true), next: replaceTask(state, task) });
 const kept = (task: Task): Outcome<TodoReply> => ({ reply: replyOf(task, false) });
 
-const LOCAL = /^([0-9a-f]{8})#([1-9]\d*)$/i;
-function find(state: TaskState, session: string, item: string): Task | Refusal {
-	const local = LOCAL.exec(item);
-	const task = local
-		? local[1].toLowerCase() === session.slice(0, 8).toLowerCase() ? state.tasks.find((t) => t.id === Number(local[2])) : undefined
-		: state.tasks.find((t) => t.uid === item);
+/** By uid only: after a `clear`, a local id names another todo. */
+function find(state: TaskState, item: string): Task | Refusal {
+	const task = state.tasks.find((t) => t.uid === item);
 	if (task?.moved) return { ...refusal("moved", `#${task.id} was moved to session ${task.moved.to}`), movedTo: task.moved.to };
 	return task && task.status !== "deleted" ? task : refusal("unknown", `no todo ${item} on this branch${task ? ": it was deleted" : ""}`);
 }
 
 /** Within one car the times order its trips; a car that was never returned is new whatever its time. */
-export function handOver(state: TaskState, session: string, input: { item: string; links: string[]; receipt: string; line: string; at: string }): Outcome<TodoReply> {
-	const task = find(state, session, input.item);
+export function handOver(state: TaskState, input: { item: string; links: string[]; receipt: string; line: string; at: string }): Outcome<TodoReply> {
+	const task = find(state, input.item);
 	if ("ok" in task) return { reply: task };
 	const { links, receipt, line, at } = input;
 	const current = handedOver(task);
@@ -100,8 +97,8 @@ export function handOver(state: TaskState, session: string, input: { item: strin
 	return written(state, { ...rest, status: "completed", ...(metadata && { metadata }), handedOver: { to: links.join(" "), receipt, line, at } });
 }
 
-export function reopen(state: TaskState, session: string, input: { item: string; link: string; reason: string; at: string }): Outcome<TodoReply> {
-	const task = find(state, session, input.item);
+export function reopen(state: TaskState, input: { item: string; link: string; reason: string; at: string }): Outcome<TodoReply> {
+	const task = find(state, input.item);
 	if ("ok" in task) return { reply: task };
 	const { reason, at } = input;
 	const current = handedOver(task);
