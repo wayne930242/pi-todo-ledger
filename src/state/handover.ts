@@ -25,6 +25,8 @@ function sameLink(a: string, b: string): boolean {
 }
 const holdsLink = (links: readonly string[], link: string) => links.some((l) => sameLink(l, link));
 const sameLinks = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((link) => holdsLink(b, link));
+/** Whether `log` has `link` at that time or later: this is a repeat, or something later has overtaken it. */
+const knows = (log: ReadonlyArray<{ link: string; at: string }> | undefined, link: string, at: string) => !!log?.some((e) => at <= e.at && sameLink(e.link, link));
 
 /** The hand-over that closed `task`. A tombstone keeps the record of one, but is no longer handed over. */
 export function handedOver(task: Pick<Task, "status" | "handedOver">): Handover | undefined {
@@ -52,11 +54,9 @@ export type RefusalCode =
 	| "unknown"
 	/** It is another session's now (`movedTo`). */
 	| "moved"
-	/** To hand over: it was completed on its own. */
+	/** It was completed without a hand-over. */
 	| "closed"
-	/** To reopen: no hand-over closed it. */
-	| "not-handed-over"
-	/** The list already knows something later. */
+	/** To hand over: the list already knows something later. */
 	| "stale";
 export interface Refusal { ok: false; code: RefusalCode; refusal: string; movedTo?: string }
 export interface TodoReply { ok: true; changed: boolean; id: number; uid?: string; status: Task["status"] }
@@ -80,38 +80,39 @@ function find(state: TaskState, item: string): Task | Refusal {
 	return task && task.status !== "deleted" ? task : refusal("unknown", `no todo ${item} on this branch${task ? ": it was deleted" : ""}`);
 }
 
-/** Within one car the times order its trips; a car that was never returned is new whatever its time. */
+const closed = (task: Task) => ({ reply: refusal("closed", `#${task.id} was completed without a hand-over`) });
+
+/** `task` with neither a hand-over nor a wait: a receipt and a return both end what was there. */
+function bare({ handedOver: _over, metadata: before, ...rest }: Task): Task {
+	const metadata = withoutWait(before);
+	return { ...rest, ...(metadata && { metadata }) };
+}
+
+/** The todo keeps every return, and `at` orders the trips, so it ends the same in whatever order receipts and returns arrive. */
 export function handOver(state: TaskState, input: { item: string; links: string[]; receipt: string; line: string; at: string }): Outcome<TodoReply> {
 	const task = find(state, input.item);
 	if ("ok" in task) return { reply: task };
 	const { links, receipt, line, at } = input;
 	const current = handedOver(task);
-	if (current) {
-		if (at <= current.at) return sameLinks(linksOf(current.to) ?? [], links) ? kept(task)
-			: { reply: refusal("stale", `#${task.id} was already handed over to ${current.to} at ${current.at}`) };
-	} else if (!isOpen(task)) return { reply: refusal("closed", `#${task.id} was completed without a hand-over`) };
-	const past = task.returned?.find((r) => at <= r.at && holdsLink(links, r.link));
-	if (past) return { reply: refusal("stale", `${past.link} came back to #${task.id} at ${past.at}, after this receipt`) };
-	const { metadata: before, ...rest } = task;
-	const metadata = withoutWait(before);
-	return written(state, { ...rest, status: "completed", ...(metadata && { metadata }), handedOver: { to: links.join(" "), receipt, line, at } });
+	if (!current && !isOpen(task)) return closed(task);
+	if (current && at <= current.at) return sameLinks(linksOf(current.to) ?? [], links) ? kept(task)
+		: { reply: refusal("stale", `#${task.id} was already handed over to ${current.to} at ${current.at}`) };
+	const back = links.find((link) => knows(task.returned, link, at));
+	if (back) return { reply: refusal("stale", `${back} came back to #${task.id} after this receipt of ${at}`) };
+	return written(state, { ...bare(task), status: "completed", handedOver: { to: links.join(" "), receipt, line, at } });
 }
 
 export function reopen(state: TaskState, input: { item: string; link: string; reason: string; at: string }): Outcome<TodoReply> {
 	const task = find(state, input.item);
 	if ("ok" in task) return { reply: task };
-	const { reason, at } = input;
+	const { link, reason, at } = input;
 	const current = handedOver(task);
-	if (!current) {
-		const known = isOpen(task) && task.returned?.some((r) => at <= r.at && sameLink(r.link, input.link));
-		return known ? kept(task) : { reply: refusal("not-handed-over", `#${task.id} is ${task.status}, and no hand-over to ${input.link} closed it`) };
-	}
-	const link = linksOf(current.to)?.find((l) => sameLink(l, input.link));
-	if (!link || at <= current.at) {
-		return { reply: refusal("stale", `#${task.id} was handed over to ${current.to} at ${current.at}; the return of ${input.link} at ${at} is not from there`) };
-	}
-	const { handedOver: _closed, ...rest } = task;
-	return written(state, { ...rest, status: "in_progress", returned: [...(task.returned ?? []), { link, reason, at, handedOver: current }] });
+	if (!current && !isOpen(task)) return closed(task);
+	if (knows(task.returned, link, at)) return kept(task);
+	const returned = [...(task.returned ?? []), { link, reason, at }];
+	// A return from an earlier hand-over changes nothing now, but must still refuse a receipt that is on its way.
+	const earlier = current && (at < current.at || !holdsLink(linksOf(current.to) ?? [], link));
+	return written(state, earlier ? { ...task, returned } : { ...bare(task), status: "in_progress", returned });
 }
 
 /** The link of origin is the identity: a todo made from it, even one deleted since, is never made again. */

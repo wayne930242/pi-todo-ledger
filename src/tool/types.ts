@@ -182,8 +182,8 @@ export interface Task {
 	evidence?: Evidence[];
 	/** Set while a hand-over, not a pass, is what completed this task. */
 	handedOver?: Handover;
-	/** Past hand-overs that came back, oldest first: the link that returned, why, and the record it ended. */
-	returned?: Array<{ link: string; reason: string; at: string; handedOver: Handover }>;
+	/** The links that came back to this task, and why. */
+	returned?: Array<{ link: string; reason: string; at: string }>;
 	/** Links this task waited on, or was handed over to, that have happened. */
 	settled?: Array<{ link: string; line: string; at: string }>;
 	/** The links a follow-up task came from. */

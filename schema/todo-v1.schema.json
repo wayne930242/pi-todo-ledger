@@ -142,16 +142,15 @@
         },
         "handedOver": { "$ref": "#/$defs/handover" },
         "returned": {
-          "description": "Past hand-overs that came back, oldest first.",
+          "description": "The links that came back to this task, in the order they were recorded.",
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["link", "reason", "at", "handedOver"],
+            "required": ["link", "reason", "at"],
             "properties": {
               "link": { "type": "string", "minLength": 1 },
               "reason": { "type": "string", "minLength": 1 },
-              "at": { "type": "string" },
-              "handedOver": { "$ref": "#/$defs/handover" }
+              "at": { "type": "string" }
             }
           }
         },
