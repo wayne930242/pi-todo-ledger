@@ -307,6 +307,29 @@ test("two rotations retain the complete list, including pending tasks and the or
 	assert.match(text(done), new RegExp(`source session ${first.id.slice(0, 8)}`));
 });
 
+test("a hand-over waits out a rotation, then the successor reopens exactly that todo with its shown check intact", async t => {
+	const { first, prepare, start, boundBranch } = await world(t);
+	await first.h.call({ action: "create", subject: "build", metadata: { boundBranch }, check: { commands: ["node check.js"] } });
+	await run(first.h, "node check.js");
+	const { uid } = snapshot(first.sm)!.tasks[0];
+	const car = `car:${"a".repeat(40)}`;
+	const ask = (h: Harness, event: string, fields: object) => {
+		const q = { v: 1, sessionId: h.sessionId, item: uid, ...fields, out: undefined as Promise<{ ok: boolean; code?: string; status?: string }> | undefined };
+		h.emit(event, q);
+		return q.out!;
+	};
+	assert.equal((await ask(first.h, "todo:hand-over", { to: car, receipt: "received", line: "train 1224ha, car aaaaaaa", at: "2026-12-23T10:00:00Z" })).ok, true);
+	const { sm, attempt, bind } = await prepare(first);
+	bind(sm);
+	const next = await start(sm, first.file);
+	const back = { link: car, reason: "gate red", at: "2026-12-23T11:00:00Z" };
+	assert.equal((await ask(next.h, "todo:reopen", back)).code, "blocked");
+	ok(request(next.h, "claim", first.id, attempt, next.id));
+	assert.equal(snapshot(sm)!.tasks[0].handedOver!.to, car);
+	assert.equal((await ask(next.h, "todo:reopen", back)).status, "in_progress");
+	assert.equal((await close(next.h)).isError, undefined);
+});
+
 async function launchMonitor(h: Harness, cwd: string, monitorId = "7") {
 	const command = `cd ${cwd} && node check.js`, toolCallId = randomUUID(), waitId = `monitor:${randomUUID()}`;
 	const call = { toolName: "MonitorCreate", toolCallId, input: { command } };

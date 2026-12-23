@@ -1,0 +1,443 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { SessionManager, type ExtensionAPI, type ExtensionCommandContext, type ExtensionUIContext, type Theme } from "@earendil-works/pi-coding-agent";
+import { Compile } from "typebox/compile";
+import { replayLedger } from "../src/ledger/delta.ts";
+import { isSnapshotV1, TODO_V1_SCHEMA } from "../src/ledger/schema.ts";
+import { getState } from "../src/state/store.ts";
+import { registerTodosCommand, setActiveRenderSession } from "../src/todo.ts";
+import { TodoOverlay } from "../src/todo-overlay.ts";
+import { TodoParamsSchema, type Task } from "../src/tool/types.ts";
+import { renderTodoResult } from "../src/view/format.ts";
+import { type Harness, load, snapshots, text } from "./harness.ts";
+import { loadMove } from "./move-harness.ts";
+
+const dir = mkdtempSync(join(tmpdir(), "todo-handover-"));
+const env = ["PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "LC_ALL"] as const;
+const saved = Object.fromEntries(env.map(k => [k, process.env[k]]));
+before(() => { process.env.PI_CODING_AGENT_DIR = dir; process.env.XDG_CONFIG_HOME = dir; process.env.LC_ALL = "C"; });
+after(() => {
+	for (const k of env) if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
+	rmSync(dir, { recursive: true, force: true });
+});
+
+const A = `car:${"a1b2c3d".padEnd(40, "0")}`, B = `car:${"b1b2c3d".padEnd(40, "0")}`;
+const at = (minute: number) => `2026-12-23T10:${String(minute).padStart(2, "0")}:00.000Z`;
+interface Reply { ok: boolean; changed?: boolean; code?: string; refusal?: string; movedTo?: string; id?: number; uid?: string; status?: string;
+	cleared?: Array<{ id: number; uid?: string; waitsOn?: string; until?: string }>; released?: Array<{ id: number; uid?: string }> }
+
+const tasks = (h: Harness) => snapshots(h.ctx.sessionManager.getBranch()).at(-1)!.tasks as unknown as Task[];
+const writes = (h: Harness) => snapshots(h.ctx.sessionManager.getBranch()).length;
+const uid = (h: Harness, id = 1) => tasks(h)[id - 1].uid!;
+function emit(h: Harness, event: string, fields: Record<string, unknown>): Promise<Reply> {
+	const req: Record<string, unknown> = { v: 1, sessionId: h.sessionId, ...fields };
+	h.emit(event, req);
+	assert.ok(req.out instanceof Promise, `${event} must claim out synchronously`);
+	return req.out as Promise<Reply>;
+}
+const handOver = (h: Harness, fields: Record<string, unknown> = {}) =>
+	emit(h, "todo:hand-over", { item: uid(h), to: A, receipt: "notice 12: received", line: "train 1224ha, car a1b2c3d", at: at(1), ...fields });
+const reopen = (h: Harness, fields: Record<string, unknown> = {}) =>
+	emit(h, "todo:reopen", { item: uid(h), link: A, reason: "gate red: api", at: at(5), ...fields });
+const settle = (h: Harness, fields: Record<string, unknown> = {}) =>
+	emit(h, "todo:settle", { link: A, line: "landed 1.68.0 @ 9f9f9f9", at: at(9), ...fields });
+const followUp = (h: Harness, fields: Record<string, unknown> = {}) =>
+	emit(h, "todo:follow-up", { link: A, subject: "After car a1b2c3d", lines: ["check ws01 runs 1.68.0", "close MP-1"], ...fields });
+
+async function start(specs: object[] = [{ subject: "Ship it" }], options: Parameters<typeof load>[0] = {}) {
+	const h = load(options);
+	await h.fire("session_start");
+	const made = await h.call({ action: "create", tasks: specs });
+	assert.ok(!text(made).startsWith("Error"), text(made));
+	return h;
+}
+/** A write that changed nothing leaves no entry and no event. */
+async function unchanged(h: Harness, run: () => Promise<Reply>, code?: string) {
+	const was = writes(h), events = h.events("todo:changed").length;
+	const reply = await run();
+	assert.equal(writes(h), was, "no entry");
+	assert.equal(h.events("todo:changed").length, events, "no event");
+	if (code) {
+		assert.equal(reply.ok, false);
+		assert.equal(reply.code, code, reply.refusal);
+		assert.ok(reply.refusal);
+	} else assert.deepEqual([reply.ok, reply.changed], [true, false], reply.refusal);
+	return reply;
+}
+
+test("received: a todo completes as handed over, with its check unjudged, no pass claimed and its wait ended", async () => {
+	const h = await start([{ subject: "Ship it", waitsOn: "review", check: { commands: ["npm test"], verdicts: [{ kind: "review", text: "P0/P1 = 0" }] } }]);
+	// A close guard and a namespace gate would both ask for the check.
+	h.emit("todo:guard", { v: 1, id: "close", check: () => "show the check first" });
+	h.emit("todo:namespace", { v: 1, ns: "waitsOn", validate: () => "merge first" });
+	const before = tasks(h)[0];
+	const events = h.events("todo:changed").length;
+	const reply = await handOver(h, { to: A.toUpperCase().replace("CAR", "car") });
+	assert.deepEqual(reply, { ok: true, changed: true, id: 1, uid: before.uid, status: "completed" });
+	const { metadata: _wait, ...rest } = before;
+	assert.deepEqual(tasks(h)[0], { ...rest, status: "completed",
+		handedOver: { to: A, receipt: "notice 12: received", line: "train 1224ha, car a1b2c3d", at: at(1) } });
+	assert.equal(tasks(h)[0].evidence, undefined);
+	assert.equal(tasks(h)[0].check!.recorded, undefined);
+	assert.ok(isSnapshotV1(snapshots(h.branch).at(-1)));
+	assert.deepEqual(getState(h.sessionId).tasks, tasks(h));
+	assert.equal(h.events("todo:changed").length, events + 1);
+	assert.equal((h.events("todo:changed").at(-1) as { tasks: Task[] }).tasks[0].handedOver!.to, A);
+});
+
+test("a handed-over bound todo owes the ledger nothing more, though its branch cannot even be read", async () => {
+	const h = await start([{ subject: "Ship it", check: { verdicts: [{ kind: "review", text: "ok" }] }, metadata: { boundBranch: { repo: "/nowhere/at/all", ref: "feat/x" } } }]);
+	assert.match(text(await h.call({ action: "update", id: 1, status: "completed" })), /cannot complete/);
+	assert.equal((await handOver(h)).changed, true);
+	const q = { v: 1, session: h.sessionId, items: [uid(h)], fresh: true, out: undefined as Promise<{ items: Record<string, { completable: boolean; missing: object; reason?: string }> }> | undefined };
+	h.emit("todo:phase", q);
+	const report = (await q.out!).items[uid(h)];
+	assert.equal(report.completable, true);
+	assert.deepEqual(report.missing, { commands: [], red: [], verdicts: [] });
+	assert.equal(report.reason, undefined);
+});
+
+test("the same receipt twice changes nothing; a later one replaces the record, an earlier one is stale", async () => {
+	const h = await start();
+	await handOver(h);
+	await unchanged(h, () => handOver(h));
+	await unchanged(h, () => handOver(h, { to: "car:a1b2c3d", line: "other words" }));
+	assert.equal((await handOver(h, { to: B, line: "train 1224hb, car b1b2c3d", at: at(3) })).changed, true);
+	assert.equal(tasks(h)[0].handedOver!.to, B);
+	await unchanged(h, () => handOver(h), "stale");
+	await unchanged(h, () => reopen(h), "stale");
+});
+
+test("returned: exactly that todo reopens in progress with the reason, and a repeat changes nothing", async () => {
+	const h = await start([{ subject: "Ship it" }, { subject: "Other" }]);
+	await handOver(h);
+	await handOver(h, { item: uid(h, 2), to: B });
+	const other = tasks(h)[1];
+	const reply = await reopen(h);
+	assert.deepEqual(reply, { ok: true, changed: true, id: 1, uid: uid(h), status: "in_progress" });
+	const [task, second] = tasks(h);
+	assert.equal(task.status, "in_progress");
+	assert.equal(task.handedOver, undefined);
+	assert.deepEqual(task.returned, [{ link: A, reason: "gate red: api", at: at(5),
+		handedOver: { to: A, receipt: "notice 12: received", line: "train 1224ha, car a1b2c3d", at: at(1) } }]);
+	assert.deepEqual(second, other);
+	await unchanged(h, () => reopen(h));
+	assert.match(text(await h.call({ action: "list" })), /\[in_progress\] #1 .*returned.*gate red: api/);
+	assert.match(text(await h.call({ action: "get", id: 1 })), /returned: car:a1b2c3d0+ gate red: api \(2026-12-23T10:05/);
+});
+
+test("after a return, a late receipt is told apart by the car, and a new trip of the same car by its time", async () => {
+	const h = await start();
+	await handOver(h);
+	await reopen(h);
+	await unchanged(h, () => handOver(h), "stale");
+	await unchanged(h, () => handOver(h, { to: `${B} car:a1b2c3d`, at: at(4) }), "stale");
+	// The repaired car is another car, whatever the clocks say.
+	assert.equal((await handOver(h, { to: B, at: at(2) })).changed, true);
+	await reopen(h, { link: B, at: at(6) });
+	// The same head sent again starts a new trip.
+	assert.equal((await handOver(h, { at: at(7) })).changed, true);
+	await unchanged(h, () => reopen(h), "stale");
+	assert.equal(tasks(h)[0].status, "completed");
+	assert.equal(tasks(h)[0].returned!.length, 2);
+	assert.equal((await reopen(h, { at: at(8) })).changed, true);
+});
+
+test("several cars of one todo: any of them returned reopens it", async () => {
+	const h = await start();
+	assert.equal((await handOver(h, { to: `${A}  ${B}` })).changed, true);
+	assert.equal(tasks(h)[0].handedOver!.to, `${A} ${B}`);
+	assert.equal((await reopen(h, { link: "car:b1b2c3d" })).changed, true);
+	assert.equal(tasks(h)[0].returned![0].link, B, "the return names the car as the hand-over spelled it");
+});
+
+test("only a todo closed by a hand-over reopens, and only an open one is handed over", async () => {
+	const h = await start([{ subject: "Open" }, { subject: "Done" }, { subject: "Gone" }]);
+	await h.call({ action: "update", id: 2, status: "completed" });
+	const [open, done, gone] = tasks(h).map(t => t.uid);
+	await h.call({ action: "delete", id: 3 });
+	await unchanged(h, () => reopen(h, { item: open }), "not-handed-over");
+	await unchanged(h, () => reopen(h, { item: done }), "not-handed-over");
+	await unchanged(h, () => handOver(h, { item: done }), "closed");
+	for (const item of [gone, "t_aaaaaaaaaa", `${h.sessionId.slice(0, 8)}#9`, "ffffffff#1"]) {
+		await unchanged(h, () => handOver(h, { item }), "unknown");
+		await unchanged(h, () => reopen(h, { item }), "unknown");
+	}
+});
+
+test("the todo tool can neither set a hand-over nor undo one", async () => {
+	const mark = { to: A, receipt: "r", line: "l", at: at(1) };
+	const h = await start([{ subject: "Ship it", handedOver: mark, outcome: "handed-over", source: A, settled: [{ link: A, line: "x", at: at(1) }], check: { commands: ["npm test"] },
+		metadata: { boundBranch: { repo: "/nowhere/at/all", ref: "feat/x" } } }, { subject: "Free" }].slice(1));
+	await h.call({ action: "create", subject: "Marked", handedOver: mark, outcome: "handed-over", source: A, returned: [], settled: [] });
+	await h.call({ action: "update", id: 1, status: "completed", handedOver: mark, outcome: "handed-over", metadata: { handedOver: mark } });
+	for (const task of tasks(h)) for (const key of ["handedOver", "returned", "settled", "source", "outcome"]) assert.ok(!(key in task), key);
+	assert.ok(!text(await h.call({ action: "list" })).includes("handed over"));
+	assert.ok(!/hand|settle/i.test(Object.keys(TodoParamsSchema.properties).join()));
+	await handOver(h, { item: uid(h, 2) });
+	assert.match(text(await h.call({ action: "update", id: 2, status: "in_progress" })), /illegal transition completed → in_progress/);
+	await h.call({ action: "update", id: 2, owner: "me", handedOver: null });
+	assert.equal(tasks(h)[1].handedOver!.to, A);
+});
+
+test("landed: a hand-over holds its dependents until every link of it is settled", async () => {
+	const h = await start([{ subject: "Ship it" }, { subject: "Other blocker" }]);
+	await h.call({ action: "create", tasks: [{ subject: "Needs the change", blockedBy: [1] }, { subject: "Needs both", blockedBy: [1, 2] }] });
+	await handOver(h, { to: `${A} ${B}` });
+	assert.deepEqual(tasks(h)[2].blockedBy, [1]);
+	const held = /#3 Needs the change .*⛓ #1.*handed over, not landed/;
+	assert.match(text(await h.call({ action: "list" })), held);
+	assert.match(text(await h.call({ action: "get", id: 3 })), /blockedBy: #1 \(handed over, not landed\)/);
+	assert.match(text(await h.call({ action: "update", id: 3, status: "in_progress" })), /⛓ #1.*handed over, not landed/);
+	assert.deepEqual((await settle(h)).released, [], "B has not landed");
+	assert.match(text(await h.call({ action: "list" })), held);
+	assert.deepEqual(await settle(h, { link: "car:b1b2c3d" }), { ok: true, changed: true, cleared: [], released: [{ id: 3, uid: uid(h, 3) }] });
+	assert.ok(!text(await h.call({ action: "list" })).includes("not landed"));
+	assert.equal(tasks(h)[0].status, "completed");
+	await unchanged(h, () => settle(h, { link: B }));
+});
+
+test("landed: the satisfied part of each wait goes, and the reply and the todo say so", async () => {
+	const h = await start([
+		{ subject: "One link", waitsOn: "car:a1b2c3d" },
+		{ subject: "Two links", waitsOn: `${A}  todo:t_k7wrx2jzfq` },
+		{ subject: "A deadline too", waitsOn: A, until: "2099-12-01T09:00:00Z", metadata: { ticket: "MP-1" } },
+		{ subject: "Prose", waitsOn: `${A} and then ask Pat` },
+		{ subject: "Another car", waitsOn: B },
+		{ subject: "Closed" },
+	]);
+	const before = tasks(h);
+	const reply = await settle(h);
+	assert.deepEqual(reply, { ok: true, changed: true, released: [], cleared: [
+		{ id: 1, uid: uid(h, 1) },
+		{ id: 2, uid: uid(h, 2), waitsOn: "todo:t_k7wrx2jzfq" },
+		{ id: 3, uid: uid(h, 3), until: "2099-12-01T09:00:00Z" },
+	] });
+	const now = tasks(h);
+	assert.deepEqual(now.map(t => t.metadata), [undefined, { waitsOn: "todo:t_k7wrx2jzfq" }, { until: "2099-12-01T09:00:00Z", ticket: "MP-1" }, ...before.slice(3).map(t => t.metadata)]);
+	assert.deepEqual(now[0].settled, [{ link: A, line: "landed 1.68.0 @ 9f9f9f9", at: at(9) }]);
+	assert.deepEqual(now.slice(3), before.slice(3));
+	assert.match(text(await h.call({ action: "get", id: 1 })), /settled: car:a1b2c3d0+ landed 1\.68\.0 @ 9f9f9f9/);
+	await unchanged(h, () => settle(h));
+});
+
+test("landed with then: one new todo with those lines and its link of origin, once", async () => {
+	const h = await start();
+	const reply = await followUp(h);
+	assert.deepEqual(reply, { ok: true, changed: true, id: 2, uid: uid(h, 2), status: "pending" });
+	const { uid: id, ...made } = tasks(h)[1];
+	assert.match(id!, /^t_[a-z2-7]{10}$/);
+	assert.deepEqual(made, { id: 2, subject: "After car a1b2c3d", status: "pending", description: "check ws01 runs 1.68.0\nclose MP-1", source: A });
+	assert.match(text(await h.call({ action: "get", id: 2 })), /source: car:a1b2c3d/);
+	assert.deepEqual(await unchanged(h, () => followUp(h, { link: "car:a1b2c3d", subject: "again" })), { ...reply, changed: false });
+	await h.call({ action: "update", id: 2, status: "completed" });
+	assert.equal((await unchanged(h, () => followUp(h))).status, "completed");
+	assert.equal((await followUp(h, { link: `${A} todo:${uid(h)}` })).id, 3, "another origin is another todo");
+	await h.call({ action: "delete", id: 3 });
+	assert.equal((await unchanged(h, () => followUp(h, { link: `todo:${uid(h)} ${A}` }))).status, "deleted");
+});
+
+test("malformed requests are refused as invalid and write nothing", async () => {
+	const h = await start([{ subject: "Ship it", waitsOn: A }]);
+	const links = [undefined, "", "the train", "car:xyz", "car:a1b2c", `${A} soon`, "monitor:254e8f04-84f2-4af2-b1f7-3b256156cc64", 7];
+	for (const to of links) await unchanged(h, () => handOver(h, { to }), "invalid");
+	for (const link of [...links, `${A} ${B}`]) {
+		await unchanged(h, () => reopen(h, { link }), "invalid");
+		await unchanged(h, () => settle(h, { link }), "invalid");
+	}
+	for (const link of links) await unchanged(h, () => followUp(h, { link }), "invalid");
+	for (const when of [undefined, "", "yesterday", "2026-12-23", "2026-12-23T10:00:00", "2099-01-01T00:00:00Z"]) {
+		await unchanged(h, () => handOver(h, { at: when }), "invalid");
+		await unchanged(h, () => reopen(h, { at: when }), "invalid");
+		await unchanged(h, () => settle(h, { at: when }), "invalid");
+	}
+	for (const blank of [undefined, " ", 3]) {
+		for (const field of ["item", "receipt", "line"]) await unchanged(h, () => handOver(h, { [field]: blank }), "invalid");
+		await unchanged(h, () => reopen(h, { reason: blank }), "invalid");
+		await unchanged(h, () => settle(h, { line: blank }), "invalid");
+		await unchanged(h, () => followUp(h, { subject: blank }), "invalid");
+		await unchanged(h, () => followUp(h, { lines: [blank] }), "invalid");
+	}
+	for (const lines of [undefined, [], "text"]) await unchanged(h, () => followUp(h, { lines }), "invalid");
+	// Text never costs a return: it is folded to one line and cut.
+	assert.equal((await handOver(h, { line: `train\n1224ha ${"x".repeat(2000)}` })).changed, true);
+	const { line } = tasks(h)[0].handedOver!;
+	assert.match(line, /^train 1224ha x+…$/);
+	assert.equal(Array.from(line).length, 500);
+});
+
+test("only the active session answers, once, with the arguments as they stood at emit", async () => {
+	const h = await start();
+	const req = { v: 1, sessionId: h.sessionId, item: uid(h), to: A, receipt: "r", line: "train 1, car a", at: at(1), out: undefined as Promise<Reply> | undefined };
+	for (const wrong of [{ v: 2 }, { sessionId: "other" }, { out: null }]) for (const event of ["hand-over", "reopen", "settle", "follow-up"]) {
+		const data = { ...req, ...wrong };
+		h.emit(`todo:${event}`, data);
+		assert.equal(data.out, wrong.out === null ? null : undefined);
+	}
+	h.emit("todo:hand-over", req);
+	const { out } = req;
+	h.emit("todo:hand-over", req);
+	assert.equal(req.out, out);
+	req.to = B;
+	await out;
+	assert.equal(tasks(h)[0].handedOver!.to, A);
+	const queued = reopen(h);
+	await h.fire("session_shutdown");
+	assert.equal((await queued).code, "blocked");
+	assert.equal(tasks(h)[0].status, "completed");
+	const late = { ...req, out: undefined };
+	h.emit("todo:hand-over", late);
+	assert.equal(late.out, undefined);
+});
+
+test("a hand-over waits for a running todo call and keeps its change; one asked from inside a guard is refused", async () => {
+	const h = await start();
+	const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+	let inside: Reply | undefined;
+	h.emit("todo:guard", { v: 1, id: "slow", check: async () => { inside = await handOver(h); entered.resolve(); await resume.promise; } });
+	const update = h.call({ action: "update", id: 1, owner: "me" });
+	await entered.promise;
+	assert.equal(inside!.code, "blocked");
+	const pending = handOver(h);
+	resume.resolve();
+	await update;
+	assert.equal((await pending).changed, true);
+	assert.deepEqual([tasks(h)[0].owner, tasks(h)[0].status], ["me", "completed"]);
+});
+
+test("a failed append commits nothing and can be asked again", async () => {
+	let fail = false;
+	const h = await start(undefined, { failAppend: () => fail });
+	fail = true;
+	const reply = await handOver(h);
+	assert.deepEqual([reply.ok, reply.code], [false, "blocked"]);
+	assert.match(reply.refusal!, /disk full/);
+	assert.equal(getState(h.sessionId).tasks[0].status, "pending");
+	fail = false;
+	assert.equal((await handOver(h)).changed, true);
+});
+
+test("on disk: a second process on the same file writes nothing; reload keeps the hand-over and it reopens", async () => {
+	const h = loadMove();
+	await h.fire("session_start");
+	await h.call({ action: "create", subject: "Ship it" });
+	const file = h.manager.getSessionFile()!;
+	const copy = loadMove({ manager: SessionManager.open(file) });
+	await copy.fire("session_start");
+	const bytes = readFileSync(file);
+	const refused = await handOver(copy);
+	assert.equal(refused.code, "blocked");
+	assert.match(refused.refusal!, /another live writer/);
+	assert.deepEqual(readFileSync(file), bytes);
+	await copy.fire("session_shutdown");
+	assert.equal((await handOver(h)).changed, true);
+	await h.fire("session_shutdown");
+	const again = loadMove({ manager: SessionManager.open(file) });
+	await again.fire("session_start");
+	assert.equal(tasks(again)[0].handedOver!.to, A);
+	await unchanged(again, () => handOver(again));
+	assert.equal((await reopen(again)).status, "in_progress");
+	await again.fire("session_shutdown");
+});
+
+test("a write lands on the branch pi is on", async () => {
+	const h = loadMove();
+	await h.fire("session_start");
+	const root = h.manager.getLeafId()!;
+	await h.call({ action: "create", subject: "Ship it" });
+	const item = uid(h);
+	h.manager.branch(root);
+	assert.equal((await handOver(h, { item })).code, "unknown");
+	assert.equal(replayLedger(h.manager.getBranch()), undefined);
+	await h.fire("session_shutdown");
+});
+
+test("a move and a session import carry the hand-over, so the holder of the todo reopens it", async () => {
+	const h = loadMove();
+	await h.fire("session_start");
+	await h.call({ action: "create", subject: "Ship it" });
+	const item = uid(h);
+	await handOver(h);
+	const pool = loadMove();
+	await pool.fire("session_start");
+	const moved = await h.call({ action: "move", ids: [1], to: pool.sessionId });
+	const { movePath } = moved.details as { movePath: string };
+	const gone = await unchanged(h, () => reopen(h, { item }), "moved");
+	assert.equal(gone.movedTo, pool.sessionId);
+	assert.equal((await unchanged(h, () => handOver(h, { item }), "moved")).movedTo, pool.sessionId);
+	await pool.call({ action: "import", append: true, path: movePath });
+	assert.equal(tasks(pool)[0].handedOver!.to, A);
+	const heir = load();
+	await heir.fire("session_start");
+	const taken = await heir.call({ action: "import", session: pool.manager.getSessionFile() });
+	assert.ok(!text(taken).startsWith("Error"), text(taken));
+	for (const holder of [pool, heir]) assert.equal((await reopen(holder, { item })).status, "in_progress");
+	for (const s of [h, pool]) await s.fire("session_shutdown");
+});
+
+test("lists written by 0.22.2 stay valid, and its schema reads a hand-over as completed", async () => {
+	const old = { v: 1, tasks: [{ id: 1, uid: "t_aaaaaaaaaa", subject: "Ship it", status: "in_progress" }, { id: 2, uid: "t_bbbbbbbbbb", subject: "Next", status: "pending", blockedBy: [1] }], nextId: 3 };
+	const h = load({ branch: [{ type: "custom", customType: "todo/v1", data: old }] });
+	await h.fire("session_start");
+	await handOver(h);
+	const schema = structuredClone(TODO_V1_SCHEMA) as { $defs: { task: { properties: Record<string, unknown> } } };
+	for (const key of ["handedOver", "returned", "settled", "source"]) {
+		assert.ok(key in schema.$defs.task.properties, key);
+		delete schema.$defs.task.properties[key];
+	}
+	assert.ok(Compile(schema as never).Check(snapshots(h.branch).at(-1)));
+	assert.equal(tasks(h)[0].status, "completed");
+	for (const bad of [{ to: "" }, { to: A }, "yes"]) assert.equal(isSnapshotV1({ v: 1, nextId: 2, tasks: [{ id: 1, subject: "x", status: "completed", handedOver: bad }] }), false);
+});
+
+test("the list, card, panel and /todos say handed over with the train and car, in zh-TW too, and hold dependents after the row fades", async (t) => {
+	const h = await start([{ subject: "Ship it" }, { subject: "Other" }]);
+	await h.call({ action: "create", subject: "Needs the change", blockedBy: [1] });
+	await handOver(h);
+	const theme = { fg: (_c: string, s: string) => s, strikethrough: (s: string) => `~${s}~` } as unknown as Theme;
+	setActiveRenderSession(h.sessionId);
+	let command!: (args: string, ctx: ExtensionCommandContext) => Promise<void>;
+	registerTodosCommand({ registerCommand: (_: string, c: { handler: typeof command }) => { command = c.handler; } } as unknown as ExtensionAPI);
+	const label = { C: ["handed over", "not landed"], "zh_TW.UTF-8": ["已交車", "尚未落地"] };
+	t.after(() => { process.env.LC_ALL = "C"; });
+	for (const [locale, [done, waits]] of Object.entries(label)) {
+		process.env.LC_ALL = locale;
+		let widget!: { render(width: number): string[] }, notice = "";
+		const ui = { theme, notify: (s: string) => { notice = s; }, getToolsExpanded: () => true,
+			setWidget: (_k: string, make?: (tui: object, t: Theme) => typeof widget) => { if (make) widget = make({ mode: "regular", requestRender() {} }, theme); } } as unknown as ExtensionUIContext;
+		const overlay = new TodoOverlay();
+		overlay.setUICtx(ui);
+		overlay.update();
+		await command("", { ...h.ctx, hasUI: true, ui } as ExtensionCommandContext);
+		const list = await h.call({ action: "list" });
+		const mark = new RegExp(`Ship it.*${done}.*train 1224ha, car a1b2c3d`);
+		for (const [name, body] of Object.entries({ list: text(list), panel: widget.render(160).join("\n"), command: notice })) {
+			assert.match(body, mark, name);
+			assert.match(body, new RegExp(`Needs the change.*⛓ #1.*${waits}`), name);
+			assert.ok(!body.includes("~Ship it~"), "a hand-over is not struck out as done");
+		}
+		assert.match(renderTodoResult(list, theme).render(200).join("\n"), new RegExp(`${done}.*train 1224ha, car a1b2c3d.*#1`));
+		for (let view = 0; view < 2; view++) {
+			overlay.hideCompletedTasksFromPreviousTurn();
+			const body = widget.render(160).join("\n");
+			assert.ok(!body.includes("Ship it"));
+			assert.match(body, new RegExp(`Needs the change.*⛓ #1.*${waits}`), "the fold hides the row, not the hold");
+			overlay.cycleView();
+		}
+		overlay.dispose();
+	}
+});
+
+test("a snapshot copy keeps the records", async () => {
+	const h = await start();
+	await handOver(h);
+	const path = join(dir, "copy.json");
+	writeFileSync(path, JSON.stringify(snapshots(h.branch).at(-1)));
+	const copy = load();
+	await copy.fire("session_start");
+	await copy.call({ action: "import", path });
+	assert.equal((await reopen(copy)).status, "in_progress");
+});
