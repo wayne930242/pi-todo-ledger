@@ -235,7 +235,7 @@ export default function (
 	const rotation = registerRotation(pi, transferWriters, resumeWitnesses);
 	registerTodoTool(pi, finish, transferWriters);
 	registerTransferEvents(pi, finish, transferWriters);
-	registerHandoverEvents(pi, transferWriters);
+	registerHandoverEvents(pi, transferWriters, () => void refresh().catch(() => undefined));
 	registerFlowTool(pi, finish);
 	registerHerdrOwner(pi, finish);
 	registerCheckProbe(pi);

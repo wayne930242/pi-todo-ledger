@@ -77,7 +77,8 @@ const EVENTS: Record<string, (req: Request) => Step> = {
 	},
 };
 
-export function registerHandoverEvents(pi: ExtensionAPI, writers: TransferWriters): void {
+/** `redraw` shows a write at once: it comes with no tool call or turn, so nothing else would refresh the panel of an idle session. */
+export function registerHandoverEvents(pi: ExtensionAPI, writers: TransferWriters, redraw: () => void): void {
 	let active: { ctx: ExtensionContext; id: string } | undefined;
 	pi.on("session_start", (_event, ctx) => {
 		active = undefined;
@@ -120,6 +121,7 @@ export function registerHandoverEvents(pi: ExtensionAPI, writers: TransferWriter
 				dropRollups(id, before, next);
 				await published;
 				await writeRollup(id);
+				redraw();
 				return reply;
 			});
 		} catch (error) {

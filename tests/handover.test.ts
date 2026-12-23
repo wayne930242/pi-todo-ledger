@@ -665,6 +665,27 @@ test("the list, card, panel and /todos say handed over with the train and car, i
 	}
 });
 
+test("a receipt redraws the panel of an idle session, and a repeat does not", async (t) => {
+	const theme = { fg: (_c: string, s: string) => s, strikethrough: (s: string) => s } as unknown as Theme;
+	let widget: { render(width: number): string[] } | undefined, redraws = 0;
+	const h = load({ ui: { theme, notify() {}, getToolsExpanded: () => false,
+		setWidget: (_k: string, make?: (tui: object, t: Theme) => typeof widget) => { widget = make?.({ mode: "regular", requestRender: () => { redraws++; } }, theme); } } });
+	setActiveRenderSession(h.sessionId);
+	t.after(() => h.fire("session_shutdown"));
+	await h.fire("session_start");
+	await h.call({ action: "create", subject: "Ship it" });
+	await h.fire("tool_execution_end", { toolName: "todo" });
+	assert.match(widget!.render(120).join("\n"), /Ship it/);
+	redraws = 0;
+	await handOver(h);
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(redraws, 1);
+	assert.match(widget!.render(120).join("\n"), /handed over · train 1224ha/);
+	await handOver(h);
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(redraws, 1);
+});
+
 test("a snapshot copy keeps the records", async () => {
 	const h = await start();
 	await handOver(h);
