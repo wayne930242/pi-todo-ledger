@@ -619,7 +619,7 @@ A repeated request returns `{ ok: true, changed: false }` and writes nothing.
 | `code` | Meaning |
 | --- | --- |
 | `invalid` | The request is malformed; repeating it cannot help. |
-| `blocked` | The ledger cannot write now: a rotation is pending, another process owns or has extended the journal, the session ended, the request came from inside a guard, the append failed, or `at` is more than five minutes ahead of this machine's clock. Ask again later. |
+| `blocked` | The ledger cannot write now: a rotation is pending, another process owns the journal, the session ended, the request came from inside a guard, the append failed, or `at` is more than five minutes ahead of this machine's clock. Ask again later. If another process has written to the journal since this one read it, this pi must reopen the session first. |
 | `unknown` | No such todo on this branch, or it was deleted. |
 | `moved` | The todo moved to the session in `movedTo`; ask there. |
 | `closed` | To hand over or reopen: the todo was completed without a hand-over. |

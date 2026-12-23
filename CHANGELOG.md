@@ -8,7 +8,7 @@ If the car comes back, the extension reopens the same todo with the reason.
 Tasks blocked by a handed-over todo stay blocked until the car lands.
 
 Extensions can also clear a wait on something that has happened, and create one follow-up todo linked to where it came from.
-Repeating any of these requests changes nothing.
+These requests can arrive in any order, and repeating one changes nothing.
 The `todo` tool itself cannot hand a todo over.
 Ledger 0.22.2 reads a handed-over todo as `completed`.
 
@@ -18,7 +18,7 @@ Ledger 0.22.2 reads a handed-over todo as `completed`.
 被這個待辦擋住的工作，要等車廂落地才能開始。
 
 等待的事情發生後，擴充套件可以清除待辦上的等待標記，也可以建立一個後續待辦，並註明來源。
-同樣的請求重複送出，不會再改動清單。
+這些請求不論先後送達，結果都一樣，重複送出也不會再改動清單。
 `todo` 工具本身不能把待辦標成已交車。
 0.22.2 版會把已交車的待辦讀成 `completed`。
 
