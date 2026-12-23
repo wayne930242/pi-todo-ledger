@@ -139,7 +139,47 @@
           "description": "Runs of checks, oldest first. Append-only: a later snapshot of the same task starts with the earlier snapshot's entries.",
           "type": "array",
           "items": { "$ref": "#/$defs/evidence" }
-        }
+        },
+        "handedOver": { "$ref": "#/$defs/handover" },
+        "returned": {
+          "description": "Past hand-overs that came back, oldest first.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["link", "reason", "at", "handedOver"],
+            "properties": {
+              "link": { "type": "string", "minLength": 1 },
+              "reason": { "type": "string", "minLength": 1 },
+              "at": { "type": "string" },
+              "handedOver": { "$ref": "#/$defs/handover" }
+            }
+          }
+        },
+        "settled": {
+          "description": "Links this task waited on, or was handed over to, that have happened.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["link", "line", "at"],
+            "properties": {
+              "link": { "type": "string", "minLength": 1 },
+              "line": { "type": "string", "minLength": 1 },
+              "at": { "type": "string" }
+            }
+          }
+        },
+        "source": { "description": "The links a follow-up task came from.", "type": "string", "minLength": 1 }
+      }
+    },
+    "handover": {
+      "description": "On a completed task: another owner holds the work, and no pass is claimed (CONTRACT.md, Hand a todo over). Written by an extension's receipt, never by a todo call.",
+      "type": "object",
+      "required": ["to", "receipt", "line", "at"],
+      "properties": {
+        "to": { "description": "One or more links, separated by a space, such as car:<sha>.", "type": "string", "minLength": 1 },
+        "receipt": { "type": "string", "minLength": 1 },
+        "line": { "type": "string", "minLength": 1 },
+        "at": { "type": "string" }
       }
     },
     "check": {

@@ -3,7 +3,7 @@ import { applyTaskMutation, changesState, type ApplyResult } from "../state/stat
 import type { TaskState } from "../state/state.ts";
 import { commitState, replaceState } from "../state/store.ts";
 import { buildToolResult } from "../tool/response-envelope.ts";
-import type { TaskAction, TaskMutationParams } from "../tool/types.ts";
+import type { Task, TaskAction, TaskMutationParams } from "../tool/types.ts";
 import type { GuardOp } from "./contract.ts";
 import { appendLedger } from "./journal.ts";
 import { emitChanged } from "./phase-event.ts";
@@ -130,6 +130,17 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 
 export type FinishCall = ReturnType<typeof makeFinishCall>;
 
+/** Append, commit and publish a prepared change in this tick: no await may come between the caller's read of `before` and this. Resolves once `todo:changed` went out. */
+export function writeNow(pi: ExtensionAPI, ctx: ExtensionContext, before: TaskState, after: TaskState, touched: readonly Task[]): Promise<void> {
+	const sessionId = ctx.sessionManager.getSessionId();
+	appendLedger(pi, ctx.sessionManager, before, after);
+	commitState(sessionId, after);
+	// Published after the phase reads, in order with the session's other events; the write itself is done in this tick.
+	return emitChanged(pi, sessionId, after, touched).catch((error) => {
+		console.warn(`[pi-todo-ledger] a todo:changed listener threw: ${error instanceof Error ? error.message : String(error)}`);
+	});
+}
+
 /**
  * The ledger's own bookkeeping of something that already happened (a run's spend, herdr-spend.ts), committed in the same tick its caller read `before` from the
  * session's live branch: an `update` judged by the namespace validators, appended to the branch, then published. Change guards are not asked: they are awaited, and
@@ -145,12 +156,7 @@ export function makeCommitNow(pi: ExtensionAPI, namespaces: NamespaceRegistry) {
 		if (!changesState(result.op)) return undefined;
 		const refusal = namespaces.check(changedTasks(result.op, input, result.state, before));
 		if (refusal) return refusal;
-		appendLedger(pi, ctx.sessionManager, before, result.state);
-		commitState(sessionId, result.state);
-		// Published after the phase reads, in order with the session's other events; the write itself is done in this tick.
-		emitChanged(pi, sessionId, result.state, changedTasks(result.op, input, result.state, before).map((c) => c.task)).catch((error) => {
-			console.warn(`[pi-todo-ledger] a todo:changed listener threw: ${error instanceof Error ? error.message : String(error)}`);
-		});
+		void writeNow(pi, ctx, before, result.state, changedTasks(result.op, input, result.state, before).map((c) => c.task));
 		return undefined;
 	};
 }

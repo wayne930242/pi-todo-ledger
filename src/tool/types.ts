@@ -143,6 +143,18 @@ export interface VerdictInput {
 export const POINTS_MIN = 0;
 export const POINTS_MAX = 10;
 
+/** A closed task whose work another owner now holds. Only an extension's receipt writes it (state/handover.ts). */
+export interface Handover {
+	/** Who holds the work: one or more links as in `waitsOn`, such as `car:<sha>`. */
+	to: string;
+	/** The evidence that they took it. */
+	receipt: string;
+	/** One line for the reader, naming the train and the car. */
+	line: string;
+	/** ISO 8601 UTC: when they took it. */
+	at: string;
+}
+
 export interface Task {
 	uid?: string;
 	origin?: { session: string; id?: number };
@@ -168,6 +180,14 @@ export interface Task {
 	graph?: Graph;
 	/** Runs of checks, oldest first. Append-only. */
 	evidence?: Evidence[];
+	/** Set while a hand-over, not a pass, is what completed this task. */
+	handedOver?: Handover;
+	/** Past hand-overs that came back, oldest first: the link that returned, why, and the record it ended. */
+	returned?: Array<{ link: string; reason: string; at: string; handedOver: Handover }>;
+	/** Links this task waited on, or was handed over to, that have happened. */
+	settled?: Array<{ link: string; line: string; at: string }>;
+	/** The links a follow-up task came from. */
+	source?: string;
 }
 
 /** Legacy full details remain readable both by replay and by historical cards. */
@@ -184,6 +204,7 @@ export interface TaskDetails {
 export interface DisplayRow extends Pick<Task, "id" | "uid" | "status"> {
 	subject?: string;
 	moved?: { to: string };
+	handedOver?: { line: string };
 	metadata?: { waitsOn?: string; until?: string };
 }
 

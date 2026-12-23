@@ -47,6 +47,7 @@ import { BOUND_BRANCH, validateBoundBranch } from "./ledger/head-evidence.ts";
 import { registerHerdrOwner } from "./ledger/herdr-owner.ts";
 import { registerCheckProbe } from "./ledger/check-launch.ts";
 import { registerTransferEvents } from "./ledger/transfer-events.ts";
+import { registerHandoverEvents } from "./ledger/handover-events.ts";
 import { registerBranchProbe } from "./ledger/branch-state.ts";
 import { registerPhaseQuery } from "./ledger/phase-query.ts";
 import { registerWaitQuery } from "./ledger/wait-query.ts";
@@ -234,6 +235,7 @@ export default function (
 	const rotation = registerRotation(pi, transferWriters, resumeWitnesses);
 	registerTodoTool(pi, finish, transferWriters);
 	registerTransferEvents(pi, finish, transferWriters);
+	registerHandoverEvents(pi, transferWriters);
 	registerFlowTool(pi, finish);
 	registerHerdrOwner(pi, finish);
 	registerCheckProbe(pi);
