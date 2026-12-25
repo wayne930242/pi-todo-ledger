@@ -6,7 +6,7 @@ import type { TaskState } from "../state/state.ts";
 import { getActiveRenderSession } from "../state/store.ts";
 import { rollupLabel } from "../ledger/rollup-read.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
-import { displayDetails } from "../tool/display-details.ts";
+import { legacyDetails } from "../tool/display-details.ts";
 import type { DisplayDetails, Task, TaskAction, TaskDetails, TaskMutationParams, TaskStatus } from "../tool/types.ts";
 import type { PlanRow } from "./plan.ts";
 import { handoverLabel, heldLabel, uidSuffix, waitingLabel } from "./task-labels.ts";
@@ -152,7 +152,7 @@ export function renderTodoResult(result: ToolResultView, theme: Theme, isError =
 	if (failure !== undefined) return new Text(theme.fg("error", failure ? `✗ ${failure}` : "✗"), 0, 0);
 
 	const details = result.details as DisplayDetails | TaskDetails | undefined;
-	const tasks = details && ("partial" in details ? details.rows : details.tasks && details.params && displayDetails(details).rows);
+	const view = details && ("partial" in details ? details : details.tasks && details.params ? legacyDetails(details) : undefined), tasks = view?.rows, left = view?.hidden ? theme.fg("dim", `+${view.hidden} ${formatStatusLabel("completed")}`) : undefined;
 	if (tasks?.length) {
 		const rows = tasks.map(task => {
 			const wait = waitingLabel(task, "result"), handed = handoverLabel(task);
@@ -160,9 +160,9 @@ export function renderTodoResult(result: ToolResultView, theme: Theme, isError =
 			const subject = task.subject !== undefined ? ` ${sanitizeTerminalText(task.subject)}` : "";
 			return `${theme.fg(wait ? "warning" : STATUS_COLOR[task.status], label)} #${task.id}${subject}${theme.fg("dim", uidSuffix(task))}`;
 		});
-		return new Text(rows.join("\n"), 0, 0);
+		return new Text([...rows, ...(left ? [left] : [])].join("\n"), 0, 0);
 	}
-	return new Text(theme.fg("success", "✓"), 0, 0);
+	return new Text(left ?? theme.fg("success", "✓"), 0, 0);
 }
 
 type ToolResultView = { content?: Array<{ type: string; text?: string }>; details?: unknown };

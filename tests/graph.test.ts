@@ -61,7 +61,7 @@ test("update replaces graph, null clears it, and the same value is no change", a
 	assert.equal(replayFromBranch(branchOf(h.branch)).tasks[1]!.graph, undefined);
 });
 
-test("list groups open tasks by graph, ungrouped then closed last; without graphs it is unchanged", async () => {
+test("list groups open tasks by graph, ungrouped last, closed only when asked for; without graphs it is unchanged", async () => {
 	const h = load();
 	await h.call({ action: "create", tasks: [{ subject: "A" }, { subject: "B" }] });
 	assert.equal(stableText(await h.call({ action: "list" })), "[pending] #1 A <uid>\n[pending] #2 B <uid>");
@@ -87,10 +87,10 @@ test("list groups open tasks by graph, ungrouped then closed last; without graph
 			"no graph:",
 			"[pending] #1 A <uid>",
 			"[pending] #2 B <uid>",
-			"closed:",
-			"[completed] #6 F <uid>",
+			'1 completed not shown: status "completed" lists them, includeDeleted: true lists everything',
 		].join("\n"),
 	);
+	assert.match(stableText(await h.call({ action: "list", includeDeleted: true })), /\[pending\] #2 B <uid>\nclosed:\n\[completed\] #6 F <uid>$/);
 	assert.equal(stableText(await h.call({ action: "list", status: "completed" })), "[completed] #6 F <uid>");
 });
 

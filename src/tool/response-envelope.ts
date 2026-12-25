@@ -141,8 +141,9 @@ export function formatContent(op: Op, state: TaskState, rollup?: RollupLine): st
 		case "clear":
 			return `Cleared ${op.count} tasks`;
 		case "list": {
-			const { shown, positioned } = listView(state.tasks, op.statusFilter, op.includeDeleted);
-			return shown.length === 0 ? "No tasks" : formatList(shown, state.tasks, positioned, rollup);
+			const { shown, positioned, hidden } = listView(state.tasks, op.statusFilter, op.includeDeleted);
+			const body = shown.length ? formatList(shown, state.tasks, positioned, rollup) : hidden ? "No open tasks" : "No tasks";
+			return hidden ? `${body}\n${hidden} completed not shown: status "completed" lists them, includeDeleted: true lists everything` : body;
 		}
 		case "get":
 			return formatGetLines(op.task, state);

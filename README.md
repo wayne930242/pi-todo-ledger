@@ -114,7 +114,7 @@ There is no force flag; deleting the todo stays allowed.
 If the work was abandoned, set `status` to `"completed"` and `metadata.void` to `{ "why": "Superseded by round 2" }` in the same update to close it without claiming a pass.
 To bind a todo by hand, set `metadata.boundBranch` to `{ "repo": "<path in the repository>", "ref": "<branch>" }`; such a binding completes only on evidence for the head.
 Todos without a binding complete as before.
-`list` and `get` show a bound todo's branch as `unpushed`, `pushed`, `merged into <base>` or `deleted`, read when you ask and cached for a minute. For a completed todo whose branch merged, `get` adds the lines that clean it up (`git -C '<repo>' worktree remove '<worktree>'`, `git -C '<repo>' branch -d '<ref>'`, never a force form); pi-straw-boss's wrap reads them through the [`todo:branches`](CONTRACT.md#branch-state-and-cleanup) event.
+`get`, and `list` for each todo it lists, show a bound todo's branch as `unpushed`, `pushed`, `merged into <base>` or `deleted`, read when you ask and cached for a minute. For a completed todo whose branch merged, `get` adds the lines that clean it up (`git -C '<repo>' worktree remove '<worktree>'`, `git -C '<repo>' branch -d '<ref>'`, never a force form); pi-straw-boss's wrap reads them through the [`todo:branches`](CONTRACT.md#branch-state-and-cleanup) event.
 
 ### Place an open task
 
@@ -149,7 +149,7 @@ The panel claims every run row it paints, so the host's Subagents box shows only
 See [docs/overlay.md](docs/overlay.md#other-workers).
 With pi-straw-boss loaded, the panel also shows the merge-train cars the session sent (`🚂 1128c ▰▰▰▱▱▱▱ merge 12m`) and the questions it asked that wait on you (`⏸ 等你：…`), each under the todo it belongs to, else in a group; see [docs/overlay.md](docs/overlay.md#cars-and-questions-pi-straw-boss).
 
-`/todos` and the panel's full view indent each open task under its first unfinished blocker; the panel's default focus view lists tasks flat and names every unfinished blocker after the subject. Both show the owner as `@owner`.
+`/todos` and the panel's full view indent each open task under its first unfinished blocker; the panel's default focus view lists tasks flat and names every unfinished blocker after the subject. Both show the owner as `@owner`. `/todos` counts the completed todos; `/todos all` lists them.
 To mark a task as waiting, pass `waitsOn` with what it waits on (a person, CI, `trains to end`); to defer it until a particular time, pass `until` with an ISO timestamp, e.g. `2027-01-15T09:00:00+08:00`.
 `create` and `update` take both, `update` with `null` clears one, and completing or deleting the task clears both.
 An open task shows `⏸` with what it waits on or the future deadline in local time.
@@ -169,7 +169,8 @@ A wait with only `until` ends when that time passes; a `waitsOn` wait lasts unti
 `graph` names the work graph of the plan a task belongs to, one of `single-loop`, `fan-out/fan-in`, and `orchestrator-worker`; any other value is refused.
 One session often runs several plans, so each task carries its own.
 An update replaces it and `graph: null` clears it.
-By default, when an open task names a graph, `list` groups tasks under one `<graph>:` header per graph, then `no graph:`, then `closed:`.
+By default, when an open task names a graph, `list` groups tasks under one `<graph>:` header per graph, then `no graph:`, then `closed:` for the closed rows it shows.
+Completed todos are only counted, in one last line; `status: "completed"` lists them, and `includeDeleted: true` lists everything.
 With a saved order, `list` repeats the header whenever the sequence returns to a graph.
 A `metadata.graph` holding one of the three names, as earlier sessions wrote it, is read as `graph` when the list is restored or imported.
 

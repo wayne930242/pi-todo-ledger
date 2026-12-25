@@ -49,7 +49,7 @@ import {
 	TodoParamsSchema,
 } from "./tool/types.ts";
 import { formatPlanTaskLine, renderTodoCall, renderTodoResult } from "./view/format.ts";
-import { planView } from "./view/plan.ts";
+import { finishedOf, listView, planView } from "./view/plan.ts";
 
 // English fallbacks for localized /todos section headers — the box-drawing
 // decoration is part of the localized string so translators can adjust spacing.
@@ -165,8 +165,7 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 					if (kidsView) notes.push(kidsView);
 				}
 				if (result.op.kind === "list") {
-					const filter = result.op.statusFilter;
-					const branches = await branchLabels(after.tasks.filter((t) => !filter || t.status === filter));
+					const branches = await branchLabels(listView(after.tasks, result.op.statusFilter, result.op.includeDeleted).shown);
 					const label = (t: Task) => [rollupLabel(sessionId, t), branches.get(t.id)].filter(Boolean).join("\n    ") || undefined;
 					if (after.tasks.some((t) => label(t))) content = [{ type: "text" as const, text: formatContent(result.op, after, label) }, ...content.slice(1)];
 				}
@@ -201,8 +200,8 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 
 export function registerTodosCommand(pi: ExtensionAPI): void {
 	pi.registerCommand(COMMAND_NAME, {
-		description: "Show the current branch's plan by dependency, then its completed todos",
-		handler: async (_args, ctx) => {
+		description: "Show the current branch's plan by dependency, with the number of completed todos; /todos all lists them too",
+		handler: async (args, ctx) => {
 			if (!ctx.hasUI) {
 				ctx.ui.notify(t("command.requires_interactive", ERR_REQUIRES_INTERACTIVE), "error");
 				return;
@@ -225,10 +224,11 @@ export function registerTodosCommand(pi: ExtensionAPI): void {
 			if (plan.sharedGraph) header.push(plan.sharedGraph);
 			const lines = [header.join(" · ")];
 			for (const task of plan.ordered) lines.push(`  ${formatPlanTaskLine(task, ctx.ui.theme, true, plan.rows.get(task.id))}`);
-			if (completed.length) {
-				lines.push(t("command.section.completed", SECTION_COMPLETED));
-				for (const task of completed) lines.push(`  ${formatPlanTaskLine(task, ctx.ui.theme, true)}`);
-			}
+			const finished = args.trim() === "all" ? new Set<Task>() : finishedOf(state.tasks);
+			const listed = completed.filter((task) => !finished.has(task));
+			if (completed.length) lines.push(t("command.section.completed", SECTION_COMPLETED));
+			for (const task of listed) lines.push(`  ${formatPlanTaskLine(task, ctx.ui.theme, true)}`);
+			if (finished.size) lines.push(`  ${finished.size} · /todos all`);
 
 			ctx.ui.notify(lines.join("\n"), "info");
 		},

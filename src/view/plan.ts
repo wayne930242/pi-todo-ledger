@@ -14,12 +14,22 @@ export interface PlanRow {
 
 const hasPosition = (task: Task) => isOpen(task) && task.order !== undefined;
 
-/** Project the whole open graph before filtering. Legacy lists retain their own grouping and storage order. */
-export function listView(tasks: readonly Task[], status?: TaskStatus, includeDeleted = false) {
+/** Completed todos that nothing open waits on: a plain list counts them instead of printing them. A handed-over one that still holds an open todo stays. */
+export function finishedOf(tasks: readonly Task[]): Set<Task> {
+	const holding = new Set(tasks.flatMap(t => heldBy(t, tasks)));
+	return new Set(tasks.filter(t => t.status === "completed" && !holding.has(t.id)));
+}
+
+/**
+ * Project the whole open graph before filtering. Legacy lists retain their own grouping and storage order.
+ * Without a status, finished todos are left out and counted in `hidden`; `everything` shows them and the deleted ones too.
+ */
+export function listView(tasks: readonly Task[], status?: TaskStatus, everything = false) {
 	const positioned = tasks.some(hasPosition);
 	const sequence = positioned ? [...planView(tasks).ordered, ...tasks.filter(t => !isOpen(t))] : tasks;
-	const shown = sequence.filter(t => (includeDeleted || t.status !== "deleted" || t.moved) && (!status || t.status === status));
-	return { positioned, shown };
+	const finished = status || everything ? new Set<Task>() : finishedOf(tasks);
+	const shown = sequence.filter(t => (everything || t.status !== "deleted" || t.moved) && (!status || t.status === status) && !finished.has(t));
+	return { positioned, shown, hidden: finished.size };
 }
 
 /**

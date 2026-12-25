@@ -131,7 +131,7 @@ export async function childrenView(task: Task): Promise<string | undefined> {
 			lines.push(`${head}: ${clean(ledger)}`);
 			continue;
 		}
-		const { shown: tasks } = listView((ledger.snapshot?.tasks ?? []).filter(t => t.status !== "deleted"));
+		const { shown: tasks } = listView((ledger.snapshot?.tasks ?? []).filter(t => t.status !== "deleted"), undefined, true);
 		const done = tasks.filter((t) => t.status === "completed").length;
 		lines.push(`${head}: ${tasks.length ? `${done}/${tasks.length} todos done` : "no todos (it works the item itself)"}`);
 		for (const t of tasks) {

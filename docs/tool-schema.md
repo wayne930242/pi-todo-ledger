@@ -81,7 +81,7 @@ todo({
   status?: "pending" | "in_progress" | "completed" | "deleted",
 
   // list-only
-  includeDeleted?: boolean,           // default false — hides ordinary deletions, not moved rows
+  includeDeleted?: boolean,           // default false: open todos and moved rows; true shows completed and deleted ones too
 })
 ```
 
@@ -161,6 +161,8 @@ A `completed` task that was [handed over](../CONTRACT.md#hand-a-todo-over-reply-
 A transition to the current status is accepted as a no-op unless the task has moved; move tombstones are immutable.
 `delete` keeps the task as a tombstone so historic `blockedBy` references still
 resolve; ordinary deletions are hidden from `list` unless you pass `includeDeleted: true`.
+A plain `list` shows the open todos and ends with the number of completed ones; `status: "completed"` lists those.
+A handed-over todo that still holds an open one back stays in the plain list.
 Moved rows are listed by default with their destination and move time.
 
 ## Dependencies
@@ -226,8 +228,10 @@ An open task that follows the [waiting convention](../README.md#using-it) also s
 | Imported | `Imported 7 tasks` |
 | Cleared | `Cleared 7 tasks` |
 | `list` row | `[in_progress] #3 Write the parser (writing the parser) ⛓ #1,#2` |
-| `list` when an open task names a graph | By default, one `<graph>:` section per graph, then `no graph:` and `closed:`. With a saved order, a heading repeats when the list returns to a graph. |
-| `list` with nothing to show | `No tasks` |
+| `list` when an open task names a graph | By default, one `<graph>:` section per graph, then `no graph:`, and `closed:` when completed todos are asked for. With a saved order, a heading repeats when the list returns to a graph. |
+| `list` that leaves out completed todos | a last line, `2 completed not shown: status "completed" lists them, includeDeleted: true lists everything`; the card ends with `+2 completed` |
+| `list` with only completed todos | `No open tasks`, then that line |
+| `list` with no todos | `No tasks` |
 | `get` | `#3 [pending] Write the parser`, then one indented line per set field: `description`, `activeForm`, `blockedBy`, `blocks`, `owner`, `points`, `anchor`, `graph`, and one `evidence: pass npm test @abc1234 (2026-11-24T09:00:00.000Z)` line per run |
 | Any rejection | `Error: <message>` |
 
