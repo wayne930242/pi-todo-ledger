@@ -55,10 +55,13 @@ export function renderCheckBlock(task: Task, facts: CheckFacts, cwd: string, lau
 			`${PAD}one leading \`cd <dir> &&\` and trailing redirections are allowed;`,
 			`${PAD}pipes, chains, other prefixes and expansions do not count.`,
 		);
-		if (!facts.binding && !binds) lines.push(`${PAD}Runs are witnessed only while the todo is bound to a branch.`);
+		if (!facts.binding && !binds) lines.push(`${PAD}${req.fresh.length ? "Until the todo is bound to a branch, only a failing [new] line is witnessed." : "Runs are witnessed only while the todo is bound to a branch."}`);
 		if (req.fresh.some((i) => !facts.red[i])) {
 			const target = facts.red.some(Boolean) ? "[new] line without a red" : "[new] line";
-			lines.push(`  new:    run each ${target} once failing on a commit after the binding's start (the red-test commit), before the fix.`);
+			lines.push(
+				`  new:    run each ${target} once failing on the commit that adds its test, before the fix;`,
+				`${PAD}if the fix is in, in a separate checkout of that commit (git worktree add --detach <dir> <commit>).`,
+			);
 		}
 	}
 	if (check.verdicts?.length) {

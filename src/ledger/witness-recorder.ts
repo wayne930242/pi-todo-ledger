@@ -3,7 +3,7 @@
  * reads, before the run, the checkout the command runs in: the session's cwd, or the directory of one leading `cd <dir> &&`. The run is a
  * candidate when that checkout has a bound branch's head as its HEAD, no uncommitted change and no untracked file. When the call ends with exit 0 and
  * HEAD has not moved, the ledger appends a `todo/witness` entry naming the command, the checkout and the heads of those bound branches.
- * A session with no open bound anchor matching every check in the call reads no git.
+ * A session with no open bound anchor matching every check in the call reads no git, but for an unbound todo's `new` command (below).
  *
  * A long check runs under pi-loop-monitor's `MonitorCreate` instead. A `MonitorCreate` call of this session is read the same way before it
  * starts (its shell runs in the pi process's directory, or that of its leading `cd`); the `monitor:started` event it causes on `pi.events`
@@ -15,6 +15,8 @@
  *
  * A failing run (a non-zero exit code; status `error` for a monitor) of a todo's `check.new` command, run alone, is recorded the same way as
  * a `todo/witness-fail` entry, on any commit checked out in the bound repository: the red run that must come before that command's green.
+ * A todo not bound yet has its `new` command's failing run recorded too, on the branch checked out there: a main often writes the test and
+ * the fix first, and the launch that binds the todo comes later. Whether the run counts is judged once the todo is bound.
  */
 
 import { homedir } from "node:os";
@@ -22,7 +24,7 @@ import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { getState, listGeneration, sid } from "../state/store.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
-import { cleanAt, commitOf, commonDirOf, GitReadError, headAt, pathIdentity, statusAt } from "./git-branch.ts";
+import { branchAt, cleanAt, commitOf, commonDirOf, GitReadError, headAt, ownCommit, pathIdentity, statusAt } from "./git-branch.ts";
 import { ATTEMPT_EVENT, type AttemptEvent } from "./contract.ts";
 import { launchedFiles } from "./launch-record.ts";
 import { type Certificate, IMPACT, IMPACT_STOP, impactRequest, impactsOn, type LedgerContext, partKey } from "./impact.ts";
@@ -37,7 +39,7 @@ import { openParentTask } from "./parent-link.ts";
 import { writeRollup } from "./rollup.ts";
 import { type BoundBranch, boundBranchOf } from "./head-evidence.ts";
 import {
-	ATTEMPT_ENTRY_TYPE, type AttemptRef, type CheckRun, inspectCheckRun, matchSteps, MAX_WITNESSED_COMMAND, mentionedParts, parseRun,
+	ATTEMPT_ENTRY_TYPE, type AttemptRef, type CheckRun, inspectCheckRun, matchedParts, matchSteps, MAX_WITNESSED_COMMAND, mentionedParts, parseRun,
 	positiveExit, type Unwitnessed, verificationAttemptsOn, WITNESS_ENTRY_TYPE, WITNESS_FAIL_ENTRY_TYPE, type Witness, type WitnessHead,
 } from "./witness.ts";
 
@@ -69,7 +71,7 @@ interface Capture {
 	bindings: BoundBranch[];
 	/**
 	 * Bindings in the same repository whose `check.new` command this run runs alone, whatever commit is checked out: a failing run
-	 * records on them, to show the command red on a commit before the fix.
+	 * records on them, to show the command red on a commit before the fix. For an unbound todo, the branch checked out there.
 	 */
 	reds: BoundBranch[];
 }
@@ -108,6 +110,16 @@ function openAnchors(session: string): OpenAnchor[] {
 		if (!binding || !parts) return [];
 		const req = requirementOf(task);
 		return [{ uid: task.uid, parentFile: task === parent ? state.parent?.session : undefined, binding, parts, fresh: req ? req.fresh.map((i) => req.commands[i]) : [] }];
+	});
+}
+
+/** The `new` commands of the open todos no launch has bound yet: this session's own, and the parent item a child was launched on. */
+function unboundFresh(session: string): string[] {
+	const state = getState(session);
+	const parent = openParentTask(state.parent);
+	return [...state.tasks, ...(parent ? [parent] : [])].flatMap((task) => {
+		const req = (task.status === "pending" || task.status === "in_progress") && !boundBranchOf(task) ? requirementOf(task) : undefined;
+		return req ? req.fresh.map((i) => req.commands[i]) : [];
 	});
 }
 
@@ -164,7 +176,8 @@ async function commonDirOrNone(repo: string): Promise<string | undefined> {
 async function declared(ctx: LedgerContext, session: string, cwd: string, toolCallId: string, command: string): Promise<Attempt | Note | undefined> {
 	if (command.length > MAX_WITNESSED_COMMAND) return undefined;
 	const anchors = openAnchors(session);
-	if (!anchors.length) return undefined;
+	const unbound = unboundFresh(session);
+	if (!anchors.length && !unbound.length) return undefined;
 	const run = inspectCheckRun(command);
 	if ("why" in run) {
 		const mentions = mentionedParts(command, anchors.flatMap(({ parts }) => parts));
@@ -173,6 +186,7 @@ async function declared(ctx: LedgerContext, session: string, cwd: string, toolCa
 	const request = impactRequest(run);
 	const core = run.steps.map(s => s.core).join(" && ");
 	if (request) {
+		if (!anchors.length) return undefined;
 		const reject = (why: string) => ({ note: `not witnessed: impact proof refused: ${why}` });
 		if (typeof request === "string") return reject(`${request}; use npm run <script> -- before --base`);
 		const targets = anchors.filter(a => a.binding.start && request.parts.every(p => a.parts.includes(p)));
@@ -187,10 +201,11 @@ async function declared(ctx: LedgerContext, session: string, cwd: string, toolCa
 		return { session, toolCallId, command, checkout, core, matches: [], impact, invalidates: impact.parts.map(partKey) };
 	}
 	const bindings = openBindings(anchors, run);
-	if (!Array.isArray(bindings)) return bindings;
-	const checkout = await capture(cwd, run, bindings, freshBindings(anchors, run));
+	const early = run.steps.length === 1 ? matchedParts(run, unbound).map((i) => unbound[i]) : [];
+	if (!Array.isArray(bindings) && !early.length) return bindings;
+	const checkout = await capture(cwd, run, Array.isArray(bindings) ? bindings : [], freshBindings(anchors, run), early.length > 0);
 	const matches: OpenAnchor[] = [];
-	const keys = new Set<string>();
+	const keys = new Set<string>(early.map(partKey));
 	for (const anchor of anchors) {
 		const match = matchSteps(run, anchor.parts);
 		if (!("hits" in match)) continue;
@@ -201,7 +216,7 @@ async function declared(ctx: LedgerContext, session: string, cwd: string, toolCa
 	return { session, toolCallId, command, checkout, matches, core, invalidates: [...keys], sourceCandidate: candidate };
 }
 
-async function capture(cwd: string, run: CheckRun, bindings: BoundBranch[], fresh: BoundBranch[]): Promise<Capture | Note | undefined> {
+async function capture(cwd: string, run: CheckRun, bindings: BoundBranch[], fresh: BoundBranch[], unbound = false): Promise<Capture | Note | undefined> {
 	const dir = run.cd === undefined ? cwd : resolve(cwd, run.cd.replace(/^~(?=$|\/)/, homedir()));
 	try {
 		const here = await headAt(dir);
@@ -217,6 +232,9 @@ async function capture(cwd: string, run: CheckRun, bindings: BoundBranch[], fres
 		// A `new` command may show red on any commit of the repository; whether it counts is judged at completion.
 		const sameRepo = await Promise.all(fresh.map(async (binding) => ((await commonDirOrNone(binding.repo)) === here.commonDir ? binding : undefined)));
 		const reds = sameRepo.filter((b): b is BoundBranch => !!b);
+		// An unbound todo may later be bound to the branch checked out here, under the shared git directory a launch records.
+		const ref = unbound ? await branchAt(dir) : undefined;
+		if (ref && !reds.some((b) => b.ref === ref)) reds.push({ repo: here.commonDir, ref });
 		if (!mine.length && !reds.length) return undefined;
 		if (!(await cleanAt(dir))) return { note: `not witnessed: ${dir} has uncommitted changes or untracked files, so the run does not test ${here.head}` };
 		return { dir, commonDir: here.commonDir, head: here.head, bindings: mine, reds };
@@ -254,7 +272,8 @@ async function unchangedAt(run: Capture): Promise<Note | undefined> {
 async function confirmRed(run: Capture): Promise<WitnessHead[] | Note> {
 	if (!run.reds.length) return [];
 	try {
-		return (await unchangedAt(run)) ?? run.reds.map((b) => ({ repo: b.repo, ref: b.ref, sha: run.head }));
+		return (await unchangedAt(run)) ?? (await Promise.all(run.reds.map(async (b) =>
+			({ repo: b.repo, ref: b.ref, sha: run.head, ...((await ownCommit(b, run.head)) ? { own: true as const } : {}) }))));
 	} catch (error) {
 		if (!(error instanceof GitReadError)) throw error;
 		return { note: `not witnessed: ${error.message}`, once: true };
@@ -315,7 +334,8 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 		if (failed) unproved(run, { outcome: "failed", exitCode: code });
 		else if (passed) unproved(run, { outcome: "unverified" });
 		else unproved(run, { outcome: status === "stopped" || status === "cancelled" ? "cancelled" : "unknown" });
-		return why;
+		// Only an unbound todo's red can count, so there is nothing to explain about its pass.
+		return failed || run.impact || run.matches.length ? why : undefined;
 	};
 
 	/** One-time diagnostics already delivered, by session. */

@@ -76,8 +76,9 @@ test("setting a check, and get, carry the rendered instruction block", async (t)
 		`          ${dir} on a clean head;`,
 		"          one leading `cd <dir> &&` and trailing redirections are allowed;",
 		"          pipes, chains, other prefixes and expansions do not count.",
-		"          Runs are witnessed only while the todo is bound to a branch.",
-		"  new:    run each [new] line once failing on a commit after the binding's start (the red-test commit), before the fix.",
+		"          Until the todo is bound to a branch, only a failing [new] line is witnessed.",
+		"  new:    run each [new] line once failing on the commit that adds its test, before the fix;",
+		"          if the fix is in, in a separate checkout of that commit (git worktree add --detach <dir> <commit>).",
 		"  verdicts: 0 review (fresh reviewer, P0/P1 = 0): not recorded",
 		"  record: update { id: 1, verdict: { index, who, result } }",
 	].join("\n");

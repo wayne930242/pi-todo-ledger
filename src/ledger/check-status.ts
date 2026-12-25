@@ -8,7 +8,7 @@
 
 import type { RunnerOutcome, Task, VerdictRecord } from "../tool/types.ts";
 import { checkOf, isLocked, type Requirement, requirementOf, runnerOutcome, verdictsPassed } from "./check.ts";
-import { commitOf, contains, GitReadError } from "./git-branch.ts";
+import { commitOf, commonDirOf, contains, GitReadError } from "./git-branch.ts";
 import { type BoundBranch, boundBranchOf } from "./head-evidence.ts";
 import { type ImpactFact, scopedProof } from "./impact.ts";
 import { carried, carryHint, type Reused } from "./reuse.ts";
@@ -52,20 +52,29 @@ const ranAlone = (run: Witness, command: string) => {
 };
 
 /**
- * For each command of `req`, whether it is a `new` command seen failing: a witnessed failing run of it alone, on a commit that descends
- * from the binding's `start` (without being it) and is an ancestor of, or is, `head`. A binding made by hand has no start; there the
- * commit need only be an ancestor of the head. A git read that gives no answer throws a `GitReadError`.
+ * For each command of `req`, whether it is a `new` command seen failing: a witnessed failing run of it alone, on a commit of the branch's
+ * own work that is an ancestor of, or is, `head`. Own work is what the run's entry says (`own`: the base did not hold the commit), or a
+ * descendant of the binding's `start`; the binding itself may come after the red, even after the fix. A binding made by hand has no
+ * start; there the commit need only be an ancestor of the head. A run after a green of the command on the same commit (`runs`) shows no
+ * red before a fix. A git read that gives no answer throws a `GitReadError`.
  */
-export async function redsSeen(req: Requirement, binding: BoundBranch, head: string, fails: readonly Witness[]): Promise<CheckFacts["red"]> {
+export async function redsSeen(req: Requirement, binding: BoundBranch, head: string, fails: readonly Witness[], runs: readonly Witness[]): Promise<CheckFacts["red"]> {
 	const start = binding.start ? await commitOf(binding.repo, binding.start) : undefined;
+	// A red from before the binding names the shared git directory; a binding made by hand may name a checkout.
+	const shared = fails.some((run) => run.heads.some((h) => h.ref === binding.ref && h.repo !== binding.repo)) ? await commonDirOf(binding.repo) : undefined;
+	const here = (repo: string) => repo === binding.repo || repo === shared;
+	const greenBefore = (command: string, sha: string, at: string) => runs.some((run) => {
+		const plan = Date.parse(run.at) < Date.parse(at) && run.heads.some((h) => h.sha === sha && here(h.repo)) ? checkRun(run.command) : undefined;
+		return !!plan && matchedParts(plan, [command]).length > 0;
+	});
 	const seen: CheckFacts["red"] = req.commands.map(() => false);
 	for (const i of req.fresh) {
 		const command = req.commands[i];
 		for (const run of fails) {
 			if (!ranAlone(run, command)) continue;
 			for (const h of run.heads) {
-				if (h.repo !== binding.repo || h.ref !== binding.ref) continue;
-				if (binding.start && (!start || h.sha === start || !(await contains(binding.repo, start, h.sha)))) continue;
+				if (!here(h.repo) || h.ref !== binding.ref || greenBefore(command, h.sha, run.at)) continue;
+				if (!h.own && binding.start && (!start || h.sha === start || !(await contains(binding.repo, start, h.sha)))) continue;
 				if (!(await contains(binding.repo, h.sha, head))) continue;
 				seen[i] = attemptRef(run);
 				break;
@@ -102,7 +111,7 @@ export async function checkFacts(task: Task, runs: readonly Witness[], fails: re
 				const reused = carried(task.uid, binding, head, req.commands, runs, fails, impacts);
 				if (reused.some(Boolean)) facts.reused = req.commands.map((_, i) => cov.source(head, i) ? undefined : reused[i]);
 				facts.green = req.commands.map((_, i) => cov.source(head, i) ?? reused[i]?.source ?? false);
-				facts.red = await redsSeen(req, binding, head, fails);
+				facts.red = await redsSeen(req, binding, head, fails, runs);
 				if (suggest) facts.carry = await carryHint(binding, head, req.commands, req.commands.filter((_, i) => !facts.green[i]), runs, fails, impacts);
 			}
 		} catch (error) {

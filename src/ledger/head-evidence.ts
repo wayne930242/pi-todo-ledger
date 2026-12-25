@@ -276,9 +276,9 @@ async function judgeRead(task: Task, req: Requirement, unrecorded: Requirement["
 		if (!left.length) {
 			// Green on the head shows the check once each new command was seen failing first and every verdict is recorded.
 			const gaps: string[] = [];
-			const red = req.fresh.length ? await redsSeen(req, binding, head, proof.fails) : [];
+			const red = req.fresh.length ? await redsSeen(req, binding, head, proof.fails, runs) : [];
 			const lacking = req.fresh.filter((i) => !red[i]).map((i) => req.commands[i]);
-			if (lacking.length) gaps.push(`its new command ${lacking.map((c) => `"${c}"`).join(" and ")} has no witnessed failing run on a commit of the branch's own work up to the head: run it alone, failing, on the commit that adds its test (before the fix), in a clean checkout of that commit`);
+			if (lacking.length) gaps.push(`its new command ${lacking.map((c) => `"${c}"`).join(" and ")} has no witnessed failing run on a commit of the branch's own work up to the head: run it alone, failing, on the commit that adds its test, before the fix. If the fix is already in, check out that commit beside the branch (git -C ${shellQuote(binding.repo)} worktree add --detach <dir> <that commit>), prepare it, and run the command there in this session; it counts after the green too. A commit the base held before the branch, or a run after a green on the same commit, does not count`);
 			if (unrecorded.length) gaps.push(`its verdicts ${unrecorded.map(verdictName).join(", ")} are not recorded as passing. ${RECORD_HOW}`);
 			const but = gaps.join("; and ");
 			if (gaps.length) {
@@ -302,7 +302,7 @@ async function judgeRead(task: Task, req: Requirement, unrecorded: Requirement["
 		const anchor = task.anchor ? `the anchor (${task.anchor})` : "the anchor";
 		if (proof.gaps) {
 			// Each of these blocks too once the head is green; a red read that gives no answer leaves every `new` command lacking.
-			const red = req.fresh.length ? await redsSeen(req, binding, head, proof.fails).catch(() => req.commands.map(() => false)) : [];
+			const red = req.fresh.length ? await redsSeen(req, binding, head, proof.fails, runs).catch(() => req.commands.map(() => false)) : [];
 			gap({ commands: left, red: req.fresh.filter((i) => !red[i]).map((i) => req.commands[i]) });
 		}
 		return `${who} is bound to ${branch}, whose head is ${head}. ${seen}${merged} Run ${anchor} yourself in this session on the head ${head}; relayed results do not count. Run it on a clean checkout of the head; no matching hand-written evidence is needed. A failed or piped check does not count; a check longer than a bash call may take goes under MonitorCreate in this session, whose exit-0 finish counts the same.`;

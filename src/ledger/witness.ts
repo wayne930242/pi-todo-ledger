@@ -21,6 +21,8 @@ export interface WitnessHead {
 	repo: string;
 	ref: string;
 	sha: string;
+	/** On a failing run: the commit was the branch's own work, not its base's, when it ran (`ownCommit`). Entries of 0.23.0 and older lack it. */
+	own?: true;
 }
 
 /** In-memory proof scope only. Neither imported metadata nor a serialized witness can set this key. */

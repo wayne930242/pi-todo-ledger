@@ -4,6 +4,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { load, snapshots, text, type Harness } from "./harness.ts";
 
 const git = (cwd: string, ...args: string[]) =>
@@ -117,13 +118,13 @@ test("a new command needs a witnessed failing run on a commit of the branch's ow
 	const h = await launched(r, { check: { commands: ["npm test", "npm run check"], new: [0] } });
 	const phase = async () => /^Check #1 \((\w+)/m.exec(text(await h.call({ action: "get", id: 1 })))?.[1];
 	assert.equal(await phase(), "locked");
-	await bash(h, `cd ${r.wt} && npm test`, 1);
-	assert.equal(fails(h).length, 1, "a failing run on the start is recorded");
+	await bash(h, `cd ${r.main} && npm test`, 1);
+	assert.equal(fails(h).length, 1, "a failing run on the base's commit is recorded");
 	const red = r.commit("red test");
 	await bash(h, `cd ${r.wt} && npm run check`, 1);
 	await bash(h, `cd ${r.wt} && npm test && npm run check`, 1);
 	assert.equal(fails(h).length, 1, "a failing run of an old command, or a failing batch, records nothing");
-	assert.equal(await phase(), "locked", "red on the start itself is no red of the branch's own work");
+	assert.equal(await phase(), "locked", "red on a commit of the base is no red of the branch's own work");
 	await bash(h, `cd ${r.wt} && npm test -- parser 2>&1 > /tmp/log`, 1);
 	assert.equal(fails(h).length, 2);
 	const entry = (fails(h).at(-1) as { data: { heads: Array<{ sha: string }>; exitCode: number } }).data;
@@ -406,4 +407,48 @@ test("entries 0.23.0 wrote read as before: a red after the start counts, one bef
 	old(r.commit("second fix"), "todo/witness");
 	const done = await complete(h);
 	assert.equal(done.isError, undefined, text(done));
+});
+
+test("a red before a binding made by hand counts, whichever path of the repository the binding names", async (t) => {
+	const r = repo(t);
+	const h = await taken(r);
+	r.commit("red test");
+	await bash(h, `cd ${r.wt} && npm test`, 1);
+	r.commit("fix");
+	await h.call({ action: "update", id: 1, metadata: { boundBranch: { repo: r.wt, ref: "feat/x" } } });
+	await bash(h, `cd ${r.wt} && npm test`);
+	const done = await complete(h);
+	assert.equal(done.isError, undefined, text(done));
+});
+
+test("before the binding, a red on a detached checkout names no branch and is not recorded", async (t) => {
+	const r = repo(t);
+	const h = await taken(r);
+	const red = r.commit("red test");
+	await bash(h, `cd ${checkoutOf(r, red)} && npm test`, 1);
+	assert.equal(fails(h).length, 0);
+});
+
+test("a monitor's red start recorded before the binding settles into a witness after it", async (t) => {
+	const r = repo(t);
+	const manager = SessionManager.create(r.main, join(r.dir, "sessions"));
+	// Pi writes the session file from the first assistant message on.
+	manager.appendMessage({
+		role: "assistant", content: [{ type: "text", text: "ok" }], api: "openai-responses", provider: "test", model: "test", stopReason: "stop", timestamp: Date.now(),
+		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+	});
+	const h = load({ cwd: r.main, manager });
+	await h.fire("session_start", { reason: "startup" });
+	await h.call({ action: "create", subject: "Port the parser", check: { commands: ["npm test"], new: [0] } });
+	const red = r.commit("red test");
+	const command = `cd ${r.wt} && npm test`;
+	const waitId = "monitor:6668230d-d680-41c2-afba-f3629a310cf4";
+	await h.fire("tool_call", { toolName: "MonitorCreate", toolCallId: "mon-kept", input: { command } });
+	h.emit("monitor:started", { monitorId: "kept", waitId, command });
+	assert.equal(h.branch.filter((e) => (e as { customType?: string }).customType === "todo/monitor-start").length, 1);
+	const { repo: shared } = await launchInto(h, r.wt);
+	h.emit("monitor:finished", { monitorId: "kept", waitId, status: "error", exitCode: 1 });
+	for (let i = 0; i < 150 && fails(h).length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+	assert.deepEqual(redHeads(h), [{ repo: shared, ref: "feat/x", sha: red, own: true }]);
+	assert.match(text(await h.call({ action: "get", id: 1 })), /\[new: red seen\]/);
 });

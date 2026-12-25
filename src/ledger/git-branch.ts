@@ -250,6 +250,31 @@ export async function contains(repo: string, sha: string, base: string): Promise
 	throw new GitReadError(`could not read ${what} (${run.stderr.split("\n")[0] || `git exited ${run.code}`})`);
 }
 
+/** The branch checked out at `dir`, or `undefined` on a detached HEAD. */
+export async function branchAt(dir: string): Promise<string | undefined> {
+	const run = answered(await git(dir, ["symbolic-ref", "--short", "-q", "HEAD"]), `the branch of ${dir}`);
+	return run.kind === "ok" && run.stdout ? run.stdout : undefined;
+}
+
+/**
+ * Whether commit `sha` is work of the binding's branch rather than of its base, read when a failing run on it ends. The base must not hold
+ * it: a red on the commit the branch was made from, before its test existed, shows nothing. Once the base holds the whole branch
+ * (merged), it no longer tells the two apart, and any earlier commit of the branch passes. A repository with no base has only branch
+ * work. A base git cannot read answers false. Completion still judges whether the bound head holds `sha`.
+ */
+export async function ownCommit(binding: { repo: string; ref: string; base?: string }, sha: string): Promise<boolean> {
+	const { repo, ref } = binding;
+	try {
+		const base = (await baseOf(binding)).sha;
+		if (!base || !(await contains(repo, sha, base))) return true;
+		const head = await commitOf(repo, `refs/heads/${ref}`);
+		return !!head && head !== sha && (await contains(repo, head, base)) && (await contains(repo, sha, head));
+	} catch (error) {
+		if (!(error instanceof GitReadError)) throw error;
+		return false;
+	}
+}
+
 /** The full ref of branch `ref`'s upstream in `repo` (`refs/remotes/origin/feat/x`), or `undefined` when it has none. */
 export async function upstreamOf(repo: string, ref: string): Promise<string | undefined> {
 	const what = `the upstream of ${ref} in ${repo}`;
