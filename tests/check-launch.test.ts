@@ -45,6 +45,7 @@ test("todo:check renders a launch's check synchronously, as it stands once the l
 		"          one leading `cd <dir> &&` and trailing redirections are allowed;",
 		"          pipes, chains, other prefixes and expansions do not count.",
 		"  new:    run each [new] line once failing on a commit after the binding's start (the red-test commit), before the fix.",
+		"          if the fix is in: commit a revert of it that keeps the test, run the line there, revert that commit.",
 		"  verdicts: 0 review (fresh reviewer): not recorded",
 		"  record: update { id: 1, verdict: { index, who, result, head } }",
 	].join("\n"));

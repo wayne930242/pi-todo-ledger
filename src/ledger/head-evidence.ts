@@ -278,7 +278,7 @@ async function judgeRead(task: Task, req: Requirement, unrecorded: Requirement["
 			const gaps: string[] = [];
 			const red = req.fresh.length ? await redsSeen(req, binding, head, proof.fails) : [];
 			const lacking = req.fresh.filter((i) => !red[i]).map((i) => req.commands[i]);
-			if (lacking.length) gaps.push(`its new command ${lacking.map((c) => `"${c}"`).join(" and ")} has no witnessed failing run on a commit of the branch's own work up to the head: run it alone, failing, on the commit that adds its test (before the fix), in a clean checkout of that commit`);
+			if (lacking.length) gaps.push(`its new command ${lacking.map((c) => `"${c}"`).join(" and ")} has no witnessed failing run on a commit of the branch's own work up to the head: run it alone, failing, on the commit that adds its test, before the fix. If the fix is in already: git revert <fix>, run the command (red), revert that commit, run it again (green). If one commit holds the test and the fix: git revert -n <fix>, git checkout HEAD -- <test files>, commit, and go on the same way`);
 			if (unrecorded.length) gaps.push(`its verdicts ${unrecorded.map(verdictName).join(", ")} are not recorded as passing. ${RECORD_HOW}`);
 			const but = gaps.join("; and ");
 			if (gaps.length) {

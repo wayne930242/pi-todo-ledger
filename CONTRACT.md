@@ -122,6 +122,8 @@ A verdict passes when its latest record, matched by `kind` and `text`, says `pas
 | `shown` | Armed, every command green on the bound head or covered by [project impact proof](#project-impact-proof-todoimpact), and every verdict recorded as passing. |
 
 A failing run of a `new` command counts on a commit that descends from the binding's `start` without being it and is an ancestor of the bound head (or is the head), so a red-test commit before the fix commit shows it. A binding made by hand has no `start`: there any ancestor of the head counts.
+Exit codes 126 and 127 are no failing run: the shell could not run or find the command. A missing dependency that exits with another code still counts.
+A task bound after its fix has no such run. Its refusal names the way out: commit a revert of the fix that keeps the test, run the command, revert that commit, and run it again.
 Only a task bound to a branch can show its commands; an unbound task's phase stops at `armed` while it has commands.
 A runner check's phase follows its runner's outcome instead (below).
 
@@ -137,6 +139,7 @@ Check #12 (locked, bound to feat/parser @ 5f0c2a9)
           one leading `cd <dir> &&` and trailing redirections are allowed;
           pipes, chains, other prefixes and expansions do not count.
   new:    run each [new] line once failing on a commit after the binding's start (the red-test commit), before the fix.
+          if the fix is in: commit a revert of it that keeps the test, run the line there, revert that commit.
   verdicts: 0 review (fresh reviewer, P0/P1 = 0): not recorded
   record: update { id: 12, verdict: { index, who, result, head } }
 ```

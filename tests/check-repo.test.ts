@@ -78,6 +78,7 @@ test("setting a check, and get, carry the rendered instruction block", async (t)
 		"          pipes, chains, other prefixes and expansions do not count.",
 		"          Runs are witnessed only while the todo is bound to a branch.",
 		"  new:    run each [new] line once failing on a commit after the binding's start (the red-test commit), before the fix.",
+		"          if the fix is in: commit a revert of it that keeps the test, run the line there, revert that commit.",
 		"  verdicts: 0 review (fresh reviewer, P0/P1 = 0): not recorded",
 		"  record: update { id: 1, verdict: { index, who, result } }",
 	].join("\n");

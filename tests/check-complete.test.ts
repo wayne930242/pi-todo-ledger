@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -146,6 +146,54 @@ test("green without the red run of a new command is refused, naming it", async (
 	const refused = await complete(h);
 	assert.equal(refused.isError, true);
 	assert.match(text(refused), /its new command "npm test" has no witnessed failing run on a commit of the branch's own work up to the head/);
+});
+
+/** A todo of `r` whose check is a new `npm test`, bound at the branch's tip: the test and the fix are in already, in one commit or two. */
+async function boundLate(r: ReturnType<typeof repo>, commits: string[][]) {
+	for (const files of commits) {
+		for (const file of files) writeFileSync(join(r.wt, file), file);
+		git(r.wt, "add", ...files);
+		git(r.wt, "commit", "-q", "-m", files.join(" and "));
+	}
+	return launched({ ...r, start: git(r.wt, "rev-parse", "HEAD") }, { check: { commands: ["npm test"], new: [0] } });
+}
+
+test("a todo bound after its fix is refused with a way out that completes it as written", async (t) => {
+	for (const together of [false, true]) {
+		const r = repo(t);
+		const h = await boundLate(r, together ? [["parser.test.ts", "parser.ts"]] : [["parser.test.ts"], ["parser.ts"]]);
+		const fix = git(r.wt, "rev-parse", "HEAD");
+		await bash(h, `cd ${r.wt} && npm test`);
+		const refused = text(await complete(h));
+		if (together) {
+			assert.ok(refused.includes("git revert -n <fix>, git checkout HEAD -- <test files>, commit"), refused);
+			git(r.wt, "revert", "-n", fix);
+			git(r.wt, "checkout", "HEAD", "--", "parser.test.ts");
+			git(r.wt, "commit", "-q", "-m", "the fix out");
+		} else {
+			assert.ok(refused.includes("git revert <fix>, run the command (red), revert that commit, run it again (green)"), refused);
+			git(r.wt, "revert", "--no-edit", fix);
+		}
+		assert.deepEqual([existsSync(join(r.wt, "parser.test.ts")), existsSync(join(r.wt, "parser.ts"))], [true, false], "the test stays, the fix is out");
+		await bash(h, `cd ${r.wt} && npm test`, 1);
+		git(r.wt, "revert", "--no-edit", "HEAD");
+		assert.ok(existsSync(join(r.wt, "parser.ts")));
+		await bash(h, `cd ${r.wt} && npm test`);
+		const done = await complete(h);
+		assert.equal(done.isError, undefined, text(done));
+	}
+});
+
+test("a command the shell could not run or find is no red", async (t) => {
+	for (const [exit, shows] of [[126, false], [127, false], [2, true]] as const) {
+		const r = repo(t);
+		const h = await launched(r, { check: { commands: ["npm test"], new: [0] } });
+		r.commit("red test");
+		await bash(h, `cd ${r.wt} && npm test`, exit);
+		r.commit("fix");
+		await bash(h, `cd ${r.wt} && npm test`);
+		assert.equal((await complete(h)).isError === undefined, shows, `exit ${exit}`);
+	}
 });
 
 test("a red run shows on a detached checkout of an earlier commit; a monitor's failing exit records it too", async (t) => {

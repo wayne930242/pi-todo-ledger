@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+A todo bound to its branch after the fix can now be finished: the refusal says step by step how to show its new test failing.
+A command the shell could not run or find (exit 126 or 127) no longer counts as that failing test.
+
 ## 0.23.0
 
 An extension can now close a todo as handed over, for example when a merge train takes the branch as a car.

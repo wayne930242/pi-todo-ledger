@@ -58,7 +58,10 @@ export function renderCheckBlock(task: Task, facts: CheckFacts, cwd: string, lau
 		if (!facts.binding && !binds) lines.push(`${PAD}Runs are witnessed only while the todo is bound to a branch.`);
 		if (req.fresh.some((i) => !facts.red[i])) {
 			const target = facts.red.some(Boolean) ? "[new] line without a red" : "[new] line";
-			lines.push(`  new:    run each ${target} once failing on a commit after the binding's start (the red-test commit), before the fix.`);
+			lines.push(
+				`  new:    run each ${target} once failing on a commit after the binding's start (the red-test commit), before the fix.`,
+				`${PAD}if the fix is in: commit a revert of it that keeps the test, run the line there, revert that commit.`,
+			);
 		}
 	}
 	if (check.verdicts?.length) {
