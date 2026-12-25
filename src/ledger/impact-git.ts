@@ -61,12 +61,18 @@ export async function policyFor(binding: BoundBranch, head: string, source = hea
 		if (!sha || (binding.base && binding.base !== name)) return "no matching project base for the declaration";
 		const baseRef = name === "origin/HEAD" ? "refs/remotes/origin/HEAD" : name.startsWith("refs/") ? name : `refs/heads/${name}`;
 		if ((await git(repo, "rev-parse", "--verify", `${baseRef}^{commit}`)).trim() !== sha) return "uncertain base history";
-		const at = (await git(repo, "merge-base", "--all", head, sha)).trim();
+		// From the launch, not from the head: a merge of the base moves the head's, and the declaration stays the one the launch had.
+		const at = (await git(repo, "merge-base", "--all", start, sha)).trim();
 		if (!commitId(at)) return "ambiguous history";
 		for (const [a, b] of [[at, start], [start, source], [source, head]]) {
 			if (a !== b) await git(repo, "merge-base", "--is-ancestor", a, b);
 		}
-		if ((await git(repo, "rev-list", "--merges", "--count", `${source}..${head}`)).trim() !== "0") return "history includes a merge";
+		// The analyzer judges all that lies between source and head, so what a merge of the base brought in counts as the change. Another branch's work does not come this way.
+		for (const merge of (await git(repo, "rev-list", "--merges", "--parents", head, `^${source}`, `^${sha}`)).split("\n").filter(Boolean)) {
+			for (const parent of merge.split(" ").slice(2)) {
+				try { await git(repo, "merge-base", "--is-ancestor", parent, sha); } catch { return `history includes a merge of something other than ${name}`; }
+			}
+		}
 		const raw = await git(repo, "cat-file", "blob", `${at}:${DECLARATION}`);
 		if (Buffer.byteLength(raw) > 16 * 1024) return "oversized declaration";
 		const data = JSON.parse(raw);

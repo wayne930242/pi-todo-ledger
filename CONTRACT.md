@@ -1065,7 +1065,7 @@ A direct passing run on S can cover one command on H under completion rule 1 onl
 Equal trees alone do not show this: `git log -1` reads the commit itself.
 The ledger never invokes the analyzer or infers independence from file names.
 
-The project declares its analyzer in `.pi/ledger-impact.json` at the common ancestor T of H and the project's base branch (at most 16 KiB):
+The project declares its analyzer in `.pi/ledger-impact.json` at the common ancestor T of the launch and the project's base branch (at most 16 KiB):
 
 ```json
 { "v": 1, "command": "node tools/impact.mjs", "self": ["tools/", "package.json", "package-lock.json"] }
@@ -1085,7 +1085,7 @@ Both the original check and its analysis must run at the root of that clean work
 Before and after each run the ledger checks for hidden index changes and history overlays.
 Only a passing witness with these extra checks and a confirmed command gets `impactSource: true`.
 A legacy witness without this mark still counts directly but cannot seed reuse.
-T must be at or before the launch, S at or after it, and H a strict descendant of S with no merge in between.
+T must be at or before the launch, S at or after it, and H a strict descendant of S. Merges of the project's base may lie between them: the analyzer judges the whole difference from S to H, so what the merge brought in counts as part of the change. A merge of any other branch ends the reuse.
 
 After reviewing the project command, run it explicitly with `bash` or `MonitorCreate`:
 

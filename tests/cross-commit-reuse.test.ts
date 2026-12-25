@@ -235,6 +235,50 @@ test("an index flag hiding a changed analyzer must not manufacture a clean check
 	assert.equal(impacts(child).length, 0);
 });
 
+test("a merge of the base keeps a pass whose inputs it did not touch", async t => {
+	const { child, parent, git, main, run, commit, write, phase } = await setup(t, [A, B]);
+	write("src/a.js", files["src/a.js"] + "// mine");
+	const green = commit();
+	await run(A);
+	await run(B);
+	write("data/b.txt", "1\n", main);
+	commit(main);
+	git("merge", "-q", "--no-ff", "main", "-m", "take the base");
+	assert.ok((await phase()).rendered?.includes(carry(green, A, B)), "the way to keep them is named");
+	await run(carry(green, B), 1);
+	await run(carry(green, A));
+	assert.equal(impacts(child).length, 1);
+	assert.deepEqual((await phase()).missing.commands, [B], "only what the merge touched runs again");
+	await run(B);
+	assert.ok(!(await complete(parent)).isError);
+});
+
+test("a merge of another branch keeps no pass", async t => {
+	const other = await setup(t, [A]);
+	await other.run(A);
+	const from = other.git("rev-parse", "HEAD");
+	other.git("switch", "-q", "-c", "feat/other");
+	other.write("other.txt", "not the base's"); // two empty commits of one second would be the same commit
+	other.commit();
+	other.git("switch", "-q", "feat/x");
+	other.commit();
+	other.git("merge", "-q", "--no-ff", "feat/other", "-m", "another branch");
+	assert.match(await other.run(carry(from, A), 0, { fake: 0 }), /merge/);
+	assert.equal(impacts(other.child).length, 0);
+});
+
+test("a base that changed the analyzer keeps no pass", async t => {
+	const moved = await setup(t, [A]);
+	await moved.run(A);
+	const old = moved.git("rev-parse", "HEAD");
+	moved.commit();
+	moved.write(SCRIPT, files[SCRIPT] + "// newer", moved.main);
+	moved.commit(moved.main);
+	moved.git("merge", "-q", "--no-ff", "main", "-m", "take the base");
+	assert.match(await moved.run(carry(old, A), 0, { fake: 0 }), /declaration|analyzer/);
+	assert.equal(impacts(moved.child).length, 0);
+});
+
 test("reject merges, unrelated source and replacement objects, even with an alleged zero exit", async t => {
 	const { child, start, git, run, commit } = await setup(t, [A]);
 	await run(A);
