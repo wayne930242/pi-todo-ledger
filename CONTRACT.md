@@ -121,7 +121,9 @@ A verdict passes when its latest record, matched by `kind` and `text`, says `pas
 | `armed` | Locked, and every `new` command was seen failing (or there is none). |
 | `shown` | Armed, every command green on the bound head or covered by [project impact proof](#project-impact-proof-todoimpact), and every verdict recorded as passing. |
 
-A failing run of a `new` command counts on a commit that descends from the binding's `start` without being it and is an ancestor of the bound head (or is the head), so a red-test commit before the fix commit shows it. A binding made by hand has no `start`: there any ancestor of the head counts.
+A failing run of a `new` command counts on a commit of the branch's own work that is an ancestor of the bound head (or is the head), so a red-test commit before the fix commit shows it. It counts whether the binding came before the run, between the red and the fix, or after the fix, and whether the run came before or after the green.
+A commit is the branch's own work when its base did not hold it at the time of the run (`own` in the [witness entry](#which-runs-are-recorded)), or when it descends from the binding's `start` without being it. After a merge the base holds the whole branch, so a run made then counts on any commit before the branch's head. A binding made by hand has no `start`: there any ancestor of the head counts.
+On one commit, a failing run after a passing run of the same command does not count: nothing was fixed between them.
 Only a task bound to a branch can show its commands; an unbound task's phase stops at `armed` while it has commands.
 A runner check's phase follows its runner's outcome instead (below).
 
@@ -136,7 +138,8 @@ Check #12 (locked, bound to feat/parser @ 5f0c2a9)
           /Users/me/.herdr/worktrees/app/feat-parser on a clean head;
           one leading `cd <dir> &&` and trailing redirections are allowed;
           pipes, chains, other prefixes and expansions do not count.
-  new:    run each [new] line once failing on a commit after the binding's start (the red-test commit), before the fix.
+  new:    run each [new] line once failing on the commit that adds its test, before the fix;
+          if the fix is in, in a separate checkout of that commit (git worktree add --detach <dir> <commit>).
   verdicts: 0 review (fresh reviewer, P0/P1 = 0): not recorded
   record: update { id: 12, verdict: { index, who, result, head } }
 ```
@@ -913,7 +916,7 @@ An `update` that moves a bound todo to `completed` reads the branch, after the n
 
 1. The branch still exists and the ledger has a passing record for each verdict.
    Each command passed on the current head or has [project impact proof](#project-impact-proof-todoimpact) for an earlier pass.
-   For a `new` command, the ledger must also have seen it fail first (see [Task check](#task-check)).
+   For a `new` command, the ledger must also have seen it fail on the branch's own work (see [Task check](#task-check)); a refusal for this names the way out, a run on the commit that adds the test in a separate checkout.
    The command may have run in this session, in [a child launched on this todo](#nested-ledger) or in a [verified predecessor](#rotation-entries-and-proof).
    A witness for this binding (`repo`, `ref`, full head sha) needs no hand-written evidence.
    An explicit passing entry can also identify a witnessed run on the same commit, as below.
@@ -1030,7 +1033,7 @@ The synchronous `todo:check` probe and its refusals still apply.
 
 ### Verification attempts (`todo/attempt`)
 
-The ledger counts one attempt per `(session, toolCallId)` when a `bash` or `MonitorCreate` call matches all its steps to one open bound check, including a parent check.
+The ledger counts one attempt per `(session, toolCallId)` when a `bash` or `MonitorCreate` call matches all its steps to one open bound check, including a parent check, or runs a `new` command of an open check not bound yet.
 A retry has a new call id.
 A diagnostic hint, a quoted command and a monitor started outside the session do not count.
 A monitor start identifies the call; only its finish can show the result.
@@ -1115,7 +1118,7 @@ The analyzer never supplies a failing run, a verdict, a runner outcome or a test
 ### Witnessed runs (`todo/witness`)
 
 The ledger records proof separately from append-only `evidence`. A worker's report on the same commit cannot substitute for a run in this session or invalidate one.
-The ledger watches two kinds of run while any todo of the session is open (`pending` or `in_progress`) and bound:
+The ledger watches two kinds of run while any todo of the session is open (`pending` or `in_progress`) and bound, or open with a `new` command:
 
 - a call of pi's `bash` tool, including nested calls a tool makes through `ctx.executeTool`;
 - a `MonitorCreate` call of pi-todo-monitor or pi-loop-monitor, for a check longer than a bash call may run.
@@ -1158,13 +1161,15 @@ A failing run of a check's `new` command is recorded too, as the red run that mu
 It is the same entry with `customType` `todo/witness-fail` and an `exitCode`; a reader that knows only `todo/witness` never takes it for a pass.
 It must run that command alone (a plain run or a single pinned step; a failing batch cannot say which step failed), under the same clean-checkout rules, and end with a numeric non-zero exit: a `bash` result with `exit_code` above 0, or a monitor that finished with status `error` and an `exitCode` above 0. A run killed by a signal or a timeout has no exit code and supplies no witness.
 Its checkout may hold any commit of the bound repository, such as a detached worktree at the red-test commit; `heads` then names each open binding whose `new` command it ran, with the checkout's sha. Whether that commit counts is judged at completion (see [Task check](#task-check)).
+A failing run of an open unbound todo's `new` command is recorded as well, since the launch that binds the todo may come after the fix. Its head names the branch checked out where it ran and the shared git directory, as a launch would bind them, so it counts only for a todo later bound to that branch; on a detached `HEAD` nothing is recorded. An unbound todo's passing run supplies no witness.
+A failing run's head carries `own: true` when the branch's base (as in [branch binding](#branch-binding-metadataboundbranch)) did not hold the commit when the run ended, or held the whole branch and the commit was not its head. Readers before this field ignore it and judge the commit by the binding's `start` alone.
 A failing run of any other command supplies no witness.
 A run on a dirty checkout, one whose checkout changed or whose `HEAD` moved while it ran, and two monitors told apart by nothing are not witnessed; a `bash` result (or the `MonitorCreate` result, where the reason is known at the start) gets a `Todo witness:` line saying why. A git read that gives no answer is said the same way, once per session.
 A clean detached worktree with the same shared git directory and the bound head qualifies. Check out that head in a separate call, so the ledger can read the target checkout before the check starts.
 If a parsed run uses an anchor's command word but its steps or arguments do not match, the result explains why and suggests running setup separately.
 For unsupported shell syntax, the ledger gives a hint once per anchor part per session when it recognizes that part at the start of a command segment.
 A quoted search such as `grep -n "npm test" README.md` does not count as an attempted check. Neither hint records a witness or reads git.
-A command outside the supported forms (below), a command over 8192 characters, a run in a checkout of no bound branch, and every call of a session with no open bound todo supply no witness; a session with no open bound todo reads no git.
+A command outside the supported forms (below), a command over 8192 characters, a run in a checkout of no bound branch, and every call of a session with no open bound todo supply no witness, except the failing run of an unbound todo's `new` command above; a session with neither reads no git.
 
 #### Which run forms count
 

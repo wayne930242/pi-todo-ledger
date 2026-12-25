@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+A todo whose test was seen failing before the fix can now be closed when a launch bound it to the branch only after the fix.
+The ledger records a failing run of a `new` command before the todo is bound, and counts it on any commit of the branch that the base did not hold.
+If the run was missed, run the command in a separate checkout of the commit that adds the test; the refusal shows how.
+A failing run after a passing one on the same commit no longer counts as the failing run.
+
+測試在修正前確實失敗過，但待辦到修正後才綁定分支時，現在可以結案了。
+待辦綁定分支之前，帳本也會記錄 `new` 指令的失敗；只要那個提交屬於這個分支、當時還不在基底分支上，就會採計。
+如果當時漏了記錄，可以在另一個工作樹取出加入測試的那個提交，再跑一次指令；結案被拒時會說明做法。
+在同一個提交上，先通過、之後才失敗的執行不再算數。
+
 ## 0.23.0
 
 An extension can now close a todo as handed over, for example when a merge train takes the branch as a car.

@@ -62,7 +62,7 @@ none ── set ──▶ draft ── bind or in_progress ──▶ locked ─�
 
 A todo with a check completes only from `shown`, or by the existing merged-branch rules. A todo without a check completes as today.
 
-Locking fixes `commands[]` only (one recorded re-anchor allowed, Boss decision 1). `setup[]` stays editable; `verdicts[]` may gain entries, and removing one after locking is a gate change the result names. A red run for `new[]` counts on any commit that descends from the binding's `start` and is an ancestor of the bound head, so a red-test commit before the fix commit shows it.
+Locking fixes `commands[]` only (one recorded re-anchor allowed, Boss decision 1). `setup[]` stays editable; `verdicts[]` may gain entries, and removing one after locking is a gate change the result names. A red run for `new[]` counts on any commit of the branch's own work that is an ancestor of the bound head, so a red-test commit before the fix commit shows it, also when the launch that binds the todo comes later (amended 2026-12-25; the first text asked for a commit after the binding's `start`).
 
 ### Which todos need a check
 
