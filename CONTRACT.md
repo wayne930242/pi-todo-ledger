@@ -1085,7 +1085,9 @@ Both the original check and its analysis must run at the root of that clean work
 Before and after each run the ledger checks for hidden index changes and history overlays.
 Only a passing witness with these extra checks and a confirmed command gets `impactSource: true`.
 A legacy witness without this mark still counts directly but cannot seed reuse.
-T must be at or before the launch, S at or after it, and H a strict descendant of S. Merges of the project's base may lie between them: the analyzer judges the whole difference from S to H, so what the merge brought in counts as part of the change. A merge of any other branch ends the reuse.
+T must be at or before the launch, S at or after it, and H a strict descendant of S. Merges of the project's base may lie between them: the analyzer judges the whole difference from S to H, so what the merge brought in counts as part of the change. A merge of any other branch ends the reuse; what the base already holds counts as the base.
+The analyzer must compare the trees of S and H (`git diff-tree -r S H`), never a list of commits: a merge commit can hold content that `git log` does not show.
+When the base changed the declaration or a `self` file and the branch merged it, reuse ends, also when the merge kept the old files. One limit remains: if the branch had changed the analyzer before its launch, and the base later took those commits but dropped that change, the branch's analyzer still counts.
 
 After reviewing the project command, run it explicitly with `bash` or `MonitorCreate`:
 

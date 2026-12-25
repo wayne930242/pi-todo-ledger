@@ -4,9 +4,11 @@
 
 A passed check stays passed after you merge the base branch, when the project's own analyzer shows that nothing the check reads has changed.
 Before, any merge meant running every check again. A merge of another branch still does.
+Your analyzer must compare the two trees (`git diff-tree -r`), not list commits.
 
 合併主線之後，已經通過的檢查可以沿用，前提是專案自己的分析程式確認檢查會讀到的內容都沒有變。
 以前只要合併過，每一項都得重跑。合併其他分支時仍然要重跑。
+分析程式必須比較前後兩份內容（`git diff-tree -r`），不能只列出提交。
 
 ## 0.23.1
 

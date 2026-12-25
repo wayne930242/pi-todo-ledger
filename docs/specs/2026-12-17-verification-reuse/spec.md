@@ -15,7 +15,7 @@ The [attempt event](../../../CONTRACT.md#event-todoattempt) describes work befor
 | A and C share a changed input | A request covering A and B fails as a unit. A separate proof can clear B. |
 | The analyzer cannot model a command, reads the commit, or must run a final gate | No proof for that command, even if both commits have identical trees. |
 | The declaration is absent or the branch changes it or a declared dependency | No proof. |
-| A merge, an unrelated source, a replaced object, an unreadable history or an unbound launch | No proof. |
+| A merge of anything but the base, an unrelated source, a replaced object, an unreadable history or an unbound launch | No proof. |
 | The checkout is dirty, moves during analysis or advances after proof | No credit on the new head. |
 | No direct pass, a later failed attempt, a forged field, a sibling journal or a second hop | The command stays outstanding. |
 | A launched child proves a parent check | The parent may use its own and that child's facts. The child cannot use siblings' facts. |

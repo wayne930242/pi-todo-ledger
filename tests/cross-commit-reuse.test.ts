@@ -267,6 +267,37 @@ test("a merge of another branch keeps no pass", async t => {
 	assert.equal(impacts(other.child).length, 0);
 });
 
+test("another branch that merged the base keeps no pass, also when merging it only moves this branch forward", async t => {
+	const { child, git, main, run, commit, write, start } = await setup(t, [A]);
+	await run(A);
+	write("mine.txt", "landed", main);
+	commit(main);
+	git("switch", "-q", "--detach", start);
+	git("switch", "-q", "-c", "feat/other");
+	write("other.txt", "not the base's");
+	commit();
+	git("merge", "-q", "--no-ff", "main", "-m", "take the base");
+	git("switch", "-q", "feat/x");
+	git("reset", "-q", "--hard", "main");
+	const source = git("rev-parse", "HEAD");
+	await run(A);
+	git("merge", "-q", "--ff-only", "feat/other");
+	assert.match(await run(carry(source, A), 0, { fake: 0 }), /merge/);
+	assert.equal(impacts(child).length, 0);
+});
+
+test("a merge that keeps the old analyzer although the base changed it keeps no pass", async t => {
+	const { child, git, main, run, commit, write } = await setup(t, [A]);
+	await run(A);
+	const green = git("rev-parse", "HEAD");
+	commit();
+	write(SCRIPT, files[SCRIPT] + "// newer", main);
+	commit(main);
+	git("merge", "-q", "--no-ff", "-s", "ours", "main", "-m", "keep ours");
+	assert.match(await run(carry(green, A), 0, { fake: 0 }), /declaration|analyzer/);
+	assert.equal(impacts(child).length, 0);
+});
+
 test("a base that changed the analyzer keeps no pass", async t => {
 	const moved = await setup(t, [A]);
 	await moved.run(A);

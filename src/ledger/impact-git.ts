@@ -69,9 +69,11 @@ export async function policyFor(binding: BoundBranch, head: string, source = hea
 		}
 		// The analyzer judges all that lies between source and head, so what a merge of the base brought in counts as the change. Another branch's work does not come this way.
 		for (const merge of (await git(repo, "rev-list", "--merges", "--parents", head, `^${source}`, `^${sha}`)).split("\n").filter(Boolean)) {
-			for (const parent of merge.split(" ").slice(2)) {
-				try { await git(repo, "merge-base", "--is-ancestor", parent, sha); } catch { return `history includes a merge of something other than ${name}`; }
-			}
+			const [, first, ...others] = merge.split(" ");
+			try {
+				await git(repo, "merge-base", "--is-ancestor", source, first);
+				for (const parent of others) await git(repo, "merge-base", "--is-ancestor", parent, sha);
+			} catch { return `history includes a merge of something other than ${name}`; }
 		}
 		const raw = await git(repo, "cat-file", "blob", `${at}:${DECLARATION}`);
 		if (Buffer.byteLength(raw) > 16 * 1024) return "oversized declaration";
@@ -81,6 +83,10 @@ export async function policyFor(binding: BoundBranch, head: string, source = hea
 		const paths: string[] = [DECLARATION, ...data.self];
 		const trusted = await inputs(repo, at, paths, entry);
 		if (!trusted || (await inputs(repo, head, paths, entry)) !== trusted || (source !== at && (await inputs(repo, source, paths, entry)) !== trusted)) return "declaration or analyzer dependencies changed or incomplete";
+		// A merge that kept the old analyzer although the base it took had changed it: the branch does not choose over the base.
+		for (const merged of (await git(repo, "merge-base", "--all", head, sha)).split("\n").filter(Boolean)) {
+			if (merged !== at && (await inputs(repo, merged, paths, entry)) !== trusted) return `${name} changed the declaration or analyzer dependencies`;
+		}
 		return { at, command: data.command };
 	} catch { return "cannot verify project history or declaration (.pi/ledger-impact.json)"; }
 }
