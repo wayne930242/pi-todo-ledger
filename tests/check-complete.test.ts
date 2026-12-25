@@ -165,6 +165,7 @@ test("a todo bound after its fix is refused with a way out that completes it as 
 		const fix = git(r.wt, "rev-parse", "HEAD");
 		await bash(h, `cd ${r.wt} && npm test`);
 		const refused = text(await complete(h));
+		assert.ok(refused.includes("commit your other work first and stop if a step fails: git revert"), refused);
 		if (together) {
 			assert.ok(refused.includes("git revert -n <fix>, git checkout HEAD -- <test files>, commit"), refused);
 			git(r.wt, "revert", "-n", fix);
@@ -194,6 +195,36 @@ test("a command the shell could not run or find is no red", async (t) => {
 		await bash(h, `cd ${r.wt} && npm test`);
 		assert.equal((await complete(h)).isError === undefined, shows, `exit ${exit}`);
 	}
+});
+
+test("a command the shell never ran leaves the re-anchor open, and the refusal names its exit code", async (t) => {
+	const r = repo(t);
+	const h = await launched(r, { check: { commands: ["npm test"], new: [0] } });
+	r.commit("work");
+	await bash(h, `cd ${r.wt} && npm test`, 127);
+	await bash(h, `cd ${r.wt} && npm test`);
+	const refused = text(await complete(h));
+	assert.ok(refused.includes("Its run with exit 127 does not count: the shell could not run the command."), refused);
+	const h2 = await launched(r, { check: { commands: ["npm test"] } });
+	await bash(h2, `cd ${r.wt} && npm test`, 127);
+	const ok = await h2.call({ action: "update", id: 1, check: { commands: ["npm run check"], reanchor: { why: "npm was not on the path" } } });
+	assert.equal(ok.isError, undefined, text(ok));
+});
+
+test("a fix in two commits closes by reverting each, newest first, then the reverts", async (t) => {
+	const r = repo(t);
+	const h = await boundLate(r, [["parser.test.ts"], ["parser.ts"], ["lexer.ts"]]);
+	await bash(h, `cd ${r.wt} && npm test`);
+	const refused = text(await complete(h));
+	assert.ok(refused.includes("revert each, newest first, then revert those reverts, newest first; a merge needs git revert -m 1"), refused);
+	git(r.wt, "revert", "--no-edit", "HEAD", "HEAD~1");
+	assert.equal(existsSync(join(r.wt, "parser.ts")), false);
+	await bash(h, `cd ${r.wt} && npm test`, 1);
+	git(r.wt, "revert", "--no-edit", "HEAD", "HEAD~1");
+	assert.ok(existsSync(join(r.wt, "parser.ts")) && existsSync(join(r.wt, "lexer.ts")));
+	await bash(h, `cd ${r.wt} && npm test`);
+	const done = await complete(h);
+	assert.equal(done.isError, undefined, text(done));
 });
 
 test("a red run shows on a detached checkout of an earlier commit; a monitor's failing exit records it too", async (t) => {
