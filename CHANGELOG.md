@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.1
+
+Carrying a passed check over a merge now also works in large repositories, whose file list is over 1 MiB. Before, such a check always had to run again.
+
+檔案清單超過 1 MiB 的大型儲存庫，合併後也能沿用已經通過的檢查。以前在這種儲存庫一律要重跑。
+
 ## 0.24.0
 
 A passed check stays passed after you merge the base branch, when the project's own analyzer shows that nothing the check reads has changed.

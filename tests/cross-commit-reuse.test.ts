@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { getState } from "../src/state/store.ts";
 import { impactFacts, impactRequest } from "../src/ledger/impact.ts";
+import { plainHistory } from "../src/ledger/impact-git.ts";
 import { checkRun, witnessesOn } from "../src/ledger/witness.ts";
 import type { PhaseReport } from "../src/ledger/phase-query.ts";
 import { load, text, type Harness, type ToolResult } from "./harness.ts";
@@ -296,6 +297,15 @@ test("a merge that keeps the old analyzer although the base changed it keeps no 
 	git("merge", "-q", "--no-ff", "-s", "ours", "main", "-m", "keep ours");
 	assert.match(await run(carry(green, A), 0, { fake: 0 }), /declaration|analyzer/);
 	assert.equal(impacts(child).length, 0);
+});
+
+test("a repository whose file list is over 1 MiB can still prove a pass", async t => {
+	const { wt } = await setup(t, [A]);
+	const blob = execFileSync("git", ["-C", wt, "hash-object", "-w", "--stdin"], { input: "x", encoding: "utf8" }).trim();
+	execFileSync("git", ["-C", wt, "update-index", "--index-info"], { input: Array.from({ length: 6000 }, (_, i) => `100644 ${blob}\t${"d".repeat(200)}/${i}\n`).join("") });
+	assert.ok(execFileSync("git", ["-C", wt, "ls-files", "-v", "-z"], { maxBuffer: 1 << 26 }).length > 1 << 20);
+	const head = execFileSync("git", ["-C", wt, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+	assert.equal(await plainHistory(wt, head), true);
 });
 
 test("a base that changed the analyzer keeps no pass", async t => {

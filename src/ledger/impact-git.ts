@@ -14,7 +14,7 @@ const allowedPath = (s: unknown): s is string => typeof s === "string" && pathNa
 
 async function git(dir: string, ...args: string[]): Promise<string> {
 	const { stdout } = await execute("git", ["--no-replace-objects", "--literal-pathspecs", "-c", "core.commitGraph=false", "-c", "core.fsmonitor=false", "-C", dir, ...args], {
-		timeout: GIT_TIMEOUT_MS, encoding: "buffer", env: {
+		timeout: GIT_TIMEOUT_MS, maxBuffer: 64 << 20 /* the file list of a large repository passes the default 1 MiB */, encoding: "buffer", env: {
 			...process.env, GIT_NO_LAZY_FETCH: "1", GIT_GRAFT_FILE: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1", GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0",
 		},
 	});
