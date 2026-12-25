@@ -1,9 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.23.1
 
 A todo bound to its branch after the fix can now be finished: the refusal says step by step how to show its new test failing.
 A command the shell could not run or find (exit 126 or 127) no longer counts as that failing test.
+
+待辦在修正之後才綁定分支時，現在也能結案：系統拒絕結案時，會一步一步說明怎麼證明新測試在修正前會失敗。
+指令無法執行或找不到（結束代碼 126 或 127）時，不再算成測試失敗。
 
 ## 0.23.0
 
