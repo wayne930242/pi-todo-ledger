@@ -354,7 +354,7 @@ export const TodoParamsSchema = Type.Object({
 	until: Type.Optional(Type.Union([Type.String(), Type.Null()], { description: "ISO 8601 deadline; an until-only wait ends then. null clears on update." })),
 	id: Type.Optional(Type.Number({ description: "Required for update/get/delete." })),
 	before: Type.Optional(Type.Integer({ minimum: 1, description: "Create or update: place the open task (or whole create batch) before this open local ID. Prerequisites still come first." })),
-	includeDeleted: Type.Optional(Type.Boolean({ description: "list: include tombstones (default false)." })),
+	includeDeleted: Type.Optional(Type.Boolean({ description: "list: show everything, completed and deleted too (default: open todos)." })),
 	tasks: Type.Optional(Type.Array(CreateTaskInputSchema, { description: "Atomic batch create instead of subject; same fields, no dependencies within the batch." })),
 });
 

@@ -81,7 +81,7 @@ todo({
   status?: "pending" | "in_progress" | "completed" | "deleted",
 
   // list-only
-  includeDeleted?: boolean,           // default false — hides ordinary deletions, not moved rows
+  includeDeleted?: boolean,           // default false: open todos and moved rows; true shows completed and deleted ones too
 })
 ```
 
@@ -161,6 +161,8 @@ A `completed` task that was [handed over](../CONTRACT.md#hand-a-todo-over-reply-
 A transition to the current status is accepted as a no-op unless the task has moved; move tombstones are immutable.
 `delete` keeps the task as a tombstone so historic `blockedBy` references still
 resolve; ordinary deletions are hidden from `list` unless you pass `includeDeleted: true`.
+A plain `list` shows the open todos and ends with the number of completed ones; `status: "completed"` lists those.
+A handed-over todo that still holds an open one back stays in the plain list.
 Moved rows are listed by default with their destination and move time.
 
 ## Dependencies
