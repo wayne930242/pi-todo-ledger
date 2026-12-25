@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.23.2
+
+The steps for showing a new test failing after its fix now begin with committing your other work, which they could overwrite.
+They also cover a fix in several commits and a fix that came in by a merge.
+A mistyped command that the shell could not find can still be corrected once, and the refusal names its exit code.
+
+補證新測試會失敗的步驟，現在會先請你提交手上的其他工作，避免被蓋掉。
+步驟也涵蓋分成幾個提交的修正，以及用合併帶進來的修正。
+打錯、shell 找不到的指令仍可更正一次；拒絕結案的說明會寫出它的結束代碼。
+
 ## 0.23.1
 
 A todo bound to its branch after the fix can now be finished: the refusal says step by step how to show its new test failing.

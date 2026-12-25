@@ -11,7 +11,7 @@ import type { TaskState } from "../state/state.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { Task } from "../tool/types.ts";
 import { listView } from "../view/plan.ts";
-import { checkFacts } from "./check-status.ts";
+import { checkFacts, neverRan } from "./check-status.ts";
 import { renderCheckBlock } from "./check-view.ts";
 import { history } from "./herdr-runs.ts";
 import { type ImpactFact, impactsOn } from "./impact.ts";
@@ -142,7 +142,7 @@ export async function childrenView(task: Task): Promise<string | undefined> {
 			.sort((a, b) => a.run.at.localeCompare(b.run.at))
 			.slice(-MAX_RUNS);
 		ran.forEach(({ run, red }, i) => {
-			const exit = red ? `red (exit ${(run as Witness & { exitCode?: number }).exitCode ?? "?"})` : "green";
+			const exit = red && neverRan(run) ? `did not run (exit ${run.exitCode})` : red ? `red (exit ${run.exitCode ?? "?"})` : "green";
 			const on = run.heads.map((h) => `${clean(h.ref)} @ ${h.sha.slice(0, 12)}`).join(", ");
 			lines.push(`  ${i ? "           " : "witnessed: "}"${clean(run.command)}" ${exit} on ${on} (${clean(run.at)})`);
 		});

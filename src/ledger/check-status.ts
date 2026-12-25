@@ -47,9 +47,11 @@ export function runnerShows(outcome: RunnerOutcome | undefined | null, bound: bo
 
 /** The shell's exit codes for a command it could not run or find: no test failed. */
 const NOT_RUN = [126, 127];
+/** Whether the shell never ran witnessed run `run`'s command: such a run proves nothing, red or green. */
+export const neverRan = (run: Witness): boolean => run.exitCode !== undefined && NOT_RUN.includes(run.exitCode);
 /** Whether witnessed failing run `run` ran command `command` alone, and the shell ran it at all. A failing batch cannot say which step failed. */
 const ranAlone = (run: Witness, command: string) => {
-	if (run.exitCode !== undefined && NOT_RUN.includes(run.exitCode)) return false;
+	if (neverRan(run)) return false;
 	const plan = checkRun(run.command);
 	return !!plan && plan.steps.length === 1 && matchedParts(plan, [command]).length === 1;
 };
