@@ -213,6 +213,8 @@ export interface DisplayDetails {
 	action: TaskAction;
 	partial: true;
 	rows?: DisplayRow[];
+	/** How many completed todos a list leaves out. */
+	hidden?: number;
 	error?: string;
 	movePath?: string;
 }

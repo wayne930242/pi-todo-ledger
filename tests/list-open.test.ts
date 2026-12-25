@@ -28,7 +28,7 @@ test("list shows open todos and only counts the completed ones, in the text and 
 	assert.deepEqual(r.rows, [1, 4]);
 	assert.doesNotMatch(r.text, /done|gone|closed:/);
 	assert.ok(r.text.endsWith(HIDDEN(1)), r.text);
-	assert.match(r.card, /#4 started\n\+1 completed$/);
+	assert.match(r.card, /#4 started \S+\n\+1 completed$/);
 	assert.doesNotMatch((await shown(h, { includeDeleted: true })).card, /\+\d/);
 });
 

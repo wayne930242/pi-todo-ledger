@@ -946,7 +946,7 @@ The check runs nothing: it compares recorded shas with the branch and with the s
 
 ### Branch state and cleanup
 
-Added to version 1 (Boss decision 5). `list` and `get` show each bound todo's branch, and pi-straw-boss's wrap lists what can be cleaned up.
+Added to version 1 (Boss decision 5). `get` shows a bound todo's branch, `list` that of each todo it lists, and pi-straw-boss's wrap lists what can be cleaned up.
 
 | State | When |
 | --- | --- |
@@ -955,7 +955,7 @@ Added to version 1 (Boss decision 5). `list` and `get` show each bound todo's br
 | `pushed` | Not merged, and its upstream, else `origin/<ref>`, holds its head. |
 | `unpushed` | Otherwise. |
 
-`list` shows a line under the todo, `branch: feat/parser pushed @ 5f0c2a9` (`merged into main @ …`, `deleted`, or why git could not tell), and `get` the same line with the todo's cleanup lines.
+`list` shows a line under each todo it lists, `branch: feat/parser pushed @ 5f0c2a9` (`merged into main @ …`, `deleted`, or why git could not tell), and `get` the same line with the todo's cleanup lines.
 The state is read when one of those calls, or sb's wrap, asks for it, never when the panel draws; a read serves `list` and `get` for 60 seconds. Each git command keeps the five-second limit, and one that gives no answer leaves the line saying so.
 
 **Cleanup lines.** For a completed todo whose branch has merged, the ledger gives neither line if any open todo in any session held by this process records the same repo and ref.

@@ -114,7 +114,7 @@ There is no force flag; deleting the todo stays allowed.
 If the work was abandoned, set `status` to `"completed"` and `metadata.void` to `{ "why": "Superseded by round 2" }` in the same update to close it without claiming a pass.
 To bind a todo by hand, set `metadata.boundBranch` to `{ "repo": "<path in the repository>", "ref": "<branch>" }`; such a binding completes only on evidence for the head.
 Todos without a binding complete as before.
-`list` and `get` show a bound todo's branch as `unpushed`, `pushed`, `merged into <base>` or `deleted`, read when you ask and cached for a minute. For a completed todo whose branch merged, `get` adds the lines that clean it up (`git -C '<repo>' worktree remove '<worktree>'`, `git -C '<repo>' branch -d '<ref>'`, never a force form); pi-straw-boss's wrap reads them through the [`todo:branches`](CONTRACT.md#branch-state-and-cleanup) event.
+`get`, and `list` for each todo it lists, show a bound todo's branch as `unpushed`, `pushed`, `merged into <base>` or `deleted`, read when you ask and cached for a minute. For a completed todo whose branch merged, `get` adds the lines that clean it up (`git -C '<repo>' worktree remove '<worktree>'`, `git -C '<repo>' branch -d '<ref>'`, never a force form); pi-straw-boss's wrap reads them through the [`todo:branches`](CONTRACT.md#branch-state-and-cleanup) event.
 
 ### Place an open task
 

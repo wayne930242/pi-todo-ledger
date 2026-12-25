@@ -228,8 +228,10 @@ An open task that follows the [waiting convention](../README.md#using-it) also s
 | Imported | `Imported 7 tasks` |
 | Cleared | `Cleared 7 tasks` |
 | `list` row | `[in_progress] #3 Write the parser (writing the parser) ⛓ #1,#2` |
-| `list` when an open task names a graph | By default, one `<graph>:` section per graph, then `no graph:` and `closed:`. With a saved order, a heading repeats when the list returns to a graph. |
-| `list` with nothing to show | `No tasks` |
+| `list` when an open task names a graph | By default, one `<graph>:` section per graph, then `no graph:`, and `closed:` when completed todos are asked for. With a saved order, a heading repeats when the list returns to a graph. |
+| `list` that leaves out completed todos | a last line, `2 completed not shown: status "completed" lists them, includeDeleted: true lists everything`; the card ends with `+2 completed` |
+| `list` with only completed todos | `No open tasks`, then that line |
+| `list` with no todos | `No tasks` |
 | `get` | `#3 [pending] Write the parser`, then one indented line per set field: `description`, `activeForm`, `blockedBy`, `blocks`, `owner`, `points`, `anchor`, `graph`, and one `evidence: pass npm test @abc1234 (2026-11-24T09:00:00.000Z)` line per run |
 | Any rejection | `Error: <message>` |
 

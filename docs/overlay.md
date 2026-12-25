@@ -44,7 +44,7 @@ The summary row ends with a dim hint that names the panel key and the state it s
 
 `maxWidgetLines` is a hard cap here too. Rows 2 to 5 share the budget by [rank](#overflow): run rows and the group come before the next open tasks, tasks in progress that do not fit are counted in the summary, and run rows that do not fit fold into `· N runs`.
 Rows are flat, so the `⛓` tail lists every unfinished blocker of a task; `⏸`, owners, and the other marks are the same as in the full view.
-Pi's tool-output expansion mode lifts the row cap but keeps this selection. Press the panel key for the tree below, set `"view": "full"` (see [configuration.md](./configuration.md#view)) to start there, or use `/todos` to see everything once.
+Pi's tool-output expansion mode lifts the row cap but keeps this selection. Press the panel key for the tree below, set `"view": "full"` (see [configuration.md](./configuration.md#view)) to start there, or use `/todos all` to see everything once.
 
 ## Anatomy of a row
 
@@ -283,7 +283,7 @@ unbindable key.
 ## `/todos`
 
 `/todos` shows the whole dependency tree, independent of the overlay's row budget and auto-hiding.
-Completed tasks follow in their own section.
+A last line counts the completed tasks; `/todos all` lists them in their own section.
 
 ```text
 1 in progress · 4 pending · fan-out/fan-in
