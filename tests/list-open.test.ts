@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
 import { registerTodosCommand } from "../src/todo.ts";
 import type { DisplayDetails } from "../src/tool/types.ts";
+import { renderTodoResult } from "../src/view/format.ts";
 import { load, text, type Harness } from "./harness.ts";
 
 const HIDDEN = (n: number) => `${n} completed not shown: status "completed" lists them, includeDeleted: true lists everything`;
+const theme = { fg: (_: string, s: string) => s, bold: (s: string) => s, strikethrough: (s: string) => s } as unknown as Theme;
+const cardOf = (r: unknown) => renderTodoResult(r as Parameters<typeof renderTodoResult>[0], theme).render(180).map(l => l.trimEnd()).join("\n");
 const shown = async (h: Harness, params: Record<string, unknown> = {}) => {
 	const r = await h.call({ action: "list", ...params });
-	return { text: text(r), rows: ((r.details as DisplayDetails).rows ?? []).map(row => row.id) };
+	return { text: text(r), card: cardOf(r), rows: ((r.details as DisplayDetails).rows ?? []).map(row => row.id) };
 };
 
 async function mixed() {
@@ -25,6 +28,16 @@ test("list shows open todos and only counts the completed ones, in the text and 
 	assert.deepEqual(r.rows, [1, 4]);
 	assert.doesNotMatch(r.text, /done|gone|closed:/);
 	assert.ok(r.text.endsWith(HIDDEN(1)), r.text);
+	assert.match(r.card, /#4 started\n\+1 completed$/);
+	assert.doesNotMatch((await shown(h, { includeDeleted: true })).card, /\+\d/);
+});
+
+test("a card kept from before this version, with the whole list in it, still shows its completed todos", () => {
+	const tasks = [{ id: 1, subject: "done", status: "completed" }, { id: 2, subject: "gone", status: "deleted" }, { id: 3, subject: "open", status: "pending" }];
+	const card = cardOf({ content: [], details: { action: "list", params: { action: "list" }, tasks, nextId: 4 } });
+	assert.match(card, /#1 done/);
+	assert.match(card, /#3 open/);
+	assert.doesNotMatch(card, /gone|\+\d/);
 });
 
 test("completed todos come when asked for, and everything with includeDeleted", async () => {
