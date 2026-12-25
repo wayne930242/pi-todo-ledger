@@ -10,7 +10,7 @@ import type { TaskState } from "../state/state.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { Task, TaskMutationParams, VerdictRecord } from "../tool/types.ts";
 import { commandsOf, type Requirement, requirementOf, runnerOutcome, verdictsPassed } from "./check.ts";
-import { neverRan, redsSeen, runnerShows } from "./check-status.ts";
+import { neverRan, neverRanOf, redsSeen, runnerShows } from "./check-status.ts";
 import { type ImpactFact, scopedProof } from "./impact.ts";
 import { carried, reason as reuseReason, type Reused } from "./reuse.ts";
 import { declaresVoid, voidConflict } from "./void-completion.ts";
@@ -278,8 +278,9 @@ async function judgeRead(task: Task, req: Requirement, unrecorded: Requirement["
 			const gaps: string[] = [];
 			const red = req.fresh.length ? await redsSeen(req, binding, head, proof.fails) : [];
 			const lacking = req.fresh.filter((i) => !red[i]).map((i) => req.commands[i]);
-			const unrun = proof.fails.find((run) => { const plan = neverRan(run) && checkRun(run.command); return !!plan && matchedParts(plan, lacking).length > 0; });
-			if (lacking.length) gaps.push(`its new command ${lacking.map((c) => `"${c}"`).join(" and ")} has no witnessed failing run on a commit of the branch's own work up to the head: run it alone, failing, on the commit that adds its test, before the fix.${unrun ? ` Its run with exit ${unrun.exitCode} does not count: the shell could not run the command.` : ""} If the fix is in already, commit your other work first and stop if a step fails: git revert <fix>, run the command (red), revert that commit, run it again (green). If one commit holds the test and the fix: git revert -n <fix>, git checkout HEAD -- <test files>, commit, and go on the same way. Of several fix commits revert each, newest first, then revert those reverts, newest first; a merge needs git revert -m 1`);
+			const unrun = await neverRanOf(lacking, binding, head, proof.fails);
+			const many = lacking.length > 1;
+			if (lacking.length) gaps.push(`its new command${many ? "s" : ""} ${lacking.map((c) => `"${c}"`).join(" and ")} ${many ? "have" : "has"} no witnessed failing run on a commit of the branch's own work up to the head: run ${many ? "each" : "it"} alone, failing, on the commit that adds its test, before the fix.${unrun ? ` Its run of "${unrun.command}" with exit ${unrun.exit} does not count: the shell could not run the command.` : ""} If the fix is in already, commit your other work first; if a step fails, git revert --abort and stop: git revert <fix>, run the command (red), revert that commit, run it again (green). If one commit holds the test and the fix: git revert -n <fix>, git checkout HEAD -- <test files>, commit, and go on the same way. Of several fix commits revert each, newest first, then revert those reverts, newest first; a merge needs git revert -m 1`);
 			if (unrecorded.length) gaps.push(`its verdicts ${unrecorded.map(verdictName).join(", ")} are not recorded as passing. ${RECORD_HOW}`);
 			const but = gaps.join("; and ");
 			if (gaps.length) {

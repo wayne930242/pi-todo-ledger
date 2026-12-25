@@ -165,7 +165,7 @@ test("a todo bound after its fix is refused with a way out that completes it as 
 		const fix = git(r.wt, "rev-parse", "HEAD");
 		await bash(h, `cd ${r.wt} && npm test`);
 		const refused = text(await complete(h));
-		assert.ok(refused.includes("commit your other work first and stop if a step fails: git revert"), refused);
+		assert.ok(refused.includes("commit your other work first; if a step fails, git revert --abort and stop: git revert"), refused);
 		if (together) {
 			assert.ok(refused.includes("git revert -n <fix>, git checkout HEAD -- <test files>, commit"), refused);
 			git(r.wt, "revert", "-n", fix);
@@ -204,12 +204,29 @@ test("a command the shell never ran leaves the re-anchor open, and the refusal n
 	await bash(h, `cd ${r.wt} && npm test`, 127);
 	await bash(h, `cd ${r.wt} && npm test`);
 	const refused = text(await complete(h));
-	assert.ok(refused.includes("Its run with exit 127 does not count: the shell could not run the command."), refused);
+	assert.ok(refused.includes('Its run of "npm test" with exit 127 does not count: the shell could not run the command.'), refused);
 	const r2 = repo(t);
 	const h2 = await launched(r2, { check: { commands: ["npm test"] } });
 	await bash(h2, `cd ${r2.wt} && npm test`, 127);
 	const ok = await h2.call({ action: "update", id: 1, check: { commands: ["npm run check"], reanchor: { why: "npm was not on the path" } } });
 	assert.equal(ok.isError, undefined, text(ok));
+});
+
+test("the refusal names the command the shell never ran, and only a run on the todo's own branch", async (t) => {
+	const r = repo(t);
+	const h = await launched(r, { check: { commands: ["npm test", "npm run check"], new: [0, 1] } });
+	r.commit("work");
+	const other = join(r.dir, "other");
+	git(r.main, "worktree", "add", "-q", "-b", "feat/y", other, "feat/x");
+	git(other, "commit", "-q", "--allow-empty", "-m", "other work");
+	await bash(h, `cd ${other} && npm test`, 127);
+	await bash(h, `cd ${r.wt} && npm run check`, 126);
+	await bash(h, `cd ${r.wt} && npm test && npm run check`);
+	const refused = text(await complete(h));
+	assert.ok(refused.includes('its new commands "npm test" and "npm run check" have no witnessed failing run'), refused);
+	assert.ok(refused.includes("run each alone, failing"), refused);
+	assert.ok(refused.includes('Its run of "npm run check" with exit 126 does not count'), refused);
+	assert.ok(!refused.includes("exit 127"), refused);
 });
 
 test("a fix in two commits closes by reverting each, newest first, then the reverts", async (t) => {

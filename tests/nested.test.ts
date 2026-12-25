@@ -290,6 +290,18 @@ test("a session file named only through metadata.herdr, or one not linked to the
 	assert.equal(done.isError, true, text(done));
 });
 
+test("the parent's view tells a child's red run from one the shell never ran", async (t) => {
+	const r = repo(t);
+	const l = await parentWithLaunch(r, { check: { commands: ["npm test"], new: [0] } });
+	const child = await startChild(l.childManager, r.wt, launchVars(l));
+	r.commit("the failing test");
+	await bash(child, "npm test", 127);
+	await bash(child, "npm test", 1);
+	const got = text(await l.parent.call({ action: "get", id: 1 }));
+	assert.match(got, /"npm test" did not run \(exit 127\) on feat\/x/);
+	assert.match(got, /"npm test" red \(exit 1\) on feat\/x/);
+});
+
 test("a child's run on another head does not count for the parent", async (t) => {
 	const r = repo(t);
 	const l = await parentWithLaunch(r, { check: { commands: ["npm test"] } });

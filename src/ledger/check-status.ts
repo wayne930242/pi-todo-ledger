@@ -56,26 +56,44 @@ const ranAlone = (run: Witness, command: string) => {
 	return !!plan && plan.steps.length === 1 && matchedParts(plan, [command]).length === 1;
 };
 
+const startOf = async (binding: BoundBranch) => binding.start ? await commitOf(binding.repo, binding.start) : undefined;
+
+/** Whether `run` ran on a commit of the branch's own work up to `head`: after the binding's start, where it has one. */
+async function onOwnWork(run: Witness, binding: BoundBranch, start: string | undefined, head: string): Promise<boolean> {
+	for (const h of run.heads) {
+		if (h.repo !== binding.repo || h.ref !== binding.ref) continue;
+		if (binding.start && (!start || h.sha === start || !(await contains(binding.repo, start, h.sha)))) continue;
+		if (await contains(binding.repo, h.sha, head)) return true;
+	}
+	return false;
+}
+
+/** The first of `commands` that a run on the branch's own work asked for and the shell never ran, with its exit code. */
+export async function neverRanOf(commands: readonly string[], binding: BoundBranch, head: string, fails: readonly Witness[]): Promise<{ command: string; exit: number | undefined } | undefined> {
+	const start = await startOf(binding);
+	for (const run of fails) {
+		const plan = neverRan(run) && checkRun(run.command);
+		const [i] = plan ? matchedParts(plan, commands) : [];
+		if (i !== undefined && await onOwnWork(run, binding, start, head)) return { command: commands[i], exit: run.exitCode };
+	}
+	return undefined;
+}
+
 /**
  * For each command of `req`, whether it is a `new` command seen failing: a witnessed failing run of it alone, on a commit that descends
  * from the binding's `start` (without being it) and is an ancestor of, or is, `head`. A binding made by hand has no start; there the
  * commit need only be an ancestor of the head. A git read that gives no answer throws a `GitReadError`.
  */
 export async function redsSeen(req: Requirement, binding: BoundBranch, head: string, fails: readonly Witness[]): Promise<CheckFacts["red"]> {
-	const start = binding.start ? await commitOf(binding.repo, binding.start) : undefined;
+	const start = await startOf(binding);
 	const seen: CheckFacts["red"] = req.commands.map(() => false);
 	for (const i of req.fresh) {
 		const command = req.commands[i];
 		for (const run of fails) {
 			if (!ranAlone(run, command)) continue;
-			for (const h of run.heads) {
-				if (h.repo !== binding.repo || h.ref !== binding.ref) continue;
-				if (binding.start && (!start || h.sha === start || !(await contains(binding.repo, start, h.sha)))) continue;
-				if (!(await contains(binding.repo, h.sha, head))) continue;
-				seen[i] = attemptRef(run);
-				break;
-			}
-			if (seen[i]) break;
+			if (!(await onOwnWork(run, binding, start, head))) continue;
+			seen[i] = attemptRef(run);
+			break;
 		}
 	}
 	return seen;
