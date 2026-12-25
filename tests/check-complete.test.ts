@@ -205,8 +205,9 @@ test("a command the shell never ran leaves the re-anchor open, and the refusal n
 	await bash(h, `cd ${r.wt} && npm test`);
 	const refused = text(await complete(h));
 	assert.ok(refused.includes("Its run with exit 127 does not count: the shell could not run the command."), refused);
-	const h2 = await launched(r, { check: { commands: ["npm test"] } });
-	await bash(h2, `cd ${r.wt} && npm test`, 127);
+	const r2 = repo(t);
+	const h2 = await launched(r2, { check: { commands: ["npm test"] } });
+	await bash(h2, `cd ${r2.wt} && npm test`, 127);
 	const ok = await h2.call({ action: "update", id: 1, check: { commands: ["npm run check"], reanchor: { why: "npm was not on the path" } } });
 	assert.equal(ok.isError, undefined, text(ok));
 });
