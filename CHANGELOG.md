@@ -3,14 +3,16 @@
 ## Unreleased
 
 A todo whose test was seen failing before the fix can now be closed when a launch bound it to the branch only after the fix.
-The ledger records a failing run of a `new` command before the todo is bound, and counts it on any commit of the branch that the base did not hold.
-If the run was missed, run the command in a separate checkout of the commit that adds the test; the refusal shows how.
-A failing run after a passing one on the same commit no longer counts as the failing run.
+The ledger keeps the commit a todo began on (`metadata.began`) and records a failing run of a `new` command before the todo is bound.
+A failing run closes only the todos it was run for, and exit codes 126 and 127 (the command could not run) no longer count as a failing test.
+A failing run that does not count no longer uses up the one re-anchor.
+If the failing run was missed, the refusal says how to make up for it: revert the fix in a commit, run the command, and revert that commit.
 
 測試在修正前確實失敗過，但待辦到修正後才綁定分支時，現在可以結案了。
-待辦綁定分支之前，帳本也會記錄 `new` 指令的失敗；只要那個提交屬於這個分支、當時還不在基底分支上，就會採計。
-如果當時漏了記錄，可以在另一個工作樹取出加入測試的那個提交，再跑一次指令；結案被拒時會說明做法。
-在同一個提交上，先通過、之後才失敗的執行不再算數。
+帳本會記下待辦開始進行時所在的提交（`metadata.began`），待辦綁定分支之前也會記錄 `new` 指令的失敗。
+一次失敗只算在當時為它執行的待辦上；結束代碼 126 和 127 表示指令根本沒有執行，不再當成測試失敗。
+不採計的失敗，不會再用掉唯一一次更換檢查指令的機會。
+如果當時漏了記錄，結案被拒時會說明補救方式：用一個提交還原修正，執行指令，再把這個提交還原。
 
 ## 0.23.0
 

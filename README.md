@@ -60,7 +60,7 @@ A todo can instead carry a [`check`](CONTRACT.md#task-check), which says how don
 The ledger renders `anchor` from it, and the result of setting it (and of `get`) shows the steps to run it, with its phase: `draft`, `locked`, `armed` or `shown`.
 Each command must be one command and, when it names a package script, Makefile target or `./path`, must exist in the repository: a bound todo is refused with the closest match, an unbound one gets a warning.
 Once the todo is bound or in progress its commands lock; one re-anchor (`check.reanchor: { why }`) is allowed before their first witnessed run. `setup` stays editable, and removing a verdict is named as a gate change.
-A `new` command (one written for this todo) must be seen failing once, on a commit of the branch before the fix. The run counts even if the todo was bound to the branch later; if it was missed, run it in a separate checkout of that commit.
+A `new` command (one written for this todo) must be seen failing once, on a commit of the branch before the fix. The run counts even if the todo was bound to the branch later; if it was missed, revert the fix in a commit, run it there, and revert that commit.
 A todo with a string `anchor` reads as a check: its commands in backticks, and the rest as one verdict that gates only when there is no command.
 A check another runner runs, such as a pi-straw-boss train step, is a [runner check](CONTRACT.md#runner-checks): `"check": { "runner": "sb", "result": "metadata.sb.result" }`. It has no commands; the ledger reads the outcome the runner writes there, and a `passed` outcome on the bound head shows it.
 
