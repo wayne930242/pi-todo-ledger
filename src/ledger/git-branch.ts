@@ -257,22 +257,12 @@ export async function branchAt(dir: string): Promise<string | undefined> {
 }
 
 /**
- * Whether commit `sha` is work of the binding's branch rather than of its base, read when a failing run on it ends. The base must not hold
- * it: a red on the commit the branch was made from, before its test existed, shows nothing. Once the base holds the whole branch
- * (merged), it no longer tells the two apart, and any earlier commit of the branch passes. A repository with no base has only branch
- * work. A base git cannot read answers false. Completion still judges whether the bound head holds `sha`.
+ * Whether no branch of `repo` but `ref` (and its remote-tracking refs) holds commit `sha`: no commit pulled in, and none of the branch
+ * `ref` was made from, whatever that one is called. A git read that gives no answer is false.
  */
-export async function ownCommit(binding: { repo: string; ref: string; base?: string }, sha: string): Promise<boolean> {
-	const { repo, ref } = binding;
-	try {
-		const base = (await baseOf(binding)).sha;
-		if (!base || !(await contains(repo, sha, base))) return true;
-		const head = await commitOf(repo, `refs/heads/${ref}`);
-		return !!head && head !== sha && (await contains(repo, head, base)) && (await contains(repo, sha, head));
-	} catch (error) {
-		if (!(error instanceof GitReadError)) throw error;
-		return false;
-	}
+export async function onlyOn(repo: string, ref: string, sha: string): Promise<boolean> {
+	const run = await git(repo, ["for-each-ref", "--format=%(refname)", `--contains=${sha}`, "refs/heads", "refs/remotes"]);
+	return run.kind === "ok" && run.stdout.split("\n").every((name) => name === `refs/heads/${ref}` || name.replace(/^refs\/remotes\/[^/]+\//, "") === ref);
 }
 
 /** The full ref of branch `ref`'s upstream in `repo` (`refs/remotes/origin/feat/x`), or `undefined` when it has none. */

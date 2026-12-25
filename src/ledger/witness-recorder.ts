@@ -24,7 +24,7 @@ import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { getState, listGeneration, sid } from "../state/store.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
-import { branchAt, cleanAt, commitOf, commonDirOf, GitReadError, headAt, ownCommit, pathIdentity, statusAt } from "./git-branch.ts";
+import { branchAt, cleanAt, commitOf, commonDirOf, GitReadError, headAt, onlyOn, pathIdentity, statusAt } from "./git-branch.ts";
 import { ATTEMPT_EVENT, type AttemptEvent } from "./contract.ts";
 import { launchedFiles } from "./launch-record.ts";
 import { type Certificate, IMPACT, IMPACT_STOP, impactRequest, impactsOn, type LedgerContext, partKey } from "./impact.ts";
@@ -50,6 +50,8 @@ interface Attempt extends AttemptRef {
 	command: string;
 	checkout: Capture | Note | undefined;
 	matches: OpenAnchor[];
+	/** The uids of every open todo the run serves, bound or not. */
+	uids: string[];
 	core: string;
 	impact?: Certificate;
 	sourceCandidate?: boolean;
@@ -113,13 +115,12 @@ function openAnchors(session: string): OpenAnchor[] {
 	});
 }
 
-/** The `new` commands of the open todos no launch has bound yet: this session's own, and the parent item a child was launched on. */
-function unboundFresh(session: string): string[] {
-	const state = getState(session);
-	const parent = openParentTask(state.parent);
-	return [...state.tasks, ...(parent ? [parent] : [])].flatMap((task) => {
-		const req = (task.status === "pending" || task.status === "in_progress") && !boundBranchOf(task) ? requirementOf(task) : undefined;
-		return req ? req.fresh.map((i) => req.commands[i]) : [];
+/** The `new` commands of the open todos no launch has bound yet, the parent item among them. */
+function unboundFresh(session: string): Array<{ uid?: string; part: string }> {
+	const { tasks, parent } = getState(session);
+	return [...tasks, openParentTask(parent)].flatMap((task) => {
+		const req = task && (task.status === "pending" || task.status === "in_progress") && !boundBranchOf(task) ? requirementOf(task) : undefined;
+		return req?.fresh.map((i) => ({ uid: task!.uid, part: req.commands[i] })) ?? [];
 	});
 }
 
@@ -198,14 +199,14 @@ async function declared(ctx: LedgerContext, session: string, cwd: string, toolCa
 		const impact = await certify(ctx, request, matched, checkout.dir, checkout.head);
 		if (typeof impact === "string") return reject(impact);
 		checkout.bindings = [matched.find(t => t.uid === impact.item)!.binding];
-		return { session, toolCallId, command, checkout, core, matches: [], impact, invalidates: impact.parts.map(partKey) };
+		return { session, toolCallId, command, checkout, core, matches: [], uids: [], impact, invalidates: impact.parts.map(partKey) };
 	}
 	const bindings = openBindings(anchors, run);
-	const early = run.steps.length === 1 ? matchedParts(run, unbound).map((i) => unbound[i]) : [];
+	const early = run.steps.length === 1 ? unbound.filter(({ part }) => matchedParts(run, [part]).length) : [];
 	if (!Array.isArray(bindings) && !early.length) return bindings;
 	const checkout = await capture(cwd, run, Array.isArray(bindings) ? bindings : [], freshBindings(anchors, run), early.length > 0);
 	const matches: OpenAnchor[] = [];
-	const keys = new Set<string>(early.map(partKey));
+	const keys = new Set<string>(early.map(({ part }) => partKey(part)));
 	for (const anchor of anchors) {
 		const match = matchSteps(run, anchor.parts);
 		if (!("hits" in match)) continue;
@@ -213,8 +214,10 @@ async function declared(ctx: LedgerContext, session: string, cwd: string, toolCa
 		for (const i of match.hits) keys.add(partKey(anchor.parts[i]));
 	}
 	const candidate = !!checkout && !("note" in checkout) && exactDirectory(command, run) && await sourceCandidate(checkout.dir, checkout.head, checkout.bindings);
-	return { session, toolCallId, command, checkout, matches, core, invalidates: [...keys], sourceCandidate: candidate };
+	return { session, toolCallId, command, checkout, matches, uids: uidsOf([...matches, ...early]), core, invalidates: [...keys], sourceCandidate: candidate };
 }
+
+const uidsOf = (todos: Array<{ uid?: string }>) => [...new Set(todos.flatMap(({ uid }) => uid ?? []))];
 
 async function capture(cwd: string, run: CheckRun, bindings: BoundBranch[], fresh: BoundBranch[], unbound = false): Promise<Capture | Note | undefined> {
 	const dir = run.cd === undefined ? cwd : resolve(cwd, run.cd.replace(/^~(?=$|\/)/, homedir()));
@@ -273,7 +276,7 @@ async function confirmRed(run: Capture): Promise<WitnessHead[] | Note> {
 	if (!run.reds.length) return [];
 	try {
 		return (await unchangedAt(run)) ?? (await Promise.all(run.reds.map(async (b) =>
-			({ repo: b.repo, ref: b.ref, sha: run.head, ...((await ownCommit(b, run.head)) ? { own: true as const } : {}) }))));
+			({ repo: b.repo, ref: b.ref, sha: run.head, ...((await onlyOn(run.dir, b.ref, run.head)) ? { unshared: true as const } : {}) }))));
 	} catch (error) {
 		if (!(error instanceof GitReadError)) throw error;
 		return { note: `not witnessed: ${error.message}`, once: true };
@@ -322,7 +325,7 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 			else if (heads.length && run.impact && !intact) why = { note: "not witnessed: analyzer history changed" };
 			else if (heads.length) {
 				const entry: Witness = {
-					...identity(run), command: run.command, checkout: checkout.dir, heads, ...(failed ? { exitCode: code } : {}),
+					...identity(run), command: run.command, checkout: checkout.dir, heads, ...(failed ? { exitCode: code, uids: run.uids } : {}),
 					...(run.sourceCandidate && intact ? { impactSource: true } : {}),
 				};
 				if (run.impact) pi.appendEntry(IMPACT, { ...entry, ...run.impact });
@@ -481,7 +484,7 @@ export function registerWitnessRecorder(pi: ExtensionAPI) {
 		run.waitId = raw.waitId;
 		const file = active?.getSessionFile?.();
 		if (run.waitId && file && active?.getSessionId() === session && checkout && !("note" in checkout)) {
-			const items = run.impact ? [run.impact.item] : run.matches.flatMap(a => a.uid ? [a.uid] : []);
+			const items = run.impact ? [run.impact.item] : run.uids;
 			const start: MonitorStart = { v: 1, session, file, toolCallId, monitorId: raw.monitorId, waitId: run.waitId,
 				command, ...checkout, items, invalidates: run.invalidates, ...(run.impact && { impact: run.impact }),
 				...(run.sourceCandidate && { sourceCandidate: true }) };

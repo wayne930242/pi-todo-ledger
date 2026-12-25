@@ -13,6 +13,7 @@ import { type BindingWriter, type CompletionGaps, headEvidenceRefusal } from "./
 import { reviewCheckSet } from "./check-set.ts";
 import type { Witness } from "./witness.ts";
 import type { ImpactFact } from "./impact.ts";
+import { markBegan } from "./began.ts";
 import { changedTasks, type NamespaceRegistry } from "./namespaces.ts";
 import { dropRollups, writeRollup } from "./rollup.ts";
 
@@ -67,6 +68,7 @@ export function makeFinishCall(pi: ExtensionAPI, namespaces: NamespaceRegistry, 
 		const sessionId = sessionManager.getSessionId();
 		const blocked = blockedWrite(sessionId);
 		if (blocked && action !== "list" && action !== "get") return refuse(action, input, before, blocked);
+		if (changesState(result.op)) result = { ...result, state: await markBegan(before, result.state, cwd) };
 		const guardChange = {
 			op: action === "import" ? "create" as const : action as GuardOp,
 			params: input, before: before.tasks, after: result.state.tasks, sessionId, cwd,

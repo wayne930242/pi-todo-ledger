@@ -168,7 +168,7 @@ export async function settleMonitors(ctx: Context, checking: Set<string>, confir
 			if (!verified?.heads.length) {
 				ctx.pi.appendEntry(start.impact ? IMPACT_STOP : ATTEMPT_ENTRY_TYPE, { ...key, ...unproved(start, run.finish) });
 			} else {
-				const witness: Witness = { ...key, command: start.command, checkout: start.dir, ...verified, ...(exit ? { exitCode: exit } : {}) };
+				const witness: Witness = { ...key, command: start.command, checkout: start.dir, ...verified, ...(exit ? { exitCode: exit, uids: start.items } : {}) };
 				if (start.impact) ctx.pi.appendEntry(IMPACT, { ...witness, ...start.impact });
 				else ctx.pi.appendEntry(exit ? WITNESS_FAIL_ENTRY_TYPE : WITNESS_ENTRY_TYPE, witness);
 			}

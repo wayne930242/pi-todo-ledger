@@ -10,7 +10,8 @@ import type { TaskState } from "../state/state.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import type { Task, TaskMutationParams, VerdictRecord } from "../tool/types.ts";
 import { commandsOf, type Requirement, requirementOf, runnerOutcome, verdictsPassed } from "./check.ts";
-import { redsSeen, runnerShows } from "./check-status.ts";
+import { setsBegan } from "./began.ts";
+import { redCommits, redsSeen, runnerShows } from "./check-status.ts";
 import { type ImpactFact, scopedProof } from "./impact.ts";
 import { carried, reason as reuseReason, type Reused } from "./reuse.ts";
 import { declaresVoid, voidConflict } from "./void-completion.ts";
@@ -276,9 +277,9 @@ async function judgeRead(task: Task, req: Requirement, unrecorded: Requirement["
 		if (!left.length) {
 			// Green on the head shows the check once each new command was seen failing first and every verdict is recorded.
 			const gaps: string[] = [];
-			const red = req.fresh.length ? await redsSeen(req, binding, head, proof.fails, runs) : [];
+			const red = req.fresh.length ? await redsSeen(task, req, binding, head, proof.fails) : [];
 			const lacking = req.fresh.filter((i) => !red[i]).map((i) => req.commands[i]);
-			if (lacking.length) gaps.push(`its new command ${lacking.map((c) => `"${c}"`).join(" and ")} has no witnessed failing run on a commit of the branch's own work up to the head: run it alone, failing, on the commit that adds its test, before the fix. If the fix is already in, check out that commit beside the branch (git -C ${shellQuote(binding.repo)} worktree add --detach <dir> <that commit>), prepare it, and run the command there in this session; it counts after the green too. A commit the base held before the branch, or a run after a green on the same commit, does not count`);
+			if (lacking.length) gaps.push(`its new command ${lacking.map((c) => `"${c}"`).join(" and ")} has no witnessed failing run on a commit of the branch's own work up to the head: run it alone, failing, on the commit that adds its test, before the fix. If the fix is already in, commit a revert of it that keeps the test (git revert <fix>), run the command there (red), revert that commit, and run it again (green)`);
 			if (unrecorded.length) gaps.push(`its verdicts ${unrecorded.map(verdictName).join(", ")} are not recorded as passing. ${RECORD_HOW}`);
 			const but = gaps.join("; and ");
 			if (gaps.length) {
@@ -302,7 +303,7 @@ async function judgeRead(task: Task, req: Requirement, unrecorded: Requirement["
 		const anchor = task.anchor ? `the anchor (${task.anchor})` : "the anchor";
 		if (proof.gaps) {
 			// Each of these blocks too once the head is green; a red read that gives no answer leaves every `new` command lacking.
-			const red = req.fresh.length ? await redsSeen(req, binding, head, proof.fails, runs).catch(() => req.commands.map(() => false)) : [];
+			const red = req.fresh.length ? await redsSeen(task, req, binding, head, proof.fails).catch(() => req.commands.map(() => false)) : [];
 			gap({ commands: left, red: req.fresh.filter((i) => !red[i]).map((i) => req.commands[i]) });
 		}
 		return `${who} is bound to ${branch}, whose head is ${head}. ${seen}${merged} Run ${anchor} yourself in this session on the head ${head}; relayed results do not count. Run it on a clean checkout of the head; no matching hand-written evidence is needed. A failed or piped check does not count; a check longer than a bash call may take goes under MonitorCreate in this session, whose exit-0 finish counts the same.`;
@@ -392,6 +393,7 @@ export async function headEvidenceRefusal(
 	gaps?: (gaps: CompletionGaps) => void,
 	impacts: () => readonly ImpactFact[] = () => [],
 ): Promise<string | undefined> {
+	if (writer === "tool" && setsBegan(input)) return "metadata.began is recorded by the ledger when a todo becomes in_progress, never set by hand.";
 	if (op.kind === "create" && writer === "tool") {
 		for (const id of op.taskIds) {
 			const why = bindingChange(undefined, after.tasks.find((t) => t.id === id)?.metadata?.[BOUND_BRANCH]);
@@ -411,7 +413,7 @@ export async function headEvidenceRefusal(
 		// A legacy anchor keeps its rule; a check's commands lock in the reducer, and may be re-anchored once before their first witnessed run.
 		const anchor = boundBranchOf(prev) && !next.check ? anchorChange(prev.anchor, next.anchor) : undefined;
 		if (anchor) return `#${next.id} is still open and bound to a branch: ${anchor}. A witnessed run must run the anchor's command as it stood; delete the todo if it is wrong.`;
-		const reanchored = next.check?.reanchor && !prev.check?.reanchor ? witnessedBefore(prev, [...runs(), ...fails()]) : undefined;
+		const reanchored = next.check?.reanchor && !prev.check?.reanchor ? await witnessedBefore(prev, runs(), fails()) : undefined;
 		if (reanchored) return `#${next.id}: its check's command was already witnessed ("${reanchored.command}" at ${reanchored.at}); a re-anchor is allowed only before the first witnessed run. Delete the todo if its commands are wrong.`;
 	}
 	if (next.status !== "completed") return undefined;
@@ -435,13 +437,17 @@ export async function headEvidenceRefusal(
 	return reason && sanitizeTerminalText(reason);
 }
 
-/** The first witnessed run, passing or failing, of one of bound `task`'s commands on its branch, if any. */
-function witnessedBefore(task: Task, runs: readonly Witness[]): Witness | undefined {
+/** The first witnessed run of one of bound `task`'s commands on its branch, if any: a passing one, or a failing one that may show its red. */
+async function witnessedBefore(task: Task, runs: readonly Witness[], fails: readonly Witness[]): Promise<Witness | undefined> {
 	const binding = boundBranchOf(task);
 	const commands = commandsOf(task);
 	if (!binding || !commands) return undefined;
-	return runs.find((run) => {
+	const ran = (run: Witness) => {
 		const plan = checkRun(run.command);
-		return !!plan && matchedParts(plan, commands).length > 0 && run.heads.some((h) => h.repo === binding.repo && h.ref === binding.ref);
-	});
+		return !!plan && matchedParts(plan, commands).length > 0;
+	};
+	const pass = runs.find((run) => ran(run) && run.heads.some((h) => h.repo === binding.repo && h.ref === binding.ref));
+	if (pass) return pass;
+	for (const run of fails) if (ran(run) && (await redCommits(task, binding, run)).length) return run;
+	return undefined;
 }

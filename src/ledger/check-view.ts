@@ -60,7 +60,7 @@ export function renderCheckBlock(task: Task, facts: CheckFacts, cwd: string, lau
 			const target = facts.red.some(Boolean) ? "[new] line without a red" : "[new] line";
 			lines.push(
 				`  new:    run each ${target} once failing on the commit that adds its test, before the fix;`,
-				`${PAD}if the fix is in, in a separate checkout of that commit (git worktree add --detach <dir> <commit>).`,
+				`${PAD}if the fix is in, commit a revert of it that keeps the test, run the line there, and revert that commit.`,
 			);
 		}
 	}

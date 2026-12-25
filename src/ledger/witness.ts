@@ -21,8 +21,8 @@ export interface WitnessHead {
 	repo: string;
 	ref: string;
 	sha: string;
-	/** On a failing run: the commit was the branch's own work, not its base's, when it ran (`ownCommit`). Entries of 0.23.0 and older lack it. */
-	own?: true;
+	/** On a failing run: no other branch held the commit when it ended (`onlyOn`). Entries of 0.23.0 and older lack it. */
+	unshared?: true;
 }
 
 /** In-memory proof scope only. Neither imported metadata nor a serialized witness can set this key. */
@@ -44,6 +44,8 @@ export interface Witness extends AttemptRef {
 	waitId?: string;
 	observer?: string;
 	exitCode?: number;
+	/** On a failing run: the uids of the open todos it ran a command of; it shows red for no other. Entries of 0.23.0 and older lack it. */
+	uids?: string[];
 	/** The command as the tool ran it. */
 	command: string;
 	/** ISO 8601 time the run was recorded. */

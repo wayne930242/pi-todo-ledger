@@ -78,7 +78,7 @@ test("setting a check, and get, carry the rendered instruction block", async (t)
 		"          pipes, chains, other prefixes and expansions do not count.",
 		"          Until the todo is bound to a branch, only a failing [new] line is witnessed.",
 		"  new:    run each [new] line once failing on the commit that adds its test, before the fix;",
-		"          if the fix is in, in a separate checkout of that commit (git worktree add --detach <dir> <commit>).",
+		"          if the fix is in, commit a revert of it that keeps the test, run the line there, and revert that commit.",
 		"  verdicts: 0 review (fresh reviewer, P0/P1 = 0): not recorded",
 		"  record: update { id: 1, verdict: { index, who, result } }",
 	].join("\n");

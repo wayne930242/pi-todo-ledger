@@ -7,6 +7,7 @@
  */
 
 import type { RunnerOutcome, Task, VerdictRecord } from "../tool/types.ts";
+import { beganOf } from "./began.ts";
 import { checkOf, isLocked, type Requirement, requirementOf, runnerOutcome, verdictsPassed } from "./check.ts";
 import { commitOf, commonDirOf, contains, GitReadError } from "./git-branch.ts";
 import { type BoundBranch, boundBranchOf } from "./head-evidence.ts";
@@ -51,34 +52,45 @@ const ranAlone = (run: Witness, command: string) => {
 	return !!plan && plan.steps.length === 1 && matchedParts(plan, [command]).length === 1;
 };
 
+/** The shell's exit codes for a command it could not run or find: no test failed. */
+const NOT_RUN = [126, 127];
+
 /**
- * For each command of `req`, whether it is a `new` command seen failing: a witnessed failing run of it alone, on a commit of the branch's
- * own work that is an ancestor of, or is, `head`. Own work is what the run's entry says (`own`: the base did not hold the commit), or a
- * descendant of the binding's `start`; the binding itself may come after the red, even after the fix. A binding made by hand has no
- * start; there the commit need only be an ancestor of the head. A run after a green of the command on the same commit (`runs`) shows no
- * red before a fix. A git read that gives no answer throws a `GitReadError`.
+ * The commits on which failing run `run` may show red for `task`, bound as `binding`: strictly after the binding's `start`; or
+ * strictly after the commit the task began on (began.ts), if no other branch held the commit then. The binding may so come after the
+ * red, even after the fix. A binding made by hand has no start and takes any commit. A git read that gives no answer throws a
+ * `GitReadError`.
  */
-export async function redsSeen(req: Requirement, binding: BoundBranch, head: string, fails: readonly Witness[], runs: readonly Witness[]): Promise<CheckFacts["red"]> {
-	const start = binding.start ? await commitOf(binding.repo, binding.start) : undefined;
-	// A red from before the binding names the shared git directory; a binding made by hand may name a checkout.
-	const shared = fails.some((run) => run.heads.some((h) => h.ref === binding.ref && h.repo !== binding.repo)) ? await commonDirOf(binding.repo) : undefined;
-	const here = (repo: string) => repo === binding.repo || repo === shared;
-	const greenBefore = (command: string, sha: string, at: string) => runs.some((run) => {
-		const plan = Date.parse(run.at) < Date.parse(at) && run.heads.some((h) => h.sha === sha && here(h.repo)) ? checkRun(run.command) : undefined;
-		return !!plan && matchedParts(plan, [command]).length > 0;
-	});
+export async function redCommits(task: Task, binding: BoundBranch, run: Witness): Promise<string[]> {
+	const { uid } = task;
+	if (NOT_RUN.includes(run.exitCode ?? 1) || (uid && run.uids && !run.uids.includes(uid))) return [];
+	const heads = run.heads.filter((h) => h.ref === binding.ref);
+	if (!heads.length) return [];
+	// A run from before the binding names the shared git directory; a binding made by hand may name a checkout.
+	const shared = await commonDirOf(binding.repo);
+	const began = beganOf(task);
+	const after = async (rev: string, sha: string) => {
+		const from = await commitOf(binding.repo, rev);
+		return !!from && from !== sha && (await contains(binding.repo, from, sha));
+	};
+	const commits: string[] = [];
+	for (const { repo, sha, unshared } of heads) {
+		if (repo !== binding.repo && repo !== shared) continue;
+		if (!binding.start || (await after(binding.start, sha)) || (unshared && began && began.repo === shared && (await after(began.sha, sha)))) commits.push(sha);
+	}
+	return commits;
+}
+
+/**
+ * For each command of `req`, whether it is a `new` command seen failing: a witnessed failing run of it alone, on a commit that may show it
+ * (`redCommits`) and is an ancestor of, or is, `head`. A git read that gives no answer throws a `GitReadError`.
+ */
+export async function redsSeen(task: Task, req: Requirement, binding: BoundBranch, head: string, fails: readonly Witness[]): Promise<CheckFacts["red"]> {
 	const seen: CheckFacts["red"] = req.commands.map(() => false);
 	for (const i of req.fresh) {
-		const command = req.commands[i];
 		for (const run of fails) {
-			if (!ranAlone(run, command)) continue;
-			for (const h of run.heads) {
-				if (!here(h.repo) || h.ref !== binding.ref || greenBefore(command, h.sha, run.at)) continue;
-				if (!h.own && binding.start && (!start || h.sha === start || !(await contains(binding.repo, start, h.sha)))) continue;
-				if (!(await contains(binding.repo, h.sha, head))) continue;
-				seen[i] = attemptRef(run);
-				break;
-			}
+			if (!ranAlone(run, req.commands[i])) continue;
+			for (const sha of await redCommits(task, binding, run)) if (await contains(binding.repo, sha, head)) seen[i] = attemptRef(run);
 			if (seen[i]) break;
 		}
 	}
@@ -111,7 +123,7 @@ export async function checkFacts(task: Task, runs: readonly Witness[], fails: re
 				const reused = carried(task.uid, binding, head, req.commands, runs, fails, impacts);
 				if (reused.some(Boolean)) facts.reused = req.commands.map((_, i) => cov.source(head, i) ? undefined : reused[i]);
 				facts.green = req.commands.map((_, i) => cov.source(head, i) ?? reused[i]?.source ?? false);
-				facts.red = await redsSeen(req, binding, head, fails, runs);
+				facts.red = await redsSeen(task, req, binding, head, fails);
 				if (suggest) facts.carry = await carryHint(binding, head, req.commands, req.commands.filter((_, i) => !facts.green[i]), runs, fails, impacts);
 			}
 		} catch (error) {

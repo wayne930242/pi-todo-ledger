@@ -33,24 +33,27 @@ function repo(t: TestContext) {
 	return { dir, main, wt, commit, start };
 }
 
-const last = (h: Harness) => snapshots(h.branch).at(-1)!.tasks[0] as Record<string, unknown>;
+const last = (h: Harness) => snapshots(h.branch).at(-1)!.tasks.at(-1) as Record<string, unknown>;
 const fails = (h: Harness) => h.branch.filter((e) => (e as { customType?: string }).customType === "todo/witness-fail");
+
+let calls = 0;
+/** Launch a child on the newest todo into `dir`, which binds the todo to the branch checked out there, starting at its head. */
+async function launchInto(h: Harness, dir: string) {
+	const item = last(h).uid as string;
+	const call = { toolName: "subagent", toolCallId: `launch-${++calls}`, input: { item, cwd: dir } };
+	await h.fire("tool_call", call);
+	await h.fire("tool_result", { ...call, details: { id: `run-${calls}`, name: "worker", status: "started", item }, content: [{ type: "text", text: "started" }], isError: false });
+	return (last(h).metadata as { boundBranch: { repo: string; ref: string; start: string } }).boundBranch;
+}
 
 /** Create a todo in the main checkout with `fields` and launch a child for it into the worktree, which binds it with a start. */
 async function launched(r: ReturnType<typeof repo>, fields: Record<string, unknown>) {
 	const h = load({ cwd: r.main });
 	await h.call({ action: "create", subject: "Port the parser", ...fields });
-	const item = last(h).uid as string;
-	await h.fire("tool_call", { toolName: "subagent", toolCallId: "launch", input: { item, cwd: r.wt } });
-	await h.fire("tool_result", {
-		toolName: "subagent", toolCallId: "launch", input: { item, cwd: r.wt },
-		details: { id: "run-1", name: "worker", status: "started", item }, content: [{ type: "text", text: "started" }], isError: false,
-	});
-	assert.equal((last(h).metadata as { boundBranch: { start: string } }).boundBranch.start, r.start);
+	assert.equal((await launchInto(h, r.wt)).start, r.start);
 	return h;
 }
 
-let calls = 0;
 /** Pi's bash tool running `command` and ending with `exit`. */
 async function bash(h: Harness, command: string, exit = 0) {
 	const toolCallId = `bash-${++calls}`;
@@ -118,13 +121,13 @@ test("a new command needs a witnessed failing run on a commit of the branch's ow
 	const h = await launched(r, { check: { commands: ["npm test", "npm run check"], new: [0] } });
 	const phase = async () => /^Check #1 \((\w+)/m.exec(text(await h.call({ action: "get", id: 1 })))?.[1];
 	assert.equal(await phase(), "locked");
-	await bash(h, `cd ${r.main} && npm test`, 1);
-	assert.equal(fails(h).length, 1, "a failing run on the base's commit is recorded");
+	await bash(h, `cd ${r.wt} && npm test`, 1);
+	assert.equal(fails(h).length, 1, "a failing run on the start is recorded");
 	const red = r.commit("red test");
 	await bash(h, `cd ${r.wt} && npm run check`, 1);
 	await bash(h, `cd ${r.wt} && npm test && npm run check`, 1);
 	assert.equal(fails(h).length, 1, "a failing run of an old command, or a failing batch, records nothing");
-	assert.equal(await phase(), "locked", "red on a commit of the base is no red of the branch's own work");
+	assert.equal(await phase(), "locked", "red on the start itself is no red of the branch's own work");
 	await bash(h, `cd ${r.wt} && npm test -- parser 2>&1 > /tmp/log`, 1);
 	assert.equal(fails(h).length, 2);
 	const entry = (fails(h).at(-1) as { data: { heads: Array<{ sha: string }>; exitCode: number } }).data;
@@ -192,206 +195,160 @@ test("a legacy prose anchor on a bound todo reads as verdict-only and completes 
 	assert.deepEqual((last(h).check as { verdicts: unknown }).verdicts, [{ kind: "other", text: "the reader test passes" }]);
 });
 
-/** Launch a reviewer on the todo into `dir`, which binds the todo to the branch checked out there, starting at its head. */
-async function launchInto(h: Harness, dir: string) {
-	const item = last(h).uid as string;
-	const input = { item, cwd: dir };
-	await h.fire("tool_call", { toolName: "subagent", toolCallId: "review", input });
-	await h.fire("tool_result", {
-		toolName: "subagent", toolCallId: "review", input,
-		details: { id: "run-9", name: "reviewer", status: "started", item }, content: [{ type: "text", text: "started" }], isError: false,
-	});
-	return (last(h).metadata as { boundBranch: { repo: string; ref: string; start: string } }).boundBranch;
-}
-
-/** An unbound todo in progress whose `npm test` is new, as a main that takes a pool item has it. */
-async function taken(r: ReturnType<typeof repo>) {
-	const h = load({ cwd: r.main });
+/** Add a todo whose `npm test` is new and take it in progress, as a main that takes a pool item does. */
+async function take(h: Harness) {
 	await h.call({ action: "create", subject: "Port the parser", check: { commands: ["npm test"], new: [0] } });
-	await h.call({ action: "update", id: 1, status: "in_progress" });
+	await h.call({ action: "update", id: last(h).id, status: "in_progress" });
 	return h;
 }
+const taken = (r: { main: string }) => take(load({ cwd: r.main }));
 
-/** A separate checkout of `commit`, as `git worktree add` makes it. */
-function checkoutOf(r: ReturnType<typeof repo>, commit: string, name = "earlier") {
-	const dir = join(r.dir, name);
-	git(r.main, "worktree", "add", "-q", "--detach", dir, commit);
-	return dir;
+const NO_RED = /its new command "npm test" has no witnessed failing run on a commit of the branch's own work up to the head/;
+const refused = async (h: Harness, id = 1) => assert.match(text(await complete(h, { id })), NO_RED);
+async function completes(h: Harness, id = 1) {
+	const done = await complete(h, { id });
+	assert.equal(done.isError, undefined, text(done));
+}
+const redEntries = (h: Harness) => fails(h).map((e) => (e as { data: { uids?: string[]; heads: Array<Record<string, unknown>> } }).data);
+
+/** Take a todo in the main checkout, then do each step of `order` in a new worktree on `feat/y`, made by the step `on:<base>`. */
+async function drive(t: TestContext, order: string) {
+	const r = repo(t);
+	const h = await taken(r);
+	const wt = join(r.dir, "y");
+	const commit = (cwd: string) => git(cwd, "commit", "-q", "--allow-empty", "-m", "work");
+	const user = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+	const steps: Record<string, (arg: string) => unknown> = {
+		on: (base) => git(r.main, "worktree", "add", "-q", "--no-track", "-b", "feat/y", wt, base),
+		pull: () => commit(r.main),
+		commit: () => commit(wt),
+		// `origin/HEAD` stays on main while the work goes to develop; or a clone's own main is behind.
+		develop: () => (git(r.main, "update-ref", "refs/remotes/origin/HEAD", "main"), git(r.main, "branch", "develop", "feat/x"), git(r.main, "worktree", "remove", r.wt), git(r.main, "branch", "-qD", "feat/x")),
+		behind: () => (git(r.main, "update-ref", "refs/remotes/origin/main", "feat/x"), git(r.main, "worktree", "remove", r.wt), git(r.main, "branch", "-qD", "feat/x")),
+		launch: () => launchInto(h, wt),
+		red: (code) => bash(h, `cd ${wt} && npm test`, Number(code || 1)),
+		green: (args) => bash(h, `cd ${wt} && npm test${args && ` -- ${args}`}`),
+		merge: () => git(r.main, "merge", "-q", "--ff-only", "feat/y"),
+		at: async (rev) => (git(wt, "checkout", "-q", "--detach", rev), await bash(h, `cd ${wt} && npm test`, 1), git(wt, "checkout", "-q", "feat/y")),
+		revert: () => git(wt, ...user, "revert", "--no-edit", "HEAD"),
+		fix: () => (writeFileSync(join(wt, "fix.txt"), "x"), git(wt, "add", "."), commit(wt)),
+		refused: () => refused(h),
+	};
+	for (const step of order.split(" ")) await steps[step.split(":")[0]](step.split(":")[1] ?? "");
+	return { r, h, wt };
 }
 
-const redHeads = (h: Harness) => fails(h).flatMap((e) => (e as { data: { heads: Array<Record<string, unknown>> } }).data.heads);
-const NO_RED = /its new command "npm test" has no witnessed failing run on a commit of the branch's own work up to the head/;
+for (const [why, order] of [
+	["a red between the claim and a launch after the fix", "on:main commit red commit green launch green"],
+	["a green of another selection on the red's commit first", "on:main launch commit green:other.test.ts red commit green"],
+	["no red at all, then the refusal's way out", "on:main commit fix launch green refused revert red revert green"],
+]) test(`completes: ${why}`, async (t) => completes((await drive(t, order)).h));
 
-test("a red run witnessed before a late launch binds the todo counts once it is bound", async (t) => {
-	const r = repo(t);
-	const h = await taken(r);
-	const red = r.commit("red test");
-	await bash(h, `cd ${r.wt} && npm test`, 1);
-	const fix = r.commit("fix");
-	const binding = await launchInto(h, r.wt);
-	assert.equal(binding.start, fix, "the binding comes after the fix");
-	assert.deepEqual(redHeads(h), [{ repo: binding.repo, ref: "feat/x", sha: red, own: true }]);
-	assert.match(text(await h.call({ action: "get", id: 1 })), /^Check #1 \(armed, .*\n  run:    npm test  \[new: red seen\]/m);
-	await bash(h, `cd ${r.wt} && npm test`);
-	const done = await complete(h);
-	assert.equal(done.isError, undefined, text(done));
+for (const [why, order, reds] of [
+	["a probe on the commit a stacked branch was made from", "on:feat/x launch red commit green", 1],
+	["the same probe before the launch", "on:feat/x red commit launch green", 1],
+	["a probe on a branch from develop, with origin/HEAD on main", "develop on:develop launch red commit green", 1],
+	["a probe on a branch from origin/main, with the local main behind", "behind on:origin/main red commit launch green", 1],
+	["a probe on a commit pulled after the todo began", "pull on:main red commit launch green", 1],
+	["after a merge, runs on an old commit and on one the branch merged", "on:main commit commit launch green merge refused at:main~2 at:main~1", 2],
+	["exit codes 127 and 126, where the command did not run", "on:main commit red:127 red:126 commit launch green", 2],
+] as const) test(`refused: ${why}`, async (t) => {
+	const { h } = await drive(t, order);
+	assert.equal(fails(h).length, reds);
+	await refused(h);
 });
 
-test("a monitor's red run before the binding counts too", async (t) => {
+test("the refusal names the way out, and the ledger's entries say what a red is worth", async (t) => {
+	const { r, h, wt } = await drive(t, "on:main commit fix launch green");
+	const { boundBranch, began } = last(h).metadata as Record<string, Record<string, string>>;
+	assert.equal(boundBranch.start, git(wt, "rev-parse", "HEAD"), "the binding's own start is the branch's head, as before");
+	assert.deepEqual([began.repo, began.sha], [boundBranch.repo, git(r.main, "rev-parse", "main")]);
+	await bash(h, `cd ${wt} && npm test 2>&1 | tail -5`, 1);
+	await h.call({ action: "update", id: 1, evidence: [{ command: "npm test", result: "fail", sha: git(wt, "rev-parse", "HEAD~1") }] });
+	const why = text(await complete(h));
+	assert.match(why, NO_RED, "a piped run and typed evidence are no witnessed red");
+	assert.match(why, /If the fix is already in, commit a revert of it that keeps the test \(git revert <fix>\), run the command there \(red\), revert that commit, and run it again \(green\)/);
+	await bash(h, `cd ${wt} && npm test`, 1);
+	assert.deepEqual(redEntries(h).map(({ uids, heads }) => ({ uids, heads })), [{ uids: [last(h).uid], heads: [{ repo: boundBranch.repo, ref: "feat/y", sha: boundBranch.start, unshared: true }] }]);
+	assert.match(text(await h.call({ action: "get", id: 1 })), /^Check #1 \(shown, .*\n  run:    npm test  \[new: red seen; green on head\]/m);
+});
+
+test("one todo's red closes no other on the same branch", async (t) => {
 	const r = repo(t);
 	const h = await taken(r);
-	r.commit("red test");
-	const command = `cd ${r.wt} && npm test`;
-	await h.fire("tool_call", { toolName: "MonitorCreate", toolCallId: "mon-early", input: { command } });
-	h.emit("monitor:started", { monitorId: "early", command });
-	h.emit("monitor:finished", { monitorId: "early", status: "error", exitCode: 1 });
-	for (let i = 0; i < 100 && fails(h).length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 20));
-	r.commit("fix");
 	await launchInto(h, r.wt);
-	await bash(h, command);
-	const done = await complete(h);
-	assert.equal(done.isError, undefined, text(done));
-});
-
-test("a todo bound after the fix, its red never witnessed, has the way out the refusal names", async (t) => {
-	const r = repo(t);
-	const h = await taken(r);
-	const red = r.commit("red test");
-	await bash(h, `cd ${r.wt}; npm test 2>&1 | tail -5`);
-	const fix = r.commit("fix");
-	const binding = await launchInto(h, r.wt);
-	await bash(h, `cd ${r.wt} && npm test`);
-	assert.equal(fails(h).length, 0, "a piped run in a chain is no witnessed red");
-	const typed = await h.call({ action: "update", id: 1, evidence: [{ command: "npm test", result: "fail", sha: red }] });
-	assert.equal(typed.isError, undefined, text(typed));
-	const refused = await complete(h);
-	assert.equal(refused.isError, true, "typed evidence is no witnessed red");
-	assert.match(text(refused), NO_RED);
-	assert.ok(text(refused).includes(`git -C '${binding.repo}' worktree add --detach <dir> <that commit>`), text(refused));
-	const reanchor = await h.call({ action: "update", id: 1, check: { commands: ["npm test"], new: [], reanchor: { why: "drop new" } } });
-	assert.match(text(reanchor), /already witnessed/, "the locked commands stay locked");
-	await bash(h, `cd ${checkoutOf(r, red)} && npm test`, 1);
-	assert.equal(git(r.wt, "rev-parse", "HEAD"), fix, "the bound branch did not move");
-	const done = await complete(h);
-	assert.equal(done.isError, undefined, text(done));
-});
-
-test("a todo bound on its red-test commit takes that commit's red run", async (t) => {
-	const r = repo(t);
-	const h = await taken(r);
-	const red = r.commit("red test");
-	assert.equal((await launchInto(h, r.wt)).start, red);
+	r.commit("red test");
 	await bash(h, `cd ${r.wt} && npm test`, 1);
 	r.commit("fix");
 	await bash(h, `cd ${r.wt} && npm test`);
-	const done = await complete(h);
-	assert.equal(done.isError, undefined, text(done));
+	await completes(h);
+	await take(h);
+	await launchInto(h, r.wt);
+	r.commit("more, with no failing test");
+	await bash(h, `cd ${r.wt} && npm test`);
+	await refused(h, 2);
+	// Not even with a binding made by hand, which has no start.
+	await take(h);
+	await h.call({ action: "update", id: 3, metadata: { boundBranch: { repo: r.wt, ref: "feat/x" } } });
+	await bash(h, `cd ${r.wt} && npm test`);
+	await refused(h, 3);
 });
 
-test("after a merge, a red on the branch's earlier commit still counts, whether it ran before the merge or after", async (t) => {
-	for (const when of ["before", "after"]) {
-		const r = repo(t);
-		const h = await taken(r);
-		const red = r.commit("red test");
-		if (when === "before") await bash(h, `cd ${r.wt} && npm test`, 1);
-		r.commit("fix");
-		await launchInto(h, r.wt);
-		await bash(h, `cd ${r.wt} && npm test`);
-		git(r.main, "merge", "-q", "--ff-only", "feat/x");
-		if (when === "after") {
-			assert.match(text(await complete(h)), NO_RED);
-			await bash(h, `cd ${checkoutOf(r, red)} && npm test`, 1);
-		}
-		const done = await complete(h);
-		assert.equal(done.isError, undefined, `${when}: ${text(done)}`);
+test("a failing run that shows no red leaves the one re-anchor; one that does uses it up", async (t) => {
+	const reanchor = (h: Harness) => h.call({ action: "update", id: 1, check: { commands: ["npm run check"], new: [0], reanchor: { why: "mistyped" } } });
+	for (const shows of [false, true]) {
+		const { h } = await drive(t, `on:main ${shows ? "commit " : ""}red launch`);
+		assert.equal(fails(h).length, 1);
+		const result = await reanchor(h);
+		if (shows) assert.match(text(result), /already witnessed/);
+		else assert.equal(result.isError, undefined, text(result));
 	}
 });
 
-test("a red on a commit the base already held does not count, before the binding, on its start, or once merged", async (t) => {
+test("only the ledger writes where a todo began, once per repository", async (t) => {
 	const r = repo(t);
-	const wt = join(r.dir, "fresh");
-	git(r.main, "worktree", "add", "-q", "-b", "feat/y", wt);
 	const h = await taken(r);
-	await bash(h, `cd ${wt} && npm test`, 1);
-	const { start } = await launchInto(h, wt);
-	assert.equal(start, git(r.main, "rev-parse", "main"));
-	await bash(h, `cd ${wt} && npm test`, 1);
-	assert.deepEqual(redHeads(h).map((x) => [x.sha, x.own]), [[start, undefined], [start, undefined]]);
-	git(wt, "commit", "-q", "--allow-empty", "-m", "test and fix together");
-	await bash(h, `cd ${checkoutOf(r, start)} && npm test`, 1);
-	await bash(h, `cd ${wt} && npm test`);
-	assert.match(text(await complete(h)), NO_RED);
-	git(r.main, "merge", "-q", "--ff-only", "feat/y");
-	assert.match(text(await complete(h)), NO_RED, "a merge does not make them count");
+	const began = () => (last(h).metadata as { began?: { sha: string } }).began;
+	const first = began();
+	for (const value of [null, { ...first, sha: r.start }]) {
+		assert.match(text(await h.call({ action: "update", id: 1, metadata: { began: value } })), /metadata\.began is recorded by the ledger/);
+	}
+	assert.match(text(await h.call({ action: "create", tasks: [{ subject: "b", metadata: { began: first } }] })), /metadata\.began is recorded by the ledger/);
+	git(r.main, "commit", "-q", "--allow-empty", "-m", "later");
+	await h.call({ action: "update", id: 1, status: "pending" });
+	await h.call({ action: "update", id: 1, status: "in_progress" });
+	assert.deepEqual(began(), first);
+	// An import carries it, and marks a todo that arrives in progress without one.
+	const file = join(r.dir, "list.json");
+	const { tasks: [task], ...snapshot } = snapshots(h.branch).at(-1)!;
+	for (const [metadata, sha] of [[task.metadata, first!.sha], [{}, git(r.main, "rev-parse", "HEAD")]] as const) {
+		writeFileSync(file, JSON.stringify({ ...snapshot, tasks: [{ ...task, metadata }] }));
+		const into = load({ cwd: r.main });
+		const result = await into.call({ action: "import", path: file });
+		assert.equal(result.isError, undefined, text(result));
+		assert.equal((last(into).metadata as { began: { sha: string } }).began.sha, sha);
+	}
+	const outside = await taken({ main: r.dir });
+	assert.equal(last(outside).metadata, undefined, "outside a repository nothing is kept");
 });
 
-test("a red on a commit outside the bound branch does not count", async (t) => {
-	const r = repo(t);
-	const h = await taken(r);
-	git(r.main, "worktree", "add", "-q", "-b", "feat/other", join(r.dir, "other"), r.start);
-	git(join(r.dir, "other"), "commit", "-q", "--allow-empty", "-m", "elsewhere");
-	await bash(h, `cd ${join(r.dir, "other")} && npm test`, 1);
-	r.commit("test and fix together");
-	await launchInto(h, r.wt);
-	await bash(h, `cd ${join(r.dir, "other")} && npm test`, 1);
+test("a red on another branch, in another repository, or on an unclean checkout does not count", async (t) => {
+	const { r, h } = await drive(t, "on:main commit red");
+	await bash(h, `cd ${repo(t).wt} && npm test`, 1);
 	assert.equal(fails(h).length, 2);
-	await bash(h, `cd ${r.wt} && npm test`);
-	assert.match(text(await complete(h)), NO_RED);
-});
-
-test("a red on an unclean checkout does not count, before the binding or after, and the result says why", async (t) => {
-	const r = repo(t);
-	const h = await taken(r);
-	const red = r.commit("red test");
+	r.commit("red test");
 	writeFileSync(join(r.wt, "scratch.txt"), "x");
 	assert.match(await bash(h, `cd ${r.wt} && npm test`, 1), /Todo witness: not witnessed: .* has uncommitted changes or untracked files/);
 	assert.doesNotMatch(await bash(h, `cd ${r.wt} && npm test`), /Todo witness/, "a pass proves nothing yet, so there is nothing to explain");
 	rmSync(join(r.wt, "scratch.txt"));
 	r.commit("fix");
 	await launchInto(h, r.wt);
-	const dirty = checkoutOf(r, red);
-	writeFileSync(join(dirty, "scratch.txt"), "x");
-	await bash(h, `cd ${dirty} && npm test`, 1);
-	assert.equal(fails(h).length, 0);
 	await bash(h, `cd ${r.wt} && npm test`);
-	assert.match(text(await complete(h)), NO_RED);
+	assert.equal(fails(h).length, 2);
+	await refused(h);
 });
 
-test("a red after the green on the same commit does not count; one before it does", async (t) => {
-	const r = repo(t);
-	const h = await launched(r, { check: { commands: ["npm test"], new: [0] } });
-	r.commit("test and fix together");
-	await bash(h, `cd ${r.wt} && npm test`);
-	await bash(h, `cd ${r.wt} && npm test`, 1);
-	assert.equal(fails(h).length, 1);
-	assert.match(text(await complete(h)), NO_RED);
-	assert.match(text(await h.call({ action: "get", id: 1 })), /^Check #1 \(locked/m);
-	const other = repo(t);
-	const h2 = await launched(other, { check: { commands: ["npm test"], new: [0] } });
-	other.commit("needs the service");
-	await bash(h2, `cd ${other.wt} && npm test`, 1);
-	await bash(h2, `cd ${other.wt} && npm test`);
-	const done = await complete(h2);
-	assert.equal(done.isError, undefined, text(done));
-});
-
-test("an unbound todo's pass, and a command that is not new, are no witnesses; a red elsewhere is no red here", async (t) => {
-	const r = repo(t);
-	const h = load({ cwd: r.main });
-	await h.call({ action: "create", subject: "Port the parser", check: { commands: ["npm test", "npm run check"], new: [0] } });
-	r.commit("work");
-	await bash(h, `cd ${r.wt} && npm test`);
-	await bash(h, `cd ${r.wt} && npm run check`, 1);
-	assert.equal(h.branch.filter((e) => /^todo\/witness/.test((e as { customType?: string }).customType ?? "")).length, 0);
-	const elsewhere = repo(t);
-	await bash(h, `cd ${elsewhere.wt} && npm test`, 1);
-	await launchInto(h, r.wt);
-	await bash(h, `cd ${r.wt} && npm test`);
-	await bash(h, `cd ${r.wt} && npm run check`);
-	assert.match(text(await complete(h)), NO_RED);
-});
-
-test("entries 0.23.0 wrote read as before: a red after the start counts, one before it does not", async (t) => {
+test("entries 0.23.0 wrote read as before: a red after the binding's start counts, one before it does not", async (t) => {
 	const r = repo(t);
 	const h = await taken(r);
 	const early = r.commit("red test");
@@ -401,35 +358,13 @@ test("entries 0.23.0 wrote read as before: a red after the start counts, one bef
 		h.branch.push({ type: "custom", customType, data: { v: 1, session: h.sessionId, toolCallId: `old-${sha}-${customType}`, at: new Date().toISOString(), command: "npm test", checkout: r.wt, heads: [{ repo: binding.repo, ref: "feat/x", sha }], ...extra } });
 	old(early, "todo/witness-fail", { exitCode: 1 });
 	old(fix, "todo/witness");
-	assert.match(text(await complete(h)), NO_RED);
-	const later = r.commit("second red test");
-	old(later, "todo/witness-fail", { exitCode: 1 });
+	await refused(h);
+	old(r.commit("second red test"), "todo/witness-fail", { exitCode: 1 });
 	old(r.commit("second fix"), "todo/witness");
-	const done = await complete(h);
-	assert.equal(done.isError, undefined, text(done));
+	await completes(h);
 });
 
-test("a red before a binding made by hand counts, whichever path of the repository the binding names", async (t) => {
-	const r = repo(t);
-	const h = await taken(r);
-	r.commit("red test");
-	await bash(h, `cd ${r.wt} && npm test`, 1);
-	r.commit("fix");
-	await h.call({ action: "update", id: 1, metadata: { boundBranch: { repo: r.wt, ref: "feat/x" } } });
-	await bash(h, `cd ${r.wt} && npm test`);
-	const done = await complete(h);
-	assert.equal(done.isError, undefined, text(done));
-});
-
-test("before the binding, a red on a detached checkout names no branch and is not recorded", async (t) => {
-	const r = repo(t);
-	const h = await taken(r);
-	const red = r.commit("red test");
-	await bash(h, `cd ${checkoutOf(r, red)} && npm test`, 1);
-	assert.equal(fails(h).length, 0);
-});
-
-test("a monitor's red start recorded before the binding settles into a witness after it", async (t) => {
+test("a monitor's red started before the binding settles into a witness that counts after it", async (t) => {
 	const r = repo(t);
 	const manager = SessionManager.create(r.main, join(r.dir, "sessions"));
 	// Pi writes the session file from the first assistant message on.
@@ -439,16 +374,15 @@ test("a monitor's red start recorded before the binding settles into a witness a
 	});
 	const h = load({ cwd: r.main, manager });
 	await h.fire("session_start", { reason: "startup" });
-	await h.call({ action: "create", subject: "Port the parser", check: { commands: ["npm test"], new: [0] } });
-	const red = r.commit("red test");
+	await take(h);
+	r.commit("red test");
 	const command = `cd ${r.wt} && npm test`;
 	const waitId = "monitor:6668230d-d680-41c2-afba-f3629a310cf4";
 	await h.fire("tool_call", { toolName: "MonitorCreate", toolCallId: "mon-kept", input: { command } });
 	h.emit("monitor:started", { monitorId: "kept", waitId, command });
-	assert.equal(h.branch.filter((e) => (e as { customType?: string }).customType === "todo/monitor-start").length, 1);
-	const { repo: shared } = await launchInto(h, r.wt);
+	await launchInto(h, r.wt);
 	h.emit("monitor:finished", { monitorId: "kept", waitId, status: "error", exitCode: 1 });
 	for (let i = 0; i < 150 && fails(h).length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 20));
-	assert.deepEqual(redHeads(h), [{ repo: shared, ref: "feat/x", sha: red, own: true }]);
+	assert.deepEqual(redEntries(h)[0].uids, [last(h).uid]);
 	assert.match(text(await h.call({ action: "get", id: 1 })), /\[new: red seen\]/);
 });
