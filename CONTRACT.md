@@ -633,6 +633,26 @@ A repeated request writes nothing and returns `{ ok: true, changed: false }`, un
 Imports, moves and session rotation carry all four fields.
 Ledger 0.22.2 and earlier read a handed-over todo as `completed` and keep the fields on later edits, but show its dependents as free and cannot reopen it.
 
+### Event `todo:wait-answer` (a reply slot)
+
+Added in 0.26.0. The user can answer a wait card away from the session that raised it, for example on a phone.
+The extension that keeps the cards, such as pi-straw-boss, then has that session's ledger write the answer on the todo:
+
+```ts
+const req = {
+  v: 1, sessionId, item: "t_k7wrx2jzfq", workspace: "w15X", card: "W12",
+  answer: { text: "yes, on Monday", at: "2026-12-27T00:14:00Z", where: "phone" }, // where is optional
+  out: undefined as Promise<TodoReply | Refusal> | undefined,
+};
+pi.events.emit("todo:wait-answer", req);
+```
+
+The rules for `sessionId`, `item`, `at`, `out` and refusals are those of the [hand-over events](#hand-a-todo-over-reply-slots).
+
+- The answer goes to `metadata.waitAnswers["<workspace>/<card>"]`. Line breaks stay, and the text is cut at 4,000 characters. A newer `at` replaces the answer; the same or an older one writes nothing and replies `changed: false`.
+- If the todo's `waitsOn` holds only links and cards, the names of this card leave it: `W12`, `w15X/W12`, and either one after `card:` or `wait:`. Other cards, links and `until` stay. If `waitsOn` holds any other words, it stays whole, because the prose may name more to wait on.
+- The status, check and evidence do not change.
+
 ### Event `todo:check` (a reply slot)
 
 Added to version 1. A launcher that binds a todo, such as pi-straw-boss at `subagent item`, asks the ledger about that todo's check before it opens a pane or takes a capacity slot:

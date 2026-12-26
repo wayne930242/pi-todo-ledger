@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.26.0
+
+When you answer a wait card somewhere else, the answer is now written on the todo that waited for it, even if its tab is idle, and the wait on that card ends.
+Other waits on the same todo stay. A wait written as a sentence also stays, since it may name more than the card.
+This needs pi-straw-boss 0.194.0 or later.
+
+在別處回答等待卡後，答案會直接寫進等它的那筆待辦，分頁閒置時也一樣，並解除對這張卡的等待。
+同一筆待辦的其他等待會保留。用一整句話寫的等待也會保留，因為它等的可能不只這張卡。
+需要 pi-straw-boss 0.194.0 以上。
+
 ## 0.25.0
 
 The steps for showing a new test failing after its fix now begin with committing your other work, which they could overwrite.

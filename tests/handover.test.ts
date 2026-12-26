@@ -714,3 +714,26 @@ test("a snapshot copy keeps the records", async () => {
 	await copy.call({ action: "import", path });
 	assert.equal((await reopen(copy)).status, "in_progress");
 });
+
+test("wait-answer: the boss's words go on the todo, and only the wait on that card ends", async () => {
+	const h = await start([{ subject: "Deploy" }, { subject: "Prose" }, { subject: "Other" }]);
+	const wait = (id: number, waitsOn: string) => h.call({ action: "update", id, waitsOn });
+	await wait(1, `W12 ${A} card:wB/W12`);
+	await wait(2, "W12, then the release");
+	await wait(3, "W12");
+	const answer = (fields: Record<string, unknown> = {}, words: Record<string, unknown> = {}) =>
+		emit(h, "todo:wait-answer", { workspace: "wA", card: "W12", ...fields, item: itemOf(h, fields), answer: { text: "可以\n週一再上", at: at(3), where: "phone", ...words } });
+	assert.deepEqual(await answer(), { ok: true, changed: true, id: 1, uid: uid(h), status: "pending" });
+	assert.deepEqual(tasks(h)[0].metadata, { waitsOn: `${A} card:wB/W12`, waitAnswers: { "wA/W12": { text: "可以\n週一再上", at: at(3), where: "phone" } } });
+	assert.equal(tasks(h)[2].metadata?.waitsOn, "W12", "another todo keeps its wait");
+	assert.equal((await unchanged(h, () => answer())).changed, false);
+	assert.equal((await unchanged(h, () => answer({}, { text: "older", at: at(2) }))).changed, false);
+	await answer({}, { text: "不行", at: at(4) });
+	assert.equal((tasks(h)[0].metadata!.waitAnswers as Record<string, { text: string }>)["wA/W12"].text, "不行");
+	await answer({ item: uid(h, 2) });
+	assert.equal(tasks(h)[1].metadata?.waitsOn, "W12, then the release", "prose may name more to wait on");
+	await answer({ item: uid(h, 3) });
+	assert.ok(!("waitsOn" in tasks(h)[2].metadata!));
+	await unchanged(h, () => answer({}, { text: " " }), "invalid");
+	await unchanged(h, () => answer({ item: "t_aaaaaaaaaa" }), "unknown");
+});

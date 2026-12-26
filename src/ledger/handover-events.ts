@@ -1,11 +1,11 @@
 /**
- * Four writes for the extension that carries a todo's work away and back (CONTRACT.md, "Hand a todo over"): `todo:hand-over`,
- * `todo:reopen`, `todo:follow-up` and `todo:settle`. Each records something that already happened, so change guards and namespace
+ * Writes for the extension that carries a todo's work away and back (CONTRACT.md, "Hand a todo over"): `todo:hand-over`,
+ * `todo:reopen`, `todo:follow-up` and `todo:settle`; and `todo:wait-answer`, the boss's answer to a wait card. Each records something that already happened, so change guards and namespace
  * validators are not asked, no check is judged, and a repeat writes nothing.
  */
 import { existsSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { followUp, handOver, linksOf, type Outcome, type Refusal, refusal, reopen, settle, type SettleReply, type TodoReply } from "../state/handover.ts";
+import { answerWait, followUp, handOver, linksOf, type Outcome, type Refusal, refusal, reopen, settle, type SettleReply, type TodoReply } from "../state/handover.ts";
 import { listOnBranch } from "../state/replay.ts";
 import { withSessionLock } from "../state/session-lock.ts";
 import { EVIDENCE_FUTURE_TOLERANCE_MS, newUid } from "../state/state-reducer.ts";
@@ -26,7 +26,7 @@ type Request = Record<string, unknown>;
 
 class Invalid extends Error {}
 
-const MAX_TEXT = 500;
+const MAX_TEXT = 500, MAX_ANSWER = 4000;
 /** Text for a reader. A long or many-lined reason is cut, never refused: a return must not be lost over it. */
 function line(req: Record<string, unknown>, key: string): string {
 	const value = req[key];
@@ -74,6 +74,17 @@ const EVENTS: Record<string, (req: Request) => Step> = {
 	"todo:settle": (req) => {
 		const input = { ...(req.item !== undefined && { item: line(req, "item") }), link: oneLink(req), line: line(req, "line"), at: instant(req) };
 		return (state) => settle(state, input);
+	},
+	"todo:wait-answer": (req) => {
+		const { text, at, where } = (req.answer ?? {}) as Request;
+		// His words as he wrote them, line breaks included.
+		const words = typeof text === "string" ? Array.from(text.trim()) : [];
+		if (!words.length) throw new Invalid("answer.text must be a non-empty string");
+		const input = {
+			item: line(req, "item"), workspace: line(req, "workspace"), card: line(req, "card"),
+			answer: { text: words.length > MAX_ANSWER ? `${words.slice(0, MAX_ANSWER - 1).join("")}…` : words.join(""), at: instant({ at }), ...(where !== undefined && { where: line({ where }, "where") }) },
+		};
+		return (state) => answerWait(state, input);
 	},
 };
 

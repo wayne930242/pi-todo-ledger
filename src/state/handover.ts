@@ -170,3 +170,19 @@ export function settle(state: TaskState, input: { item?: string; link: string; l
 	if (tasks.every((task, i) => task === state.tasks[i])) return { reply: { ok: true, changed: false, cleared: [], released: [] } };
 	return { reply: { ok: true, changed: true, cleared, released: released(state.tasks, tasks) }, next: { ...state, tasks } };
 }
+
+const CARD = /^(?:(?:card|wait):)?(?:[^\s/]+\/)?W\d+$/;
+/** The boss answered a wait card elsewhere: his words go on the todo that waited for them, and the wait on that card ends. Prose around a card may name more to wait on, so it stays. */
+export function answerWait(state: TaskState, input: { item: string; workspace: string; card: string; answer: { text: string; at: string; where?: string } }): Outcome<TodoReply> {
+	const { workspace, card, answer } = input, key = `${workspace}/${card}`;
+	const task = find(state, input.item);
+	if ("ok" in task) return { reply: task };
+	const { waitsOn, ...others } = task.metadata ?? {};
+	const answers = (others.waitAnswers ?? {}) as Record<string, { at: string }>;
+	if (answers[key] && answer.at <= answers[key].at) return kept(task);
+	const names = new Set([key, card].flatMap((name) => [name, `card:${name}`, `wait:${name}`]));
+	const words = typeof waitsOn === "string" && isOpen(task) ? waitsOn.trim().split(/\s+/) : [];
+	const left = words.every((word) => CARD.test(word) || linksOf(word)) ? words.filter((word) => !names.has(word)).join(" ") : waitsOn;
+	const next = { ...task, metadata: { ...others, ...(left ? { waitsOn: left } : {}), waitAnswers: { ...answers, [key]: answer } } };
+	return { reply: replyOf(next, true), next: replaceTask(state, next) };
+}
