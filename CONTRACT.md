@@ -815,7 +815,7 @@ The ledger checks syntax only: the monitor extension uses `todo:waits` and `todo
 If the first whitespace-separated token starts with one of the following kinds and a colon, pi-straw-boss (sb) reads the string as a list of links:
 
 ```text
-car:<sha>  train:<code>  ticket:<id>  release:<app>/<env>@<v>  todo:<uid>  todo:<s8>#<id>  item:<p_id>
+car:<sha>  train:<code>  ticket:<id>  release:<app>/<env>@<v>  todo:<uid>  todo:<s8>#<id>  item:<p_id>  wait:<12 hex>
 ```
 
 Separate links with whitespace; every token must be a link, and every link must be satisfied.

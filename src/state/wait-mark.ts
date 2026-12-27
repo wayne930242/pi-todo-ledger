@@ -11,7 +11,7 @@ export const WAIT_KEYS = ["waitsOn", "until"] as const;
 const TRACKED_WAIT = /^(?:monitor|loop):[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const RESERVED = /(?:^|[\s,;`<\p{Open_Punctuation}\p{Quotation_Mark}])(?:monitor|loop)\s*:/iu;
 // Only recognize the first-token dispatch rule. Straw Boss owns the syntax and evaluation of its lists.
-const SB_LINKS = /^(?:car|train|ticket|release|todo|item):/;
+const SB_LINKS = /^(?:(?:car|train|ticket|release|todo|item):|wait:[0-9a-f]{12}(?:\s|$))/;
 
 export function waitKind(value: string): "tracked" | "reserved" | "sb" | "prose" {
 	if (TRACKED_WAIT.test(value)) return "tracked";

@@ -13,6 +13,7 @@ import type { TaskState } from "../src/state/state.ts";
 import { getState } from "../src/state/store.ts";
 import { registerTodosCommand, setActiveRenderSession } from "../src/todo.ts";
 import { TodoOverlay } from "../src/todo-overlay.ts";
+import { waitKind } from "../src/state/wait-mark.ts";
 import { TodoParamsSchema, type Task } from "../src/tool/types.ts";
 import { renderTodoResult } from "../src/view/format.ts";
 import { type Harness, load, snapshots, text } from "./harness.ts";
@@ -713,6 +714,24 @@ test("a snapshot copy keeps the records", async () => {
 	await copy.fire("session_start");
 	await copy.call({ action: "import", path });
 	assert.equal((await reopen(copy)).status, "in_progress");
+});
+
+test("a box's question (`wait:` and 12 hex digits) is a link among others: each settles on its own, in any order; `wait:W12` stays a card's name", async () => {
+	const W = "wait:123456abcdef", until = "2099-01-01T00:00:00.000Z";
+	const waiting = async (...links: string[]) => {
+		const h = await start(links.map((_, i) => ({ subject: `Wait ${i}` })));
+		for (const [i, waitsOn] of links.entries()) await h.call({ action: "update", id: i + 1, waitsOn, until });
+		return h;
+	};
+	const h = await waiting(`${A} ${W}`, `${A} ${W}`, "wait:W12", `${W}0`);
+	const waits = () => tasks(h).map((t) => t.metadata?.waitsOn);
+	assert.deepEqual((await settle(h, { link: A })).cleared?.map((c) => c.waitsOn), [W, W]);
+	assert.deepEqual(waits(), [W, W, "wait:W12", `${W}0`]);
+	await settle(h, { link: W });
+	assert.deepEqual(tasks(h).map((t) => t.metadata), [{ until }, { until }, { waitsOn: "wait:W12", until }, { waitsOn: `${W}0`, until }]);
+	const other = await waiting(`${A} ${W}`);
+	assert.deepEqual((await settle(other, { link: W })).cleared?.map((c) => [c.waitsOn, c.until]), [[A, until]]);
+	assert.deepEqual([W, `${W} ${A}`, "wait:W12", `${W}0`].map(waitKind), ["sb", "sb", "prose", "prose"]);
 });
 
 test("wait-answer: the boss's words go on the todo, and only the wait on that card ends", async () => {

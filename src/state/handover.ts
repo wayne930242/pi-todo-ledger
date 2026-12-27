@@ -9,7 +9,7 @@ import { waitParts, withoutWait } from "./wait-mark.ts";
  */
 
 /** The links Straw Boss puts in `waitsOn`. It owns their meaning; the ledger only compares them. */
-const LINK = /^(?:car:[0-9a-f]{7,40}|todo:(?:t_[a-z2-7]{10}|[0-9a-f]{8}#[1-9]\d*)|release:[^\s/]+\/[^\s/@]+@\S+|(?:train|ticket|item):\S+)$/;
+const LINK = /^(?:car:[0-9a-f]{7,40}|todo:(?:t_[a-z2-7]{10}|[0-9a-f]{8}#[1-9]\d*)|release:[^\s/]+\/[^\s/@]+@\S+|wait:[0-9a-f]{12}|(?:train|ticket|item):\S+)$/;
 const spell = (token: string) => (token.startsWith("car:") ? token.toLowerCase() : token);
 
 /** The distinct links of a list that holds nothing else, or `undefined`. */
