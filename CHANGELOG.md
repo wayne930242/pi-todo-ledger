@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.27.0
+
+A question that a main on an unattended computer sent to you can now stand in `waitsOn` as `wait:` and its 12-character id, beside cars, trains and todos.
+The todo waits until sb reports the answer, and only that link is cleared then.
+This needs pi-straw-boss 0.197.0 or later.
+
 ## 0.26.0
 
 When you answer a wait card somewhere else, the answer is now written on the todo that waited for it, even if its tab is idle, and the wait on that card ends.
