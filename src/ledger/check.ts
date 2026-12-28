@@ -180,7 +180,7 @@ export function checkInputError(value: unknown): string | undefined {
 	if (value.reanchor !== undefined && !(isRecord(value.reanchor) && Object.keys(value.reanchor).join() === "why" && typeof value.reanchor.why === "string" && value.reanchor.why.trim())) {
 		return "check.reanchor must be { why }: the ledger records the commands it replaces and the time";
 	}
-	if (value.runner !== undefined && !(typeof value.runner === "string" && RUNNER_NAME.test(value.runner))) return 'check.runner must be a lowercase name, such as "sb"';
+	if (value.runner !== undefined && !(typeof value.runner === "string" && RUNNER_NAME.test(value.runner))) return 'check.runner must be a lowercase name, such as "sb"; put shell commands in check.commands, e.g. ["npm test"]';
 	if (value.result !== undefined && !(typeof value.result === "string" && RESULT_PATH.test(value.result))) {
 		return 'check.result must name a path under metadata where the runner writes its outcome, such as "metadata.sb.result"';
 	}

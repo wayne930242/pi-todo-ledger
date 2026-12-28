@@ -123,7 +123,7 @@ export function registerFlowTool(pi: ExtensionAPI, finish: FinishCall): void {
 		expose(callsFlow(event.systemPrompt ?? "") || skill);
 	});
 	pi.on("tool_result", event => {
-		if (event.toolName !== "read" || !/(?:^|\/)SKILL\.md$/.test(String(event.input?.path))) return;
+		if (event.toolName !== "read" || !/(?:^|\/)(?:SKILL|(?:rules|playbooks)\/.+)\.md$/.test(String(event.input?.path))) return;
 		if (event.content.some(c => c.type === "text" && callsFlow(c.text))) expose(true);
 	});
 	pi.registerTool({

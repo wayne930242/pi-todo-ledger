@@ -3,10 +3,12 @@ import { test } from "node:test";
 import { type JsonObject, type JsonValue, validateToolArguments } from "@earendil-works/pi-ai";
 import { load, text } from "./harness.ts";
 
-test("todo stays direct and below 900 estimated tokens (was 6,670 characters)", () => {
+test("todo stays direct and within 3,900 characters (was 6,670 characters)", () => {
 	const tool = load().tools.get("todo")!;
 	const size = tool.description.length + JSON.stringify(tool.parameters).length;
-	assert.ok(size < 3600, String(size));
+	assert.ok(size <= 3900, String(size));
+	assert.match(tool.description, /monitor:<uuid>.*loop:<uuid>.*space-separated.*car:<sha>.*ticket:<id>/);
+	assert.match(tool.description, /check:.*commands:.*verdicts:/);
 	assert.ok((tool.promptGuidelines ?? []).join("\n").length < 600);
 	assert.match(tool.description, /help/);
 });
@@ -34,6 +36,11 @@ test("flow costs nothing until needed; restore it when search is missing or a sk
 	assert.deepEqual(activeTools, ["todo", "tool_search"]);
 	await h.fire("tool_result", { toolName: "read", input: { path: "/release/SKILL.md" }, content: [{ type: "text", text: "Use the flow tool." }] });
 	assert.deepEqual(activeTools, ["todo", "tool_search", "flow"]);
+	for (const path of ["rules/deploy.md", "/repo/playbooks/release.md"]) {
+		activeTools.splice(2);
+		await h.fire("tool_result", { toolName: "read", input: { path }, content: [{ type: "text", text: "Use the `flow` tool" }] });
+		assert.ok(activeTools.includes("flow"));
+	}
 	tools.pop();
 	activeTools.splice(1);
 	await h.fire("before_agent_start");
@@ -48,6 +55,18 @@ test("flow costs nothing until needed; restore it when search is missing or a sk
 	process.env.PI_SUBAGENT_AUTO_EXIT = "1";
 	await h.fire("before_agent_start");
 	assert.deepEqual(activeTools, ["todo"]);
+});
+
+test("misspelled waits and shell commands in runner explain the working form", async () => {
+	const h = load();
+	for (const [waitsOn, form] of [
+		["monitor e6d8ffd0-aaa4-47f1-956f-8f16b4f1edb7", /monitor:<uuid>/],
+		["car:a5ec6930ab12 AND ticket:MP-77", /space-separated.*car:<sha>.*ticket:<id>/],
+	] as const) {
+		assert.match(text(await h.call({ action: "create", subject: "test", waitsOn })), form);
+	}
+	assert.match(text(await h.call({ action: "create", subject: "test", check: { runner: "npm test" } })), /check.commands/);
+	assert.deepEqual(h.events("todo:changed"), []);
 });
 
 test("help is read-only and batch checks and evidence still validate in pi", async () => {

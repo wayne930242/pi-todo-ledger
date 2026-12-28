@@ -37,8 +37,11 @@ export function validateWaitFields(spec: TaskMutationParams, now: string, cleara
 	}
 	// Validate only the effective input, never a stored mark carried through an unrelated update.
 	const on = waitsOn === undefined ? spec.metadata?.waitsOn : waitsOn?.trim();
-	if (typeof on === "string" && waitKind(on) === "reserved") {
+	if (typeof on === "string" && (waitKind(on) === "reserved" || /^\s*(?:monitor|loop)\s+[0-9a-f-]{32,36}\b/i.test(on))) {
 		return "waitsOn must use monitor:<uuid> or loop:<uuid> alone with a lowercase UUIDv4";
+	}
+	if (typeof on === "string" && waitKind(on) === "sb" && /(?:\s+(?:and|or|&&|\|\|)\s+|[,;]\s*)(?:car|train|ticket|release|todo|item|wait):/i.test(on)) {
+		return "waitsOn needs space-separated links, e.g. car:<sha> ticket:<id> (all must land; no AND or punctuation)";
 	}
 	if (until === undefined || (clearable && until === null)) return undefined;
 	if (Number.isNaN(untilTime(until))) {
