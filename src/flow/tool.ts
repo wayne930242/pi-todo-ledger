@@ -31,8 +31,7 @@ export const FLOW_DESCRIPTION =
 	"Expand a flow template (~/.pi/agent/flows/*.yaml or <repo>/.pi/flows/*.yaml) into chained todos appended to the list in one write, each with its check. Without name, lists the templates and their params. dryRun previews without writing.";
 
 export const FLOW_PROMPT_GUIDELINES: string[] = [
-	"Use flow when a fixed multi-step procedure has a template: call it without arguments to see the templates, then with name, params and, when the template requires it, auth quoting the user's words. Preview with dryRun when unsure.",
-	"After expanding, work the todos like any other: start the first unblocked one, record evidence, complete it. A Needs approval step waits for the user's answer.",
+	"Use flow for fixed procedures with a template. After expanding, start the first unblocked todo and record evidence. A Needs approval step waits for the user's answer.",
 ];
 
 interface FlowResult {
@@ -105,9 +104,31 @@ function previewLines(tasks: readonly Task[]): string[] {
 	return lines;
 }
 
+const callsFlow = (text: string) => /\b(?:call|use|invoke|run)\s+(?:the\s+)?(?:`flow`|flow\s+(?:tool\b|without arguments|with name|\{))/i.test(text);
+
 export function registerFlowTool(pi: ExtensionAPI, finish: FinishCall): void {
+	function expose(required: boolean) {
+		const tools = pi.getAllTools();
+		// Old hosts ignore exposure and already register flow directly.
+		if (!tools.some(t => t.name === FLOW_TOOL_NAME && t.exposure === "deferred")) return;
+		const active = pi.getActiveTools();
+		if (active.includes(FLOW_TOOL_NAME)) return;
+		if (!required && process.env.PI_SUBAGENT_ID && process.env.PI_SUBAGENT_AUTO_EXIT === "1") return;
+		const searchable = tools.some(t => t.name === "tool_search" && t.reachesTools && t.exposure !== "hidden");
+		const needed = required || !searchable ? FLOW_TOOL_NAME : "tool_search";
+		if (!active.includes(needed)) pi.setActiveTools([...active, needed]);
+	}
+	pi.on("before_agent_start", event => {
+		const skill = event.messageType !== "custom" && event.prompt?.startsWith("<skill ") && callsFlow(event.prompt);
+		expose(callsFlow(event.systemPrompt ?? "") || skill);
+	});
+	pi.on("tool_result", event => {
+		if (event.toolName !== "read" || !/(?:^|\/)SKILL\.md$/.test(String(event.input?.path))) return;
+		if (event.content.some(c => c.type === "text" && callsFlow(c.text))) expose(true);
+	});
 	pi.registerTool({
 		name: FLOW_TOOL_NAME,
+		exposure: "deferred",
 		label: "Flow",
 		description: FLOW_DESCRIPTION,
 		promptSnippet: "Expand a flow template into chained todos with checks",

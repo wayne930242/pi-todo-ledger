@@ -43,6 +43,7 @@ export function load(
 	options: {
 		commands?: unknown[];
 		tools?: unknown[];
+		activeTools?: string[];
 		branch?: unknown[];
 		sessionId?: string;
 		manager?: SessionManager;
@@ -77,6 +78,8 @@ export function load(
 		registerCommand: () => {},
 		getCommands: () => options.commands ?? [],
 		getAllTools: () => options.tools ?? [],
+		getActiveTools: () => [...(options.activeTools ?? [])],
+		setActiveTools: (names: string[]) => options.activeTools?.splice(0, options.activeTools.length, ...names),
 		registerShortcut: (key: string) => {
 			shortcuts.push(key);
 		},

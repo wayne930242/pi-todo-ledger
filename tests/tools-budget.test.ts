@@ -11,6 +11,45 @@ test("todo stays direct and below 900 estimated tokens (was 6,670 characters)", 
 	assert.match(tool.description, /help/);
 });
 
+test("flow costs nothing until needed; restore it when search is missing or a skill calls it", async t => {
+	const original = process.env.PI_SUBAGENT_AUTO_EXIT;
+	t.after(() => {
+		if (original === undefined) delete process.env.PI_SUBAGENT_AUTO_EXIT;
+		else process.env.PI_SUBAGENT_AUTO_EXIT = original;
+	});
+	process.env.PI_SUBAGENT_AUTO_EXIT = "0";
+	const activeTools = ["todo", "tool_search"];
+	const tools = [{ name: "flow", exposure: "deferred" }, { name: "tool_search", exposure: "direct", reachesTools: () => "all" }];
+	const h = load({ tools, activeTools });
+	const flow = h.tools.get("flow")!;
+	assert.equal(flow.exposure, "deferred");
+	assert.ok(flow.description.length + JSON.stringify(flow.parameters).length <= 771);
+	assert.ok((flow.promptGuidelines ?? []).join("\n").length < 240);
+	await h.fire("before_agent_start", { prompt: "Describe the flow of data" });
+	assert.deepEqual(activeTools, ["todo", "tool_search"]);
+	await h.fire("before_agent_start", { prompt: '<skill name="ship">Call `flow` without arguments.</skill>' });
+	assert.deepEqual(activeTools, ["todo", "tool_search", "flow"]);
+	activeTools.splice(1);
+	await h.fire("before_agent_start");
+	assert.deepEqual(activeTools, ["todo", "tool_search"]);
+	await h.fire("tool_result", { toolName: "read", input: { path: "/release/SKILL.md" }, content: [{ type: "text", text: "Use the flow tool." }] });
+	assert.deepEqual(activeTools, ["todo", "tool_search", "flow"]);
+	tools.pop();
+	activeTools.splice(1);
+	await h.fire("before_agent_start");
+	assert.deepEqual(activeTools, ["todo", "flow"]);
+	activeTools.pop();
+	const child = process.env.PI_SUBAGENT_ID;
+	t.after(() => {
+		if (child === undefined) delete process.env.PI_SUBAGENT_ID;
+		else process.env.PI_SUBAGENT_ID = child;
+	});
+	process.env.PI_SUBAGENT_ID = "test-child";
+	process.env.PI_SUBAGENT_AUTO_EXIT = "1";
+	await h.fire("before_agent_start");
+	assert.deepEqual(activeTools, ["todo"]);
+});
+
 test("help is read-only and batch checks and evidence still validate in pi", async () => {
 	const h = load();
 	const tool = h.tools.get("todo")!;
