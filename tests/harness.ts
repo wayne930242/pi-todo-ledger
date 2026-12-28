@@ -10,6 +10,7 @@ export interface ToolResult {
 }
 
 export interface Harness {
+	readonly tools: ReadonlyMap<string, ToolDefinition>;
 	/** Session branch: entries appended by the extension land here, after any seeded ones. */
 	branch: unknown[];
 	/** Every `pi.events` emission, in order, from any emitter. */
@@ -100,6 +101,7 @@ export function load(
 	} as unknown as ExtensionAPI;
 
 	const harness: Harness = {
+		tools,
 		branch,
 		emitted,
 		shortcuts,

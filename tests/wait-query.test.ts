@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { TodoParamsSchema } from "../src/tool/types.ts";
 import { renderTodoResult } from "../src/view/format.ts";
 import { type Harness, load, snapshots, text } from "./harness.ts";
 import { loadMove } from "./move-harness.ts";
@@ -86,9 +85,7 @@ test("tool text and cards mark prose for manual follow-up without inferring link
 		assert.doesNotMatch(text(r), /manual|Error:/i);
 		if (waitsOn) assert.ok(text(r).includes(waitsOn));
 	}
-	const field = TodoParamsSchema.properties.waitsOn;
-	assert.ok("description" in field && typeof field.description === "string");
-	assert.match(field.description, /monitor:<uuid>.*loop:<uuid>.*UUIDv4/);
+	assert.match(text(await h.call({ action: "help", topic: "waitsOn" })), /monitor:<uuid>.*loop:<uuid>.*UUIDv4/);
 });
 
 test("todo:waits answers synchronously inside todo:changed, scoped to the active runtime and detached from its ledger", async t => {

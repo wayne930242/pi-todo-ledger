@@ -303,7 +303,7 @@ const CheckSchema = Type.Object({
 	runner: Type.Optional(Type.String({ minLength: 1 })),
 	result: Type.Optional(Type.String({ minLength: 1 })),
 });
-const CHECK_DESCRIPTION =
+export const CHECK_DESCRIPTION =
 	"How done is shown; replaces anchor. commands: one command per entry, witnessed on the bound head; setup: run first, never witnessed; verdicts: {kind: review|visual|acceptance|other, text}; new: indexes of commands written for this todo (show each failing once first); reanchor: {why}, once, to change locked commands; runner + result: a check another runner runs (runner: \"sb\", result: \"metadata.sb.result\"), no commands. Update replaces each given field.";
 const VerdictSchema = Type.Object({
 	index: Type.Integer({ minimum: 0 }),
@@ -311,7 +311,7 @@ const VerdictSchema = Type.Object({
 	result: StringEnum(["pass", "fail"] as const),
 	head: Type.Optional(Type.String()),
 	at: Type.Optional(Type.String()),
-}, { description: "Update: record a verdict on check.verdicts[index]: who, result, head (commit judged; required when bound), at." });
+});
 
 const CreateTaskInputSchema = Type.Object({
 	subject: Type.String(),
@@ -322,42 +322,44 @@ const CreateTaskInputSchema = Type.Object({
 	metadata: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
 	points: Type.Optional(PointsSchema),
 	anchor: Type.Optional(AnchorSchema),
-	check: Type.Optional(CheckSchema),
+	// Local references keep batch validation identical without sending both schemas twice.
+	check: Type.Optional(Type.Unsafe<Static<typeof CheckSchema>>({ $ref: "#/properties/check" })),
 	graph: Type.Optional(Type.String()),
-	evidence: Type.Optional(EvidenceSchema),
+	evidence: Type.Optional(Type.Unsafe<Static<typeof EvidenceSchema>>({ $ref: "#/properties/evidence" })),
 	waitsOn: Type.Optional(Type.String({ minLength: 1 })),
 	until: Type.Optional(Type.String()),
 });
 
 export const TodoParamsSchema = Type.Object({
-	action: StringEnum(["create", "update", "list", "get", "delete", "clear", "import", "move"] as const),
-	ids: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }), { minItems: 1, uniqueItems: true, description: "Move these local task ids together." })),
-	to: Type.Optional(Type.String({ minLength: 1, description: "Move destination's exact session id." })),
-	dropBlockers: Type.Optional(Type.Boolean({ description: "Move: remove dependency edges crossing the selection instead of refusing." })),
-	append: Type.Optional(Type.Boolean({ description: "Import a move file into this list instead of copying a snapshot." })),
-	path: Type.Optional(Type.String({ description: "Import snapshot, cwd-relative." })),
-	session: Type.Optional(Type.String({ description: "Import alternative: session ID, unique prefix or .jsonl." })),
-	subject: Type.Optional(Type.String({ description: "Short imperative title (create, unless tasks is set)." })),
-	description: Type.Optional(Type.String({ description: "Long-form detail." })),
-	activeForm: Type.Optional(Type.String({ description: "Present-continuous in_progress label, e.g. 'writing tests'." })),
-	status: Type.Optional(StringEnum(["pending", "in_progress", "completed", "deleted"] as const, { description: "Set on update; filter on list." })),
-	blockedBy: Type.Optional(Type.Array(Type.Number(), { description: "Existing prerequisite IDs (create)." })),
-	addBlockedBy: Type.Optional(Type.Array(Type.Number(), { description: "Update: add prerequisite IDs." })),
-	removeBlockedBy: Type.Optional(Type.Array(Type.Number(), { description: "Update: drop prerequisite IDs." })),
+	action: StringEnum(["create", "update", "list", "get", "delete", "clear", "import", "move", "help"] as const),
+	topic: Type.Optional(Type.String()),
+	ids: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }), { minItems: 1, uniqueItems: true })),
+	to: Type.Optional(Type.String({ minLength: 1 })),
+	dropBlockers: Type.Optional(Type.Boolean()),
+	append: Type.Optional(Type.Boolean()),
+	path: Type.Optional(Type.String()),
+	session: Type.Optional(Type.String()),
+	subject: Type.Optional(Type.String()),
+	description: Type.Optional(Type.String()),
+	activeForm: Type.Optional(Type.String()),
+	status: Type.Optional(StringEnum(["pending", "in_progress", "completed", "deleted"] as const)),
+	blockedBy: Type.Optional(Type.Array(Type.Number())),
+	addBlockedBy: Type.Optional(Type.Array(Type.Number())),
+	removeBlockedBy: Type.Optional(Type.Array(Type.Number())),
 	owner: Type.Optional(Type.String()),
-	metadata: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "Update: null drops that key." })),
-	points: Type.Optional({ ...PointsSchema, description: "Effort; update replaces." }),
-	anchor: Type.Optional({ ...AnchorSchema, description: "Completion check, e.g. test command; update replaces." }),
-	check: Type.Optional({ ...CheckSchema, description: CHECK_DESCRIPTION }),
+	metadata: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+	points: Type.Optional(PointsSchema),
+	anchor: Type.Optional(AnchorSchema),
+	check: Type.Optional(CheckSchema),
 	verdict: Type.Optional(VerdictSchema),
-	graph: Type.Optional(Type.Union([Type.String(), Type.Null()], { description: "single-loop, fan-out/fan-in or orchestrator-worker; null clears." })),
-	evidence: Type.Optional({ ...EvidenceSchema, description: "Check runs: update only appends. ref: run or child:<id>; sha: tested revision; at: ISO 8601 (default now)." }),
-	waitsOn: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()], { description: "What is pending, or links: car:<sha> train:<code> ticket:<id> release:<app>/<env>@<v> todo:<s8>#<id> item:<p_id>. Use 7–40 hex digits for <sha>. A todo can also use todo:<uid>. Separate links with spaces; all must be satisfied. Alternatively, use monitor:<uuid> or loop:<uuid> alone (lowercase UUIDv4, not a local number). Free text needs manual follow-up. Wait shows ⏸, suppresses close/stale reminders; complete/delete clears it. null clears on update." })),
-	until: Type.Optional(Type.Union([Type.String(), Type.Null()], { description: "ISO 8601 deadline; an until-only wait ends then. null clears on update." })),
-	id: Type.Optional(Type.Number({ description: "Required for update/get/delete." })),
-	before: Type.Optional(Type.Integer({ minimum: 1, description: "Create or update: place the open task (or whole create batch) before this open local ID. Prerequisites still come first." })),
-	includeDeleted: Type.Optional(Type.Boolean({ description: "list: show everything, completed and deleted too (default: open todos)." })),
-	tasks: Type.Optional(Type.Array(CreateTaskInputSchema, { description: "Atomic batch create instead of subject; same fields, no dependencies within the batch." })),
+	graph: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+	evidence: Type.Optional(EvidenceSchema),
+	waitsOn: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
+	until: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+	id: Type.Optional(Type.Number()),
+	before: Type.Optional(Type.Integer({ minimum: 1 })),
+	includeDeleted: Type.Optional(Type.Boolean()),
+	tasks: Type.Optional(Type.Array(CreateTaskInputSchema)),
 });
 
 export type TodoParams = Static<typeof TodoParamsSchema>;

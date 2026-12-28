@@ -37,6 +37,7 @@ import { selectTasksByStatus, selectTodoCounts, selectVisibleTasks } from "./sta
 import { applyTaskMutation, type ApplyResult } from "./state/state-reducer.ts";
 import { withSessionLock } from "./state/session-lock.ts";
 import { getRenderState, getState, sid } from "./state/store.ts";
+import { todoHelp } from "./tool/help.ts";
 import { prepareTodoArguments } from "./tool/normalize-params.ts";
 import {
 	COMMAND_NAME,
@@ -73,11 +74,9 @@ export { TOOL_NAME } from "./tool/types.ts";
 
 export const DEFAULT_PROMPT_SNIPPET = "Track multi-step work in a task list";
 export const DEFAULT_PROMPT_GUIDELINES: string[] = [
-	"Use todo for work with 3+ steps, a user task list, or immediately on new instructions to capture requirements. Skip single trivial tasks and conversation.",
-	"Mark one task in_progress before starting (with activeForm); mark it completed immediately when done, never in batches. With failing tests, partial work or unresolved errors, keep it in_progress and create a blocker task.",
-	"Set status with update and id: pending → in_progress → completed; deleted is a tombstone. update needs a mutable field.",
-	"For dependencies, create prerequisites first, then dependents with blockedBy. Update via addBlockedBy/removeBlockedBy, not a full set; cycles are rejected.",
-	"On external waits (person, CI, train, release window), set waitsOn and, if known, until. End a wait early with waitsOn: null and until: null for the fields you set; a future until still holds the wait.",
+	"Use todo for 3+ steps, user task lists or new instructions immediately. Skip trivial tasks and conversation.",
+	"Start one task before work; complete it immediately when done, never in batches. For partial work, failures or unresolved errors keep it in_progress and create a blocker task.",
+	"For external waits set waitsOn and, if known, until (ISO 8601). End early with waitsOn: null and until: null; a future until still holds the wait.",
 ];
 
 export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: TransferWriters): void {
@@ -85,7 +84,7 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 	pi.registerTool({
 		name: TOOL_NAME,
 		label: TOOL_LABEL,
-		description: "Track a plan and its progress: create, update, list, get, delete (tombstone), clear, move selected todos to another session, or import a snapshot or move file.",
+		description: "Track multi-step work. create: subject or tasks:[{subject,...}]; create prerequisites first, then blockedBy IDs. update: id + changes (addBlockedBy/removeBlockedBy); status pending → in_progress with activeForm ('writing tests') → completed. delete tombstones. list defaults to open. action:help, optional topic (check, evidence, waitsOn, move, import, etc.).",
 		promptSnippet: guidance.promptSnippet ?? DEFAULT_PROMPT_SNIPPET,
 		promptGuidelines: guidance.promptGuidelines ?? DEFAULT_PROMPT_GUIDELINES,
 		parameters: TodoParamsSchema,
@@ -93,6 +92,7 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 		prepareArguments: prepareTodoArguments,
 
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+			if (params.action === "help") return { content: [{ type: "text", text: todoHelp(params.topic) }], details: undefined };
 			const sessionId = sid(ctx);
 			// The `todo:phase` query reads this session's witnessed runs through its manager, as a completion here does.
 			notePhaseSession(sessionId, ctx.sessionManager);
