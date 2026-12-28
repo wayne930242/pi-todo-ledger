@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.28.0
+
+`todo` keeps the common calls, checks and wait links in its description.
+For details, use `action: "help"` with an optional `topic`, such as `check` or `move`.
+A wait written as `monitor <uuid>` or with `AND` between links now gets a correction instead of a saved wait that never wakes.
+
+On hosts with tool search, `flow` loads on demand.
+Reading a skill, rule or playbook that instructs the agent to call `flow` makes it available for the next call.
+
 ## 0.27.0
 
 A question that a main on an unattended computer sent to you can now stand in `waitsOn` as `wait:` and its 12-character id, beside cars, trains and todos.
