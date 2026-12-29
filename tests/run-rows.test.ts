@@ -193,7 +193,7 @@ test("a changed child, cancellation or disappearance redraws on the next probe, 
 test("fullscreen lease renewal still checks for an obscured row between clock frames", async ctx => {
 	ctx.mock.timers.enable({ apis: ["Date", "setInterval"], now: 10_000 });
 	const row = worker();
-	let screen: string[] = [], redraws = 0;
+	let screen: readonly string[] = [], redraws = 0;
 	const tui = { mode: "fullscreen", getScreenLines: () => screen, requestRender: () => redraws++ };
 	const m = await mount({ tui, rows: () => [row] });
 	ctx.after(() => m.overlay.dispose());
