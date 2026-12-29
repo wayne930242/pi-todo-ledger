@@ -51,20 +51,28 @@ export interface ChildRollup extends Rollup {
 	child: string;
 }
 
-const dirs = new Map<string, { mtimeMs: number; all: ChildRollup[] }>();
+const dirs = new Map<string, { at: number; mtimeMs?: number; all: ChildRollup[] }>();
+const PANEL_STAT_MS = 1000;
 
-/** Every valid rollup file of todo `uid`, any session's, cached by the directory's modification time. */
-function allOf(uid: string): ChildRollup[] {
+/** A local publish or cleanup is already known to have changed the directory. */
+export const invalidateRollups = (dir: string) => dirs.delete(dir);
+
+/** The panel probes once a second even for a missing directory. Explicit reads still check the directory immediately. */
+function allOf(uid: string, fresh: boolean): ChildRollup[] {
 	const dir = join(rollupRoot(), uid);
+	const known = dirs.get(dir), at = Date.now();
+	if (!fresh && known && at >= known.at && at - known.at < PANEL_STAT_MS) return known.all;
 	let mtimeMs: number;
 	try {
 		mtimeMs = statSync(dir).mtimeMs;
 	} catch {
-		dirs.delete(dir);
+		dirs.set(dir, { at, all: [] });
 		return [];
 	}
-	const known = dirs.get(dir);
-	if (known && known.mtimeMs === mtimeMs) return known.all;
+	if (known?.mtimeMs === mtimeMs) {
+		known.at = at;
+		return known.all;
+	}
 	const all: ChildRollup[] = [];
 	let names: string[] = [];
 	try {
@@ -80,20 +88,20 @@ function allOf(uid: string): ChildRollup[] {
 			// A file removed or half-written by hand: skip it.
 		}
 	}
-	dirs.set(dir, { mtimeMs, all });
+	dirs.set(dir, { at, mtimeMs, all });
 	return all;
 }
 
 /** The rollups of `task`'s children, for session `session`: files whose `parent.session` is another session's are left out. */
-export function rollupsOf(session: string, task: Task): ChildRollup[] {
+export function rollupsOf(session: string, task: Task, fresh = true): ChildRollup[] {
 	const own = files.get(session);
 	if (!own || typeof task.uid !== "string") return [];
-	return allOf(task.uid).filter((r) => resolve(r.parent.session) === own);
+	return allOf(task.uid, fresh).filter((r) => resolve(r.parent.session) === own);
 }
 
 /** One line for `task`'s children: `child: 3/5, shown`, or `children: 3/5 shown, 0/0 armed`; `undefined` when it has none. */
-export function rollupLabel(session: string, task: Task): string | undefined {
-	const kids = rollupsOf(session, task);
+export function rollupLabel(session: string, task: Task, fresh = false): string | undefined {
+	const kids = rollupsOf(session, task, fresh);
 	if (!kids.length) return undefined;
 	if (kids.length === 1) return `child: ${kids[0].done}/${kids[0].total}, ${kids[0].phase}`;
 	return `children: ${kids.map((k) => `${k.done}/${k.total} ${k.phase}`).join(", ")}`;

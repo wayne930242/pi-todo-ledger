@@ -138,7 +138,9 @@ export function askLine(ask: AskRow, now: number, fg: Fg = plain, grouped = fals
 
 /** What changed for the panel, to redraw it when sb's rows do (sb refreshes them every 15 s, between turns too). */
 export function sbSignature(query?: SbQuery): string {
-	const cars = carRows(query);
-	const asks = askRows(query);
-	return JSON.stringify([cars.session, cars.rows.map((c) => [c.id, c.item, c.group, c.phase, c.tone, c.line, c.wait, c.since]), asks.session, asks.rows.map((a) => [a.id, a.subject, a.item?.session, a.item?.id, a.item?.uid])]);
+	return rowSignature(carRows(query), askRows(query));
+}
+
+export function rowSignature(cars: CarRows, asks: AskRows): string {
+	return JSON.stringify([cars.session, cars.rows.map((c) => [c.id, c.item, c.group, c.phase, c.tone, c.line, c.wait, c.since]), asks.session, asks.rows.map((a) => [a.id, a.subject, a.since, a.item?.session, a.item?.id, a.item?.uid])]);
 }

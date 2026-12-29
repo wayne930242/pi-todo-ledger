@@ -166,7 +166,7 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 				}
 				if (result.op.kind === "list") {
 					const branches = await branchLabels(listView(after.tasks, result.op.statusFilter, result.op.includeDeleted).shown);
-					const label = (t: Task) => [rollupLabel(sessionId, t), branches.get(t.id)].filter(Boolean).join("\n    ") || undefined;
+					const label = (t: Task) => [rollupLabel(sessionId, t, true), branches.get(t.id)].filter(Boolean).join("\n    ") || undefined;
 					if (after.tasks.some((t) => label(t))) content = [{ type: "text" as const, text: formatContent(result.op, after, label) }, ...content.slice(1)];
 				}
 				// A child's list and get open with its parent item, read-only.

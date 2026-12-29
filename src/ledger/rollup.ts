@@ -13,7 +13,7 @@ import { getState } from "../state/store.ts";
 import { checkFacts } from "./check-status.ts";
 import { impactsOn } from "./impact.ts";
 import { parentTask, parentUid } from "./parent-link.ts";
-import { isRollup, type Rollup, rollupRoot, sessionFileOf } from "./rollup-read.ts";
+import { invalidateRollups, isRollup, type Rollup, rollupRoot, sessionFileOf } from "./rollup-read.ts";
 import { failuresOn, witnessesOn } from "./witness.ts";
 
 type Manager = { getSessionId(): string; getBranch(): Iterable<unknown> };
@@ -64,6 +64,7 @@ function publish(uid: string, session: string, rollup: Rollup): void {
 	const tmp = `${file}.${process.pid}.tmp`;
 	writeFileSync(tmp, `${JSON.stringify(rollup)}\n`, { mode: 0o600 });
 	renameSync(tmp, file);
+	invalidateRollups(dir);
 }
 
 /**
@@ -97,6 +98,7 @@ export function dropRollups(session: string, before: TaskState, after: TaskState
 		if (typeof task.uid !== "string" || closed(task.status)) continue;
 		if (!closed(after.tasks.find((t) => t.uid === task.uid)?.status)) continue;
 		const dir = join(rollupRoot(), task.uid);
+		invalidateRollups(dir);
 		let names: string[];
 		try {
 			names = readdirSync(dir);
