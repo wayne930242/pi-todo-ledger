@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -348,6 +348,52 @@ test("malformed requests and other versions get no out; a set out is left alone;
 	const items = await ask(h, ["t_zzzzzzzzzz", uidOf(h)]);
 	assert.deepEqual(Object.keys(items), [uidOf(h)]);
 	assert.deepEqual(await ask(h, [uidOf(h)], { session: "no-such-session" }), {});
+});
+
+test("one git batch serves a repository's phases per boundary, not the next boundary or a completion", async (t) => {
+	const r = repo(t);
+	const repoDir = git(r.wt, "rev-parse", "--path-format=absolute", "--git-common-dir");
+	const bound = ["main", "feat/x", "feat/x"].map((ref, i) => ({
+		id: i + 1, uid: `t_${"abc"[i].repeat(10)}`, status: "in_progress", subject: ref,
+		metadata: { boundBranch: { repo: repoDir, ref, start: r.start } }, check: { verdicts: [{ kind: "review", text: "ready" }] },
+	}));
+	const h = load({ cwd: r.main, branch: [{ type: "custom", customType: "todo/v1", data: { v: 1, tasks: bound, nextId: 4 } }] });
+	const trace = join(r.dir, "phases.trace"), prior = process.env.GIT_TRACE2_EVENT;
+	process.env.GIT_TRACE2_EVENT = trace;
+	t.after(() => { if (prior === undefined) delete process.env.GIT_TRACE2_EVENT; else process.env.GIT_TRACE2_EVENT = prior; });
+	const starts = () => readFileSync(trace, "utf8").trim().split("\n").map(line => JSON.parse(line)).filter(e => e.event === "start" && e.argv.includes(repoDir)).length;
+	await h.fire("session_start");
+	const restore = starts(), ids = bound.map(t => t.uid);
+	const query = async () => {
+		const before = starts();
+		const result = await ask(h, ids, { fresh: true });
+		return { heads: ids.map(id => result[id].head), starts: starts() - before };
+	};
+	const main = git(r.main, "rev-parse", "main");
+	const first = await query();
+	git(r.main, "pack-refs", "--all");
+	const second = await query();
+	const moved = r.commit("new work");
+	const third = await query();
+	assert.deepEqual(first.heads, [main, r.start, r.start]);
+	assert.deepEqual(second.heads, first.heads);
+	assert.deepEqual(third.heads, [main, moved, moved]);
+	git(r.wt, "switch", "--quiet", "--detach");
+	git(r.main, "branch", "-D", "feat/x");
+	assert.deepEqual((await query()).heads, [main, undefined, undefined], "an absent ref cannot shift the answers");
+	assert.deepEqual([restore, first.starts, second.starts, third.starts], [1, 1, 1, 1]);
+});
+
+test("a witnessed phase cannot supply an old head to completion after another commit", async (t) => {
+	const r = repo(t);
+	const { h, item } = await launched(r, { check: { commands: ["npm test"] } });
+	r.commit("work");
+	await bash(h, `cd ${r.wt} && npm test`);
+	assert.equal((await ask(h, [item], { fresh: true }))[item].completable, true);
+	r.commit("more");
+	const done = await h.call({ action: "update", id: 1, status: "completed" });
+	assert.equal(done.isError, true, text(done));
+	assert.match(text(done), /npm test/);
 });
 
 test("git reads are cached for 60 s like get's branch line; fresh reads again; a git failure gives a reason, never a rejection", async (t) => {

@@ -144,6 +144,51 @@ test("fullscreen without getScreenLines gives no evidence, so nothing is claimed
 	m.overlay.dispose();
 });
 
+test("idle child: renew the host's three-second lease without repainting the clock every second", async (ctx) => {
+	ctx.mock.timers.enable({ apis: ["Date", "setInterval"], now: 10_000 });
+	const row = worker();
+	const m = await mount({ mode: "regular", rows: () => [row] });
+	ctx.after(() => m.overlay.dispose());
+	m.widget.render(100);
+	m.widget.render(100);
+	assert.deepEqual(m.claims(), [[row.id]]);
+	for (let second = 1; second <= 10; second++) {
+		const before = m.claims().length;
+		ctx.mock.timers.tick(1000);
+		if (m.redraws.length) m.widget.render(100);
+		assert.ok(m.claims().length > before);
+		assert.deepEqual(m.claims().at(-1), [row.id]);
+		assert.equal(m.redraws.length, second === 10 ? 1 : 0);
+	}
+	assert.match(m.widget.render(100).join("\n"), /15s/);
+});
+
+test("a changed child, cancellation or disappearance redraws on the next probe, not the ten-second tick", async (ctx) => {
+	ctx.mock.timers.enable({ apis: ["Date", "setInterval"], now: 10_000 });
+	const row = worker(), rows = [row];
+	const m = await mount({ mode: "regular", rows: () => rows });
+	ctx.after(() => m.overlay.dispose());
+	m.widget.render(100);
+	m.widget.render(100);
+	row.phase.kind = "blocked";
+	ctx.mock.timers.tick(1000);
+	assert.equal(m.redraws.length, 1);
+	assert.match(m.widget.render(100).join("\n"), /\? .*deep-worker/);
+	ctx.mock.timers.tick(1000);
+	assert.equal(m.redraws.length, 1);
+	row.cancel = "requested";
+	ctx.mock.timers.tick(1000);
+	assert.equal(m.redraws.length, 2);
+	m.widget.render(100);
+	rows.pop();
+	ctx.mock.timers.tick(1000);
+	assert.equal(m.redraws.length, 3);
+	assert.doesNotMatch(m.widget.render(100).join("\n"), /deep-worker/);
+	assert.deepEqual(m.claims().at(-1), []);
+	ctx.mock.timers.tick(10_000);
+	assert.equal(m.redraws.length, 3, "the last row stopped the timer");
+});
+
 test("inline (regular) mode claims a run drawn on two frames", async () => {
 	const m = await mount({ mode: "regular" });
 	m.widget.render(80);
