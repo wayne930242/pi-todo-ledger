@@ -350,7 +350,7 @@ test("malformed requests and other versions get no out; a set out is left alone;
 	assert.deepEqual(await ask(h, [uidOf(h)], { session: "no-such-session" }), {});
 });
 
-test("one git batch serves a repository's phases per boundary, not the next boundary or a completion", async (t) => {
+test("one git batch serves a repository's phases per boundary, not the next boundary", async (t) => {
 	const r = repo(t);
 	const repoDir = git(r.wt, "rev-parse", "--path-format=absolute", "--git-common-dir");
 	const bound = ["main", "feat/x", "feat/x"].map((ref, i) => ({
@@ -401,10 +401,13 @@ test("git reads are cached for 60 s like get's branch line; fresh reads again; a
 	const { h } = await launched(r, { check: { commands: ["npm test"] } });
 	const first = r.commit("work");
 	const uid = uidOf(h);
+	const at = Date.now();
+	t.mock.method(Date, "now", () => at);
 	assert.equal((await ask(h, [uid]))[uid].head, first);
 	const second = r.commit("more");
 	assert.equal((await ask(h, [uid]))[uid].head, first, "a cached read serves the next query");
 	assert.equal((await ask(h, [uid], { fresh: true }))[uid].head, second);
+	assert.equal((await ask(h, [uid]))[uid].head, second, "fresh replaces an older answer even in the same clock tick");
 
 	const path = process.env.PATH;
 	process.env.PATH = "/nonexistent";

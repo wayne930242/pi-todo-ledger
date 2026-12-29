@@ -23,7 +23,9 @@ export class GitReadError extends Error {}
 /** How long a read made inside `cachedGitReads` serves the next one there, as a branch state serves `list` and `get`. */
 export const GIT_READ_TTL_MS = 60_000;
 
-const reads = new Map<string, { at: number; run: Promise<GitRun> }>();
+// Two queries can start in the same clock tick and finish out of order. Only the newest read refreshes the cache.
+let readOrder = 0;
+const reads = new Map<string, { at: number; order: number; run: Promise<GitRun> }>();
 const readScope = new AsyncLocalStorage<{ fresh: boolean | "event"; commits: Map<string, GitRun> }>();
 const commitArgs = (rev: string) => ["rev-parse", "--verify", "--quiet", `${rev}^{commit}`];
 const readKey = (cwd: string, args: string[]) => [cwd, ...args].join("\0");
@@ -37,7 +39,7 @@ const commitSha = (s: string) => /^[0-9a-f]{40,64}$/.test(s);
  */
 export async function cachedGitReads<T>(fresh: boolean | "event", fn: () => Promise<T>, bindings: readonly { repo: string; ref: string; start?: string }[] = []): Promise<T> {
 	const commits = new Map<string, GitRun>(), groups = new Map<string, Set<string>>();
-	const now = Date.now();
+	const now = Date.now(), order = ++readOrder;
 	for (const { repo, ref, start } of bindings) {
 		for (const rev of [`refs/heads/${ref}`, start]) {
 			if (!rev) continue;
@@ -57,7 +59,7 @@ export async function cachedGitReads<T>(fresh: boolean | "event", fn: () => Prom
 		revs.forEach((rev, i) => commits.set(readKey(repo, commitArgs(rev)), { kind: "ok", stdout: ids[i] }));
 	});
 	if (fresh !== "event") {
-		for (const [key, run] of commits) if ((reads.get(key)?.at ?? -1) < now) reads.set(key, { at: now, run: Promise.resolve(run) });
+		for (const [key, run] of commits) if ((reads.get(key)?.order ?? 0) < order) reads.set(key, { at: now, order, run: Promise.resolve(run) });
 		for (const [key, v] of reads) if (now - v.at >= GIT_READ_TTL_MS) reads.delete(key);
 	}
 	return readScope.run({ fresh, commits }, fn);
@@ -74,7 +76,7 @@ function git(cwd: string, args: string[]): Promise<GitRun> {
 	const known = reads.get(key);
 	if (!scope.fresh && known && now - known.at < GIT_READ_TTL_MS) return known.run;
 	const run = runGit(cwd, args);
-	reads.set(key, { at: now, run });
+	reads.set(key, { at: now, order: ++readOrder, run });
 	run.then((r) => {
 		if (r.kind === "died" && reads.get(key)?.run === run) reads.delete(key);
 	});
