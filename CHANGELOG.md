@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.28.1
+
+The task list uses much less processor time while an agent is idle.
+Its clocks are redrawn every ten seconds instead of every second, and a change of a task still shows at once.
+Looking up the commits of several tasks in one repository starts git once instead of once or twice per task.
+
 ## 0.28.0
 
 `todo` keeps the common calls, checks and wait links in its description.
