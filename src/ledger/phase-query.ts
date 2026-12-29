@@ -150,7 +150,8 @@ async function answer(namespaces: NamespaceRegistry, session: string, items: rea
 	const before = getState(session);
 	const wanted = new Set(items);
 	const found = before.tasks.filter((t): t is Task & { uid: string } => typeof t.uid === "string" && wanted.has(t.uid));
-	const reports = await cachedGitReads(fresh, () => mapLimited(found, (task) => reportOf(namespaces, session, before, task, renderCwd)));
+	const bindings = found.flatMap(task => boundBranchOf(task) ?? []);
+	const reports = await cachedGitReads(fresh, () => mapLimited(found, (task) => reportOf(namespaces, session, before, task, renderCwd)), bindings);
 	return { items: Object.fromEntries(found.map((t, i) => [t.uid, reports[i]])) };
 }
 

@@ -7,9 +7,10 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { TaskState } from "../state/state.ts";
 import type { Task } from "../tool/types.ts";
+import { checkOf } from "./check.ts";
 import { checkFacts, type Phase } from "./check-status.ts";
 import { CHANGED_EVENT, toChangedEvent } from "./contract.ts";
-import { mapLimited } from "./git-branch.ts";
+import { cachedGitReads, mapLimited } from "./git-branch.ts";
 import { boundBranchOf } from "./head-evidence.ts";
 import type { ImpactFact } from "./impact.ts";
 import { completionProof, type ProofSession } from "./nested-view.ts";
@@ -46,10 +47,11 @@ interface JudgedTask {
 /** A placement can touch several tasks. Only bound tasks consult witnesses. */
 async function phasesOf(tasks: readonly Task[], ctx?: ProofSession, judged?: JudgedTask): Promise<Record<string, Phase>> {
 	const keyed = tasks.filter((t): t is Task & { uid: string } => typeof t.uid === "string");
-	const phases = await mapLimited(keyed, async (t) => {
+	const bindings = keyed.flatMap(t => (checkOf(t) && boundBranchOf(t)) ?? []);
+	const phases = await cachedGitReads("event", () => mapLimited(keyed, async (t) => {
 		const proof = boundBranchOf(t) && (judged?.id === t.id ? judged : ctx && completionProof(ctx, t));
 		return (await checkFacts(t, proof?.runs() ?? [], proof?.fails() ?? [], proof?.impacts() ?? []))?.phase ?? "none";
-	});
+	}), bindings);
 	return Object.fromEntries(keyed.map((t, i) => [t.uid, phases[i]]));
 }
 

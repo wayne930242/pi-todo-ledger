@@ -24,21 +24,52 @@ export class GitReadError extends Error {}
 export const GIT_READ_TTL_MS = 60_000;
 
 const reads = new Map<string, { at: number; run: Promise<GitRun> }>();
-const readScope = new AsyncLocalStorage<{ fresh: boolean }>();
+const readScope = new AsyncLocalStorage<{ fresh: boolean | "event"; commits: Map<string, GitRun> }>();
+const commitArgs = (rev: string) => ["rev-parse", "--verify", "--quiet", `${rev}^{commit}`];
+const readKey = (cwd: string, args: string[]) => [cwd, ...args].join("\0");
+const commitSha = (s: string) => /^[0-9a-f]{40,64}$/.test(s);
 
 /**
- * Run `fn` with its git reads cached: a read of the same command in the same directory younger than `GIT_READ_TTL_MS` is served from
- * the cache; `fresh` reads git again and refreshes it. A read that gave no answer is not kept. Reads outside such a scope, such as the
- * completion gate's own, always ask git.
+ * One phase event or query takes one snapshot of its bound refs and starts per repository. Let git handle worktrees and ref
+ * formats. Only a complete, ordered set of commit ids can stand in for the individual --verify reads. On a missing ref or
+ * any uncertainty, keep the original per-revision lookup and its error handling. Actual completions and witnesses run outside
+ * this scope. Only queries use the existing 60-second cache; a fresh query refreshes it, an event neither reads nor writes it.
  */
-export function cachedGitReads<T>(fresh: boolean, fn: () => Promise<T>): Promise<T> {
-	return readScope.run({ fresh }, fn);
+export async function cachedGitReads<T>(fresh: boolean | "event", fn: () => Promise<T>, bindings: readonly { repo: string; ref: string; start?: string }[] = []): Promise<T> {
+	const commits = new Map<string, GitRun>(), groups = new Map<string, Set<string>>();
+	const now = Date.now();
+	for (const { repo, ref, start } of bindings) {
+		for (const rev of [`refs/heads/${ref}`, start]) {
+			if (!rev) continue;
+			const known = !fresh && reads.get(readKey(repo, commitArgs(rev)));
+			if (known && now - known.at < GIT_READ_TTL_MS) continue;
+			if (!groups.has(repo)) groups.set(repo, new Set());
+			groups.get(repo)!.add(rev);
+		}
+	}
+	await mapLimited([...groups], async ([repo, group]) => {
+		const revs = [...group];
+		const args = revs.length === 1 ? commitArgs(revs[0]) : ["rev-parse", "--revs-only", ...revs.map(rev => `${rev}^{commit}`)];
+		const batch = await runGit(repo, args).catch(() => undefined);
+		if (batch?.kind !== "ok") return;
+		const ids = batch.stdout.split("\n");
+		if (ids.length !== revs.length || !ids.every(commitSha)) return;
+		revs.forEach((rev, i) => commits.set(readKey(repo, commitArgs(rev)), { kind: "ok", stdout: ids[i] }));
+	});
+	if (fresh !== "event") {
+		for (const [key, run] of commits) if ((reads.get(key)?.at ?? -1) < now) reads.set(key, { at: now, run: Promise.resolve(run) });
+		for (const [key, v] of reads) if (now - v.at >= GIT_READ_TTL_MS) reads.delete(key);
+	}
+	return readScope.run({ fresh, commits }, fn);
 }
 
 function git(cwd: string, args: string[]): Promise<GitRun> {
 	const scope = readScope.getStore();
 	if (!scope) return runGit(cwd, args);
-	const key = [cwd, ...args].join("\0");
+	const key = readKey(cwd, args);
+	const commit = scope.commits.get(key);
+	if (commit) return Promise.resolve(commit);
+	if (scope.fresh === "event") return runGit(cwd, args);
 	const now = Date.now();
 	const known = reads.get(key);
 	if (!scope.fresh && known && now - known.at < GIT_READ_TTL_MS) return known.run;
@@ -155,8 +186,8 @@ export async function unreadableRepo(repo: string): Promise<string | undefined> 
  * failure throws a `GitReadError`. `rev` never starts with `-` (validated binding).
  */
 export async function commitOf(repo: string, rev: string): Promise<string | undefined> {
-	const run = answered(await git(repo, ["rev-parse", "--verify", "--quiet", `${rev}^{commit}`]), `${rev} in ${repo}`);
-	if (run.kind === "ok" && /^[0-9a-f]{40,64}$/.test(run.stdout)) return run.stdout;
+	const run = answered(await git(repo, commitArgs(rev)), `${rev} in ${repo}`);
+	if (run.kind === "ok" && commitSha(run.stdout)) return run.stdout;
 	if (run.kind === "exit" && run.code === 1 && !run.stderr) return undefined;
 	throw new GitReadError(`could not read ${rev} in ${repo} (${run.kind === "exit" ? run.stderr.split("\n")[0] || `git exited ${run.code}` : "no commit sha"})`);
 }
