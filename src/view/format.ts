@@ -72,12 +72,16 @@ export function overlayStatusGlyph(status: TaskStatus, theme: Theme): string {
 	}
 }
 
+/** These two labels can change between frames without a write to the task itself. */
+export function taskHints(task: Task, fresh = false) {
+	return { wait: waitingLabel(task), kids: rollupLabel(getActiveRenderSession(), task, fresh) };
+}
+
 /**
  * Format a task row for the overlay or /todos. The subject color
  * reflects task state while IDs and supporting metadata stay visually quiet.
  */
-export function formatPlanTaskLine(t: Task, theme: Theme, showId: boolean, row?: PlanRow): string {
-	const wait = waitingLabel(t);
+export function formatPlanTaskLine(t: Task, theme: Theme, showId: boolean, row?: PlanRow, { wait, kids } = taskHints(t, true)): string {
 	const handed = handoverLabel(t);
 	const glyph = wait ? theme.fg("warning", "⏸") : handed ? theme.fg("success", "⇢") : overlayStatusGlyph(t.status, theme);
 	const subjectColor =
@@ -102,7 +106,6 @@ export function formatPlanTaskLine(t: Task, theme: Theme, showId: boolean, row?:
 	if (blockers?.length) line += ` ${theme.fg("muted", `⛓ ${blockers.map(id => `#${id}`).join(",")}`)}`;
 	if (row?.held.length) line += ` ${theme.fg("muted", `⛓ ${row.held.map(id => `#${id}`).join(",")} ${heldLabel()}`)}`;
 	// The nested ledger: one rollup of the children launched on the todo, never their todos.
-	const kids = rollupLabel(getActiveRenderSession(), t);
 	if (kids) line += ` ${theme.fg("muted", kids)}`;
 	return line;
 }

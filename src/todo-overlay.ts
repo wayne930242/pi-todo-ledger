@@ -35,10 +35,8 @@ import {
 	selectTodoCounts,
 	selectVisibleTasks,
 } from "./state/selectors.ts";
-import { getActiveRenderSession, getRenderState } from "./state/store.ts";
-import { waitParts } from "./state/wait-mark.ts";
-import { rollupLabel } from "./ledger/rollup-read.ts";
-import { formatPlanTaskLine } from "./view/format.ts";
+import { getRenderState } from "./state/store.ts";
+import { formatPlanTaskLine, taskHints } from "./view/format.ts";
 import { type PlanRow, planView } from "./view/plan.ts";
 import type { Task } from "./tool/types.ts";
 
@@ -87,7 +85,8 @@ interface DrawContext extends RowsContext {
 	showIds: boolean;
 	now: number;
 	evidence: "inline" | "screen" | undefined;
-	watch: (tasks: readonly Task[], clock: boolean) => () => boolean;
+	hints: Map<Task, ReturnType<typeof taskHints>>;
+	watch: (clock: boolean) => () => boolean;
 	/** Compact mode: a task's runs, and the Other workers group, share one row with it (see budgeted). */
 	compact: boolean;
 }
@@ -436,22 +435,28 @@ export class TodoOverlay {
 		);
 
 		// Freeze the non-clock fields actually used by this frame, including hosts that mutate a row in place.
-		const watch = (shown: readonly Task[], clock: boolean) => {
+		const hints: DrawContext["hints"] = new Map();
+		const watch = (clock: boolean) => {
 			const state = getRenderState(), at = Date.now();
 			const signature = (runs: typeof live, trains: typeof cars, questions: typeof asks) => JSON.stringify([
 				runs && [...runs.values()].map(r => [r.id, r.name, r.agent, r.model, r.startedAt, r.phase.kind, r.phase.label, r.phase.since, r.cancel]),
 				rowSignature(trains, questions),
-				shown.map(task => [waitParts(task).until, rollupLabel(getActiveRenderSession(), task)]),
 			]);
 			const seen = signature(live, cars, asks);
 			return () => {
-				const elapsed = Date.now() - at;
-				return (clock && (elapsed >= 10_000 || elapsed < 0)) || getRenderState() !== state ||
-					seen !== signature(liveRows(this.query), carRows(this.sb), askRows(this.sb));
+				const elapsed = Date.now() - at, current = getRenderState();
+				if (clock && (elapsed >= 10_000 || elapsed < 0)) return true;
+				if (current !== state && (current.tasks.length || state.tasks.length)) return true;
+				if (seen !== signature(liveRows(this.query), carRows(this.sb), askRows(this.sb))) return true;
+				for (const [task, painted] of hints) {
+					const next = taskHints(task);
+					if (next.wait !== painted.wait || next.kids !== painted.kids) return true;
+				}
+				return false;
 			};
 		};
 		const draw: DrawContext = {
-			watch,
+			hints, watch,
 			theme,
 			width,
 			truncate,
@@ -478,7 +483,7 @@ export class TodoOverlay {
 		// collapsed) — render a static collapsed label instead of advertising an
 		// unbound key. Nothing is claimed; the tick keeps the count current.
 		if (this.current() === "collapsed") {
-			this.finishFrame([], others.length > 0 || asks.rows.length > 0 ? watch([], false) : undefined);
+			this.finishFrame([], others.length > 0 || asks.rows.length > 0 ? watch(false) : undefined);
 			const hint = this.keyHint() ?? t("overlay.collapsed", OVERLAY_COLLAPSED);
 			const counts = [
 				others.length ? `+${formatWorkerCount(others.length)}` : "",
@@ -534,7 +539,7 @@ export class TodoOverlay {
 			frame,
 		);
 		lines.push(...this.drawGroups(shown.groups, !summarized && !hintRow, draw, frame));
-		this.endFrame(frame, draw, shown.shown);
+		this.endFrame(frame, draw);
 		if (hintRow) lines.push(this.closingRow(draw, undefined, hint));
 		if (!summarized) return lines;
 
@@ -600,7 +605,7 @@ export class TodoOverlay {
 			frame,
 		);
 		lines.push(...this.drawGroups(shown.groups, !summarized && !hintRow, draw, frame));
-		this.endFrame(frame, draw, shown.shown);
+		this.endFrame(frame, draw);
 		if (hintRow) lines.push(this.closingRow(draw, undefined, hint));
 		if (!summarized) return lines;
 
@@ -635,8 +640,8 @@ export class TodoOverlay {
 	}
 
 	/** End the frame's claim bookkeeping; a group folded into the summary keeps the tick so its count stays current. */
-	private endFrame(frame: Frame, draw: DrawContext, shown: readonly Task[]) {
-		const watch = frame.ticking || draw.groups.length > 0 ? draw.watch(shown, frame.ticking) : undefined;
+	private endFrame(frame: Frame, draw: DrawContext) {
+		const watch = frame.ticking || draw.groups.length > 0 ? draw.watch(frame.ticking) : undefined;
 		this.finishFrame(frame.drawn, watch, frame.marked);
 	}
 
@@ -757,7 +762,9 @@ export class TodoOverlay {
 			const count = !fits && runs.length
 				? ` · ${runs.length} ${t("run.count", "runs")}`
 				: "";
-			const taskLine = `${theme.fg("dim", last ? "└─" : "├─")} ${formatPlanTaskLine(display, theme, showIds, row)}${count}${older && live ? ` +${older}` : ""}`;
+			const hints = taskHints(task);
+			draw.hints.set(task, hints);
+			const taskLine = `${theme.fg("dim", last ? "└─" : "├─")} ${formatPlanTaskLine(display, theme, showIds, row, hints)}${count}${older && live ? ` +${older}` : ""}`;
 			if (fits && rows.length && draw.compact) {
 				this.drawCompact(lines, taskLine, rows, draw, frame);
 				continue;

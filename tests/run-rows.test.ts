@@ -4,6 +4,7 @@ import { stripVTControlCharacters } from "node:util";
 import type { ExtensionUIContext, Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, Container, Spacer, Text, TuiAltScreen } from "@earendil-works/pi-tui";
 import { setActiveRenderSession } from "../src/todo.ts";
+import { getActiveRenderSession, replaceState } from "../src/state/store.ts";
 import { TodoOverlay } from "../src/todo-overlay.ts";
 import { type Probe, type RunRow, runLine, runState } from "../src/view/live-runs.ts";
 import { load } from "./harness.ts";
@@ -187,6 +188,45 @@ test("a changed child, cancellation or disappearance redraws on the next probe, 
 	assert.deepEqual(m.claims().at(-1), []);
 	ctx.mock.timers.tick(10_000);
 	assert.equal(m.redraws.length, 3, "the last row stopped the timer");
+});
+
+test("fullscreen lease renewal still checks for an obscured row between clock frames", async ctx => {
+	ctx.mock.timers.enable({ apis: ["Date", "setInterval"], now: 10_000 });
+	const row = worker();
+	let screen: string[] = [], redraws = 0;
+	const tui = { mode: "fullscreen", getScreenLines: () => screen, requestRender: () => redraws++ };
+	const m = await mount({ tui, rows: () => [row] });
+	ctx.after(() => m.overlay.dispose());
+	screen = m.widget.render(100);
+	await Promise.resolve();
+	assert.deepEqual(m.claims(), [[row.id]]);
+	ctx.mock.timers.tick(1000);
+	await Promise.resolve();
+	assert.deepEqual(m.claims(), [[row.id], [row.id]]);
+	assert.equal(redraws, 1, "only the original change of claim requested a frame");
+	screen = [];
+	ctx.mock.timers.tick(1000);
+	await Promise.resolve();
+	assert.deepEqual(m.claims().at(-1), []);
+	assert.equal(redraws, 2, "release asks the host to show the row again");
+});
+
+test("the tick compares the wait actually painted, even if it expired while drawing the frame", async ctx => {
+	ctx.mock.timers.enable({ apis: ["Date", "setInterval"], now: 10_000 });
+	const row = worker();
+	const theme = { ...plain, fg: (_color: string, text: string) => {
+		if (text === "⏸") ctx.mock.timers.tick(2);
+		return text;
+	} } as Theme;
+	const m = await mount({ rows: () => [row], theme });
+	ctx.after(() => m.overlay.dispose());
+	replaceState(getActiveRenderSession(), { nextId: 2, tasks: [{
+		id: 1, status: "in_progress", subject: "waiting", metadata: { until: new Date(10_001).toISOString() },
+	}] });
+	assert.match(m.widget.render(100).join("\n"), /⏸/);
+	ctx.mock.timers.tick(1000);
+	assert.equal(m.redraws.length, 1);
+	assert.doesNotMatch(m.widget.render(100).join("\n"), /⏸/);
 });
 
 test("inline (regular) mode claims a run drawn on two frames", async () => {
