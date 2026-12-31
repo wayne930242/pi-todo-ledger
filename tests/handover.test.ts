@@ -234,16 +234,26 @@ test("a local id names no todo: after a clear it would name another one", async 
 test("the todo tool can neither set a hand-over nor undo one", async () => {
 	const mark = { to: A, receipt: "r", line: "l", at: at(1) };
 	const forged = { handedOver: mark, outcome: "handed-over", source: A, returned: [{ link: A, reason: "x", at: at(1) }], settled: [{ link: A, line: "x", at: at(1) }] };
-	const h = await start([{ subject: "One of a batch", ...forged }, { subject: "Free" }]);
-	await h.call({ action: "create", subject: "Marked", ...forged });
-	await h.call({ action: "update", id: 1, status: "completed", ...forged, metadata: { handedOver: mark } });
-	assert.deepEqual(tasks(h).map(t => t.status), ["completed", "pending", "pending"]);
+	const h = await start([{ subject: "One of a batch" }, { subject: "Free" }]);
+	for (const params of [
+		{ action: "create", tasks: [{ subject: "One of a batch", ...forged }, { subject: "Free" }] },
+		{ action: "create", subject: "Marked", ...forged },
+		{ action: "update", id: 1, status: "completed", ...forged, metadata: { handedOver: mark } },
+	]) {
+		const result = await h.call(params);
+		assert.equal(result.isError, true);
+		for (const key of Object.keys(forged)) assert.ok(text(result).includes(key), text(result));
+	}
+	assert.equal(writes(h), 1);
+	assert.deepEqual(tasks(h).map(t => t.status), ["pending", "pending"]);
 	for (const task of tasks(h)) for (const key of ["handedOver", "returned", "settled", "source", "outcome"]) assert.ok(!(key in task), key);
 	assert.ok(!text(await h.call({ action: "list" })).includes("handed over"));
 	assert.ok(!/hand|settle/i.test(Object.keys(TodoParamsSchema.properties).join()));
 	await handOver(h, { item: uid(h, 2) });
 	assert.match(text(await h.call({ action: "update", id: 2, status: "in_progress" })), /illegal transition completed → in_progress/);
-	await h.call({ action: "update", id: 2, owner: "me", handedOver: null });
+	const undo = await h.call({ action: "update", id: 2, owner: "me", handedOver: null });
+	assert.match(text(undo), /^Error: .*handedOver/);
+	assert.equal(tasks(h)[1].owner, undefined);
 	assert.equal(tasks(h)[1].handedOver!.to, A);
 });
 

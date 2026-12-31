@@ -74,22 +74,6 @@ function errorResult(state: TaskState, message: string): ApplyResult {
 	return { state, op: { kind: "error", message } };
 }
 
-/** Per-task create fields: on a batch they belong to each `tasks[]` item. */
-const BATCH_ITEM_FIELDS = [
-	"description",
-	"activeForm",
-	"blockedBy",
-	"owner",
-	"metadata",
-	"points",
-	"anchor",
-	"check",
-	"graph",
-	"evidence",
-	"waitsOn",
-	"until",
-] as const;
-
 /**
  * Validate the ledger fields (`points`, `anchor`, `evidence`) of one create item or
  * update. Pi validates tool arguments against the schema first; these checks also
@@ -310,19 +294,7 @@ function reduceTask(
 		case "create": {
 			const batch = params.tasks;
 
-			if (Array.isArray(batch) && params.subject !== undefined) {
-				return errorResult(state, "create requires subject or tasks[], not both");
-			}
-
 			if (Array.isArray(batch)) {
-				// Each item carries its own fields; a top-level one would apply to no item.
-				const topLevel = BATCH_ITEM_FIELDS.filter((field) => params[field] !== undefined);
-				if (topLevel.length) {
-					return errorResult(
-						state,
-						`create with tasks[] takes ${topLevel.join(", ")} on each item, not at the top level`,
-					);
-				}
 				if (batch.length === 0) {
 					return errorResult(state, "tasks[] must be non-empty");
 				}
@@ -448,7 +420,11 @@ function reduceTask(
 			// Only a receipt closes a task as handed over (handover.ts), never this call.
 			if (current.status !== "completed") delete updated.handedOver;
 			if (params.subject !== undefined) updated.subject = params.subject;
-			if (params.description !== undefined) updated.description = params.description;
+			if (params.description !== undefined) {
+				updated.description = params.append && current.description?.trim()
+					? `${current.description.replace(/[\r\n]+$/, "")}\n\n${params.description.replace(/^[\r\n]+/, "")}`
+					: params.description;
+			}
 			if (params.activeForm !== undefined) updated.activeForm = params.activeForm;
 			if (params.owner !== undefined) updated.owner = params.owner;
 			if (params.points !== undefined) updated.points = params.points;

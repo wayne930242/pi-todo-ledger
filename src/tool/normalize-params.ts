@@ -1,3 +1,4 @@
+import { omitPlaceholders } from "./action-fields.ts";
 import type { TodoParams } from "./types.ts";
 
 /**
@@ -10,12 +11,15 @@ import type { TodoParams } from "./types.ts";
  * problem. Well-formed arguments are returned as-is.
  */
 export function prepareTodoArguments(args: unknown): TodoParams {
-	if (!isRecord(args) || args.tasks === undefined) return args as TodoParams;
+	if (!isRecord(args)) return args as TodoParams;
 	const tasks = decodeArray(args.tasks);
-	if (!Array.isArray(tasks)) return args as TodoParams;
-	const decoded = tasks.map(decodeObject);
-	if (tasks === args.tasks && decoded.every((item, i) => item === tasks[i])) return args as TodoParams;
-	return { ...args, tasks: decoded } as unknown as TodoParams;
+	if (Array.isArray(tasks)) {
+		const decoded = tasks.map(decodeObject);
+		if (tasks !== args.tasks || decoded.some((item, i) => item !== tasks[i])) {
+			return omitPlaceholders({ ...args, tasks: decoded }) as TodoParams;
+		}
+	}
+	return omitPlaceholders(args) as TodoParams;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

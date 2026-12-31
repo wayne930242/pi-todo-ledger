@@ -159,7 +159,7 @@ export function buildToolResult(
 	state: TaskState,
 	op: Op,
 ): { content: Array<{ type: "text"; text: string }>; details: DisplayDetails } {
-	const text = formatContent(op, state);
+	const text = formatContent(op, state) + (op.kind === "update" && params.append ? ": added to the description" : "");
 	const details = displayDetails({ action, params, tasks: state.tasks, ...(op.kind === "error" ? { error: op.message } : {}) });
 	return { content: [{ type: "text", text }], details };
 }

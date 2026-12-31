@@ -28,7 +28,7 @@ todo({
   ids?: number[],                     // move: distinct local ids
   to?: string,                        // move: exact destination session id
   dropBlockers?: boolean,             // move: explicitly sever crossing dependencies
-  append?: boolean,                   // import: append a move file instead of copying a snapshot
+  append?: boolean,                   // update: add to description; import: append a move file
 
   path?: string,                      // import only; relative to the session cwd
   session?: string,                   // import only, instead of path: session id, unique id prefix, or .jsonl path
@@ -85,8 +85,10 @@ todo({
 })
 ```
 
-`create` takes either `subject` (one task) or `tasks[]` (several independent
-tasks). Passing both is rejected, even with a blank `subject`. Each item carries
+`todo` refuses fields the action does not take, naming them before it changes anything.
+An unused schema field with a null, blank, empty, false or zero value counts as absent, as does `status: "pending"` on `create`.
+`create` takes either `subject` (one task) or `tasks[]` (several independent tasks).
+Each item carries
 its own `description`, `activeForm`, `blockedBy`, `owner`, `metadata`, `points`,
 `anchor`, `graph`, `evidence`, `waitsOn` and `until`; the same
 fields at the top level of a batch are rejected rather than dropped. The batch is validated first and committed
@@ -100,6 +102,10 @@ Use the target's local id, including when it is in progress or waiting.
 For example, `todo({ action: "create", before: 1, tasks: [{ subject: "A" }, { subject: "B" }] })` inserts A and B in that order.
 An `update` may combine `before` with dependency edits, provided the resulting task stays open and does not need the target as a prerequisite.
 A repeated placement alone writes nothing.
+
+`update` replaces `description` unless you set `append: true`.
+With `append: true`, supply a nonblank `description` to add below the existing text, separated by a blank line.
+If there is no previous text, the new description stands alone.
 
 `update` merges `metadata` key by key into the existing record; passing `null`
 for a key removes it, and emptying the record drops the field entirely.

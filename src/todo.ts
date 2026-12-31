@@ -37,6 +37,7 @@ import { selectTasksByStatus, selectTodoCounts, selectVisibleTasks } from "./sta
 import { applyTaskMutation, type ApplyResult } from "./state/state-reducer.ts";
 import { withSessionLock } from "./state/session-lock.ts";
 import { getRenderState, getState, sid } from "./state/store.ts";
+import { actionFieldsError } from "./tool/action-fields.ts";
 import { todoHelp } from "./tool/help.ts";
 import { prepareTodoArguments } from "./tool/normalize-params.ts";
 import {
@@ -84,7 +85,7 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 	pi.registerTool({
 		name: TOOL_NAME,
 		label: TOOL_LABEL,
-		description: "Track multi-step work. create: subject or tasks:[{subject,...}]; create prerequisites first, then blockedBy IDs. update: id + changes (addBlockedBy/removeBlockedBy); status pending → in_progress with activeForm ('writing tests') → completed. delete tombstones. list defaults to open. Give each todo's completion criteria in check:{commands:['npm test'],verdicts:[{kind,text}]} (one command per entry; approval needs a verdict). waitsOn: monitor:<uuid> or loop:<uuid> alone (lowercase UUIDv4), or space-separated links car:<sha> train:<code> ticket:<id> todo:<uid> item:<p_id> release:<app>/<env>@<v> wait:<12hex>. All must land; no AND. Free text wakes nobody; until alone ends at its deadline. action:help, optional topic (check, evidence, waitsOn, move, import, etc.).",
+		description: "Track multi-step work. create: subject or tasks:[{subject,...}]; create prerequisites first, then blockedBy IDs. update: id + changes (addBlockedBy/removeBlockedBy); append:true adds to description. pending → in_progress with activeForm → completed. delete tombstones. list defaults to open. check:{commands:['npm test -- parser'],verdicts:[{kind,text}]} (one command per entry; approval needs a verdict). waitsOn: monitor:<uuid> or loop:<uuid> alone (lowercase UUIDv4), or space-separated links car:<sha> train:<code> ticket:<id> todo:<uid> item:<p_id> release:<app>/<env>@<v> wait:<12hex>. All must land; no AND. Free text wakes nobody; until alone ends at its deadline. action:help, optional topic (check, evidence, waitsOn, move, import, etc.).",
 		promptSnippet: guidance.promptSnippet ?? DEFAULT_PROMPT_SNIPPET,
 		promptGuidelines: guidance.promptGuidelines ?? DEFAULT_PROMPT_GUIDELINES,
 		parameters: TodoParamsSchema,
@@ -92,18 +93,17 @@ export function registerTodoTool(pi: ExtensionAPI, finish: FinishCall, writers: 
 		prepareArguments: prepareTodoArguments,
 
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-			if (params.action === "help") return { content: [{ type: "text", text: todoHelp(params.topic) }], details: undefined };
+			const error = actionFieldsError(params);
+			if (params.action === "help") return {
+				content: [{ type: "text", text: error ? `Error: ${error}` : todoHelp(params.topic) }],
+				details: undefined, ...(error && { isError: true }),
+			};
 			const sessionId = sid(ctx);
-			// The `todo:phase` query reads this session's witnessed runs through its manager, as a completion here does.
-			notePhaseSession(sessionId, ctx.sessionManager);
 			const action = params.action as TaskAction;
 			const input = params as TaskMutationParams;
-			if (input.before !== undefined && action !== "create" && action !== "update") {
-				return refuse(action, input, getState(sessionId), "before requires create or update");
-			}
-			if (action === "create" && Array.isArray(input.tasks) && input.tasks.some(item => item && typeof item === "object" && "before" in item)) {
-				return refuse(action, input, getState(sessionId), "set before once at the top level for the whole batch");
-			}
+			if (error) return refuse(action, input, getState(sessionId), error);
+			// The `todo:phase` query reads this session's witnessed runs through its manager, as a completion here does.
+			notePhaseSession(sessionId, ctx.sessionManager);
 			if (action === "move" || (action === "import" && input.append === true)) {
 				return (await transfer(ctx, action, input, signal, finish, writers)).tool;
 			}

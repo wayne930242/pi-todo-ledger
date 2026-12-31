@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+`todo update` with `append: true` adds a paragraph to the description instead of replacing it.
+`todo` now names fields the action does not accept and refuses the call without changing the list.
+
 ## 0.28.1
 
 The task list uses much less processor time while an agent is idle.
