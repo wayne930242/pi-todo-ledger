@@ -10,20 +10,22 @@ import type { Op } from "../state/state-reducer.ts";
 import type { TaskState } from "../state/state.ts";
 import { commandsOf, gainedVerdicts, removedVerdicts } from "./check.ts";
 import { missingCommands } from "./check-repo.ts";
+import { suiteWarnings } from "./check-suite.ts";
 import { boundBranchOf } from "./head-evidence.ts";
 
 const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x) => b.includes(x));
 
 /** The tasks whose check this call set, with the task before it (none for a create). */
-export function checksSet(op: Op, before: TaskState, after: TaskState, input: TaskMutationParams): Array<{ prev?: Task; next: Task }> {
+export function checksSet(op: Op, before: TaskState, after: TaskState, input: TaskMutationParams, includeLegacy = false): Array<{ prev?: Task; next: Task }> {
+	const setsCheck = (item: Pick<TaskMutationParams, "check" | "anchor">) => item.check !== undefined || (includeLegacy && item.anchor !== undefined);
 	if (op.kind === "create") {
-		const given = Array.isArray(input.tasks) ? input.tasks.map((item) => item.check !== undefined) : op.taskIds.map(() => input.check !== undefined);
+		const given = Array.isArray(input.tasks) ? input.tasks.map(setsCheck) : op.taskIds.map(() => setsCheck(input));
 		return op.taskIds.flatMap((id, i) => {
 			const next = after.tasks.find((t) => t.id === id);
 			return given[i] && next ? [{ next }] : [];
 		});
 	}
-	if (op.kind === "update" && input.check !== undefined) {
+	if (op.kind === "update" && setsCheck(input)) {
 		const next = after.tasks.find((t) => t.id === op.id);
 		return next ? [{ prev: before.tasks.find((t) => t.id === op.id), next }] : [];
 	}
@@ -33,9 +35,11 @@ export function checksSet(op: Op, before: TaskState, after: TaskState, input: Ta
 /** A refusal, or warnings for the result, for the commands a call set that the repository does not have. */
 export function reviewCheckSet(op: Op, before: TaskState, after: TaskState, input: TaskMutationParams, cwd: string): { refusal?: string; notes: string[] } {
 	const notes: string[] = [];
-	for (const { prev, next } of checksSet(op, before, after, input)) {
-		const commands = commandsOf(next) ?? [];
-		if (prev && sameSet(commandsOf(prev) ?? [], commands)) continue;
+	for (const { prev, next } of checksSet(op, before, after, input, true)) {
+		const commands = commandsOf(next) ?? [], previous = commandsOf(prev) ?? [];
+		if (prev && sameSet(previous, commands)) continue;
+		notes.push(...suiteWarnings(next, commands, previous));
+		if (!next.check) continue; // A legacy anchor never opts into repository validation.
 		const binding = boundBranchOf(next);
 		const missing = missingCommands(commands, binding?.worktree ?? cwd);
 		if (!missing.length) continue;

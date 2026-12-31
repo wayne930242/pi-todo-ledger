@@ -5,6 +5,8 @@
 `todo update` with `append: true` adds a paragraph to the description instead of replacing it.
 `todo` now names fields the action does not accept and refuses the call without changing the list.
 
+`create` and `update` warn when a small task names a whole test suite instead of the tests that cover it.
+
 ## 0.28.1
 
 The task list uses much less processor time while an agent is idle.

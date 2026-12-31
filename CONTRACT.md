@@ -90,8 +90,11 @@ So existing sessions replay and complete as before, a legacy check that names co
 The first `check` an update sets on such a task starts from that reading.
 When the anchor named commands, its `other` verdict then gates completion under the check's rule. That is a gate change the update's result names (`gate change: verdict other (…), read from its anchor's text, did not gate completion and now does`); a caller that does not want it sets `check.verdicts` without it. Recording a first verdict on such a task gains the check the same way and is named the same. A legacy anchor changed through the `anchor` parameter keeps the [legacy rule](#anchor-command-parts).
 
-**Validation when set.** A call that sets a check refuses an entry of `commands` or `setup` that is no command part.
-It also looks each command of `commands` up in the repository, when the call changes them. It walks up from the bound worktree (`metadata.boundBranch.worktree`) or the session's directory to the directory holding `.git`, and reads only files: no `PATH` lookup, no child process.
+**Validation when set.** A call that sets a check refuses an entry of `commands` or `setup` that is no command part, except that `commands` also accepts `pytest` on its own.
+`create` and `update` warn once for each whole-suite command added to a task outside a release, train or merge checkpoint.
+The warning does not affect the check or whether the call succeeds.
+When `commands` changes, the ledger looks up each command in the repository.
+It walks up from the bound worktree (`metadata.boundBranch.worktree`) or the session's directory to the directory holding `.git`, and reads only files: no `PATH` lookup, no child process.
 
 - `npm run <script>`, `npm test`, `pnpm run <script>`, `pnpm test`, and `pnpm <script>` where `<script>` is no pnpm command need the script in the nearest `package.json` up to that root.
 - `make <target>` needs the target in a `Makefile`, `makefile` or `GNUmakefile` of the command's directory.

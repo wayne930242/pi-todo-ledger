@@ -147,6 +147,8 @@ function commandListError(value: unknown, field: string): string | undefined {
 	if (!Array.isArray(value)) return `check.${field} must be a list of commands`;
 	for (const [i, entry] of value.entries()) {
 		if (typeof entry !== "string" || !entry.trim()) return `check.${field}[${i}] must be a non-empty string`;
+		// An explicit command can name the whole pytest suite without making one-word legacy spans into commands.
+		if (field === "commands" && entry.trim() === "pytest") continue;
 		if (entry.includes("`") || !namesCommand(entry)) return `check.${field}[${i}] ${JSON.stringify(entry)} is not one command: ${ONE_COMMAND}`;
 	}
 	return undefined;
