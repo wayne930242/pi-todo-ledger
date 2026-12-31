@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.29.0
 
 `todo update` with `append: true` adds a paragraph to the description instead of replacing it.
 `todo` now names fields the action does not accept and refuses the call without changing the list.
