@@ -79,3 +79,14 @@ test("irrelevant schema placeholders survive Pi validation without swallowing me
 	assert.deepEqual([task.description, task.points, task.graph, task.metadata], ["", 0, undefined, undefined]);
 	assert.match(text(await h.call({ action: "list", graph: null, waitsOn: null, before: 0, append: false, metadata: {}, points: 0 })), /#1 x/);
 });
+
+test("unused slots of a batch item do not refuse the batch, a real one still does and says what to do", async () => {
+	const h = load();
+	const made = await h.call({ action: "create", tasks: [{ subject: "x", status: "pending", id: null, append: false }, { subject: "y", owner: "" }] });
+	assert.equal(made.isError, undefined, text(made));
+	assert.deepEqual(snapshots(h.branch).at(-1)!.tasks.map(task => task.subject), ["x", "y"]);
+	const started = "a new todo starts pending; update it to in_progress when you begin";
+	assert.equal(text(await h.call({ action: "create", subject: "z", status: "in_progress" })), `Error: create does not take status: ${started}`);
+	assert.equal(text(await h.call({ action: "create", tasks: [{ subject: "z", status: "completed" }] })), `Error: create does not take tasks[0].status: ${started}`);
+	assert.equal(snapshots(h.branch).length, 1);
+});

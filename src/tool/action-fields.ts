@@ -22,6 +22,12 @@ function allowed(args: Record<string, unknown>): readonly string[] {
 	return fields[args.action as keyof typeof fields];
 }
 
+/** Whether an unused slot says nothing: empty, or the status every new todo has anyway. */
+function placeholder(action: unknown, key: string, value: unknown): boolean {
+	return value == null || value === false || value === 0 || (typeof value === "string" && !value.trim()) ||
+		(typeof value === "object" && !Object.keys(value).length) || (action === "create" && key === "status" && value === "pending");
+}
+
 /** Model-filled, unused schema slots must disappear before Pi validates e.g. ids: [] or to: "".
  * Never strip a field the action reads: on update, null can clear a wait and "" can erase a description. */
 export function omitPlaceholders(args: Record<string, unknown>): Record<string, unknown> {
@@ -31,11 +37,15 @@ export function omitPlaceholders(args: Record<string, unknown>): Record<string, 
 	for (const [key, value] of Object.entries(args)) {
 		if (key === "action" || !Object.hasOwn(TodoParamsSchema.properties, key)) continue;
 		if (accepted.includes(key)) continue;
-		const empty = value == null || value === false || value === 0 || (typeof value === "string" && !value.trim()) ||
-			(typeof value === "object" && !Object.keys(value).length);
-		if (!empty && !(args.action === "create" && key === "status" && value === "pending")) continue;
+		if (!placeholder(args.action, key, value)) continue;
 		if (clean === args) clean = { ...args };
 		delete clean[key];
+	}
+	if (args.action === "create" && Array.isArray(args.tasks)) {
+		const unused = (key: string, value: unknown) => !isItemField(key) && Object.hasOwn(TodoParamsSchema.properties, key) && placeholder("create", key, value);
+		if (args.tasks.some(item => item && typeof item === "object" && Object.entries(item).some(([key, value]) => unused(key, value)))) {
+			clean = { ...clean, tasks: args.tasks.map(item => item && typeof item === "object" ? Object.fromEntries(Object.entries(item).filter(([key, value]) => !unused(key, value))) : item) };
+		}
 	}
 	return clean;
 }
@@ -59,7 +69,10 @@ export function actionFieldsError(args: TodoParams): string | undefined {
 		if (extra.length === 1 && /^tasks\[\d+\]\.before$/.test(extra[0])) return "set before once at the top level for the whole batch";
 	}
 	if (extra.length === 1 && extra[0] === "before") return "before requires create or update";
-	if (extra.length) return sanitizeTerminalText(`${action} does not take ${extra.join(", ")}`);
+	if (extra.length) {
+		const start = action === "create" && extra.some(key => key === "status" || key.endsWith("].status")) ? ": a new todo starts pending; update it to in_progress when you begin" : "";
+		return sanitizeTerminalText(`${action} does not take ${extra.join(", ")}${start}`);
+	}
 	if (action === "update" && args.append && !args.description?.trim()) {
 		return "update with append:true needs a description to add below the current description";
 	}

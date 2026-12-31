@@ -45,6 +45,17 @@ test("batch warnings name the todo, excluding release, merge and train checkpoin
 	assert.equal(snapshots(h.branch)[0].tasks.length, 7);
 });
 
+test("a suite behind npx, bunx, uv or python, with a build configuration or worker count, is still the whole suite", async () => {
+	const h = load();
+	const commands = ["npx vitest run", "bunx vitest run --maxWorkers=3", "uv run pytest -q", "uv run --with httpx python -m pytest", "python3 -m pytest", "dotnet test -c Release", "pnpm -r test", "bun test", "bun run test", "node --test", "node --test --test-timeout=60000"];
+	const wide = await h.call({ action: "create", subject: "Port", check: { commands } });
+	assert.deepEqual(warnings(wide), commands.map(command => `Todo check: #1 "${command}": ${message}`));
+	const scoped = await h.call({ action: "create", subject: "Port 2", check: { commands: ["npx vitest run src/x.test.ts", "uv run pytest tests/x.py", "python -m pytest -k one", "bun test src/x.test.ts", "node --test tests/x.test.ts", "uv run tools/run.py pytest"] } });
+	assert.deepEqual(warnings(scoped), []);
+	for (const subject of ["Releases 1.2", "Publishing 2", "整合候選版", "上線前檢查"]) assert.deepEqual(warnings(await h.call({ action: "create", subject, check: { commands: ["npm test"] } })), [], subject);
+	assert.equal(warnings(await h.call({ action: "create", subject: "Fix training labels", check: { commands: ["npm test"] } })).length, 1);
+});
+
 test("files, paths, related, filters and project selectors are not whole suites", async () => {
 	const h = load();
 	const commands = [
